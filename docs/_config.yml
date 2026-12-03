@@ -1,0 +1,8 @@
+title: TorrAi
+description: >-
+  Torrent-style P2P distribution and distributed inference for local AI models:
+  GGUF and llama.cpp, DHT layer discovery, Ed25519 trust, a PySide6 uTorrent-like UI
+  and an OpenAI-compatible local API.
+theme: jekyll-theme-cayman
+lang: en
+show_downloads: false

@@ -1,0 +1,273 @@
+# TorrAi architecture (EN)
+
+> 🌐 **Language / Язык:** **English** · [Русский](ARCHITECTURE.ru.md) · [Short overview](../README.md) · [Detailed guide](README.en.md) · [Rules R1–R33](RULES.en.md)
+
+This document describes the major components, data flows and trust boundaries. The diagrams use
+Mermaid and render on GitHub without extra plugins.
+
+## 1. System components
+
+```mermaid
+flowchart TB
+    subgraph Clients["Clients"]
+        USER["User"]
+        EXT["External OpenAI client"]
+    end
+
+    subgraph UI["UI and API"]
+        QT["PySide6 UI<br/>Torrents · Chat · Statistics · Settings"]
+        API["Local API<br/>/v1/models · /v1/chat/completions · /v1/status"]
+    end
+
+    subgraph APP["ApplicationService — orchestrator"]
+        ORCH["Catalog · settings · SQLite"]
+        GW["ChatGateway<br/>sessions · streaming · queue"]
+        PLAN["Layer planner<br/>R7 · R8"]
+        RT["RuntimeManager<br/>demo · openai · llama-server · distributed"]
+    end
+
+    subgraph TRUST["Trust"]
+        SIGN["Ed25519 signatures<br/>SHA-256 · quarantine"]
+        REP["Reputation · credits<br/>R12 · R20–R33"]
+    end
+
+    subgraph STORAGE["Storage"]
+        ST["StorageManager<br/>sparse · quotas · hardlink"]
+        GGUF["GGUF v3<br/>parser and kernel"]
+    end
+
+    subgraph SWARM["Swarm"]
+        LT["libtorrent / simulation"]
+        WS["Web-seeds · BEP19"]
+        DHT["DHT BEP44 · LAN multicast"]
+    end
+
+    subgraph NODES["Layer nodes"]
+        LNS["LayerNodeServer<br/>TLS + HMAC + SHA-256"]
+        RLC["RemoteLayerClient"]
+    end
+
+    subgraph EXTNET["External systems"]
+        PEERS["Peers and trackers"]
+        DHTNET["Public DHT"]
+        HTTP["HTTP(S) web-seeds"]
+        LLM["llama-server / Ollama / OpenAI"]
+    end
+
+    USER --> QT
+    EXT --> API
+    QT --> ORCH
+    API --> GW
+    ORCH --> GW
+    ORCH --> ST
+    ORCH --> SIGN
+    ORCH --> LT
+    ORCH --> DHT
+    GW --> PLAN
+    GW --> RT
+    GW --> REP
+    PLAN --> RLC
+    RT --> LLM
+    RLC --> LNS
+    LT --> PEERS
+    WS --> HTTP
+    DHT --> DHTNET
+    LT --> ST
+    WS --> ST
+    ST --> GGUF
+    LNS --> GGUF
+    SIGN --> ST
+```
+
+### Key responsibilities
+
+| Component | Responsibility | Main files |
+|---|---|---|
+| `UI` | window, release table, details, chat, settings, statistics, rules | `torr_ai/ui/*` |
+| `ApplicationService` | wires subsystems, catalog, settings, SQLite, background jobs | `torr_ai/app/service.py` |
+| `SwarmService` | download/seeding, download queue, priorities, seeding | `torr_ai/swarm/service.py` |
+| `ChatGateway` | sessions, streaming, cancellation, generation queue, metrics | `torr_ai/inference/gateway.py` |
+| `Planner` | critical layers, rarest-first, local/remote route | `torr_ai/inference/planner.py` |
+| `Trust` | signatures, hashes, verdicts, reputation, credits, R12/R20–R33 | `torr_ai/trust/*` |
+| `Storage` | quotas, sparse files, hardlink seeding, GGUF | `torr_ai/storage/*` |
+| `Swarm` | libtorrent/simulation, DHT, web-seeds, LAN discovery | `torr_ai/swarm/*` |
+| `Layer nodes` | node publish/lookup, layer RPC, KV, TLS+HMAC | `torr_ai/inference/node.py`, `torr_ai/swarm/dht.py` |
+| `Local API` | OpenAI-compatible endpoints | `torr_ai/inference/api.py` |
+
+## 2. Release lifecycle
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as User
+    participant APP as ApplicationService
+    participant TR as Trust
+    participant SW as Swarm
+    participant ST as Storage
+
+    U->>APP: Add .torrent / magnet / bundle
+    APP->>TR: Verify manifest signature
+    TR-->>APP: Verdict R1/R2
+    APP->>ST: Allocate sparse file, check quota R5
+    APP->>SW: Enqueue download R6/R7
+    SW->>ST: Write pieces and verify SHA-256/SHA-1
+    U->>APP: "Recheck"
+    APP->>TR: Compare available pieces with signed hashes
+    TR-->>APP: Ready R1/R6
+    APP->>ST: Create hardlink seeding view
+    APP-->>U: Ready to run R13 and publish
+```
+
+Order matters: the network is never the source of truth. Pieces are accepted only after checking
+against the signed manifest, and seeding/publishing happens only after a full check.
+
+## 3. Inference path
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Chat / API
+    participant G as ChatGateway
+    participant P as Planner
+    participant L as Local layers
+    participant R as Remote node
+    participant K as Owner KV cache
+
+    C->>G: prompt + priority
+    G->>P: build_plan()
+    P-->>G: local/remote + route
+    G->>L: forward local layers
+    L->>K: read and update KV
+    G->>R: POST /v1/forward (TLS + HMAC + voucher)
+    R->>K: KV for the layer range
+    R-->>G: activations + KV + signature
+    G->>G: verify SHA-256 R1/R9
+    G-->>C: SSE chunks · Stop · metrics
+```
+
+- The planner chooses local and remote layers; the route is grouped by node.
+- The KV cache lives on the owner of the layer range and is not transferred wholesale.
+- A remote response is checked by signature and hash; if a node disappears, generation is
+  interrupted (R16).
+- `Stop` cancels generation in the runtime even if the adapter sends no final chunk (R15).
+
+## 4. Module map
+
+```mermaid
+flowchart LR
+    subgraph core["core"]
+        MODELS["models.py<br/>Manifest · LayerInfo · Settings"]
+        RULES["rules.py<br/>R1–R19"]
+        EVENTS["events.py<br/>EventBus"]
+        AUTO["autoconfig.py"]
+        MULTI["multimodal.py"]
+        PATHS["paths.py · pieces.py"]
+    end
+
+    subgraph app["app"]
+        SERVICE["service.py"]
+        STATE["state.py"]
+        CATALOG["catalog.py"]
+        SETTINGS["settings_store.py"]
+    end
+
+    subgraph swarm["swarm"]
+        BACKEND["backend.py"]
+        SERVICE2["service.py"]
+        BEP19["bep19.py"]
+        WEBSEED["webseed.py"]
+        DISCOVERY["discovery.py"]
+        DHT["dht.py"]
+    end
+
+    subgraph inference["inference"]
+        ADAPTERS["adapters.py"]
+        GATEWAY["gateway.py"]
+        PLANNER["planner.py"]
+        NODE["node.py"]
+        GGUF["gguf.py"]
+        API["api.py"]
+        SCHED["scheduler.py"]
+        TLS["tls.py"]
+    end
+
+    subgraph trust["trust"]
+        SIGNING["signing.py"]
+        REPUTATION["reputation.py"]
+        CREDITS["credits.py"]
+        OBSERVER["observer_key.py"]
+    end
+
+    subgraph storage["storage"]
+        CACHE["cache.py"]
+    end
+
+    subgraph pack["pack"]
+        BUNDLE["bundle.py"]
+        FETCH["fetch.py"]
+    end
+
+    SERVICE --> STATE
+    SERVICE --> CATALOG
+    SERVICE --> SETTINGS
+    SERVICE --> SERVICE2
+    SERVICE --> DISCOVERY
+    SERVICE --> DHT
+    SERVICE --> GATEWAY
+    SERVICE --> NODE
+    SERVICE --> CACHE
+    SERVICE --> SIGNING
+    SERVICE --> BUNDLE
+    GATEWAY --> ADAPTERS
+    GATEWAY --> PLANNER
+    GATEWAY --> SCHED
+    GATEWAY --> STATE
+    PLANNER --> RULES
+    NODE --> SIGNING
+    NODE --> REPUTATION
+    NODE --> CREDITS
+    NODE --> GGUF
+    SERVICE2 --> BACKEND
+    SERVICE2 --> BEP19
+    BACKEND --> WEBSEED
+    DHT --> DISCOVERY
+    BUNDLE --> FETCH
+    SIGNING --> MODELS
+    RULES --> MODELS
+```
+
+## 5. Threads and storage
+
+- **Threads:** swarm and generation run in background threads; Qt receives signals through
+  bridges (`EventBus` → `Signal`). Tables update at 5 Hz and the layer grid is virtualized.
+- **Data:** `~/.torrai/models`, `torrents`, `seeds`, `quarantine`, `trust`, `catalog.json`,
+  `state/torrai.sqlite3`, `settings.json`, `chat_media`.
+- **Secrets:** `trust/dev_key.key` is the catalog key; `trust/observer_key.key` is the independent
+  observer key; `mesh_secret` is set in settings and is not stored in the repository.
+- **Network:** libtorrent when a `.torrent` exists, otherwise simulation; DHT and LAN discovery run
+  in parallel; web-seeds are used for cold start and healing.
+
+## 6. Trust boundaries
+
+```mermaid
+flowchart LR
+    MANIFEST["Signed manifest<br/>Ed25519 + SHA-256"] --> VERIFY["Verify R1/R2/R4"]
+    VERIFY --> QUARANTINE["Quarantine<br/>before verification"]
+    VERIFY --> CACHE["Working cache"]
+    CACHE --> SEED["Seeding R6"]
+    CACHE --> RUN["Run R8/R13"]
+    RUN --> RPC["Remote RPC<br/>TLS + HMAC R9"]
+    RPC --> HASH["Layer SHA-256 check R1"]
+    HASH --> GEN["Generation R14–R16"]
+    REP["Reputation and credits<br/>R12/R20–R33"] --> RPC
+    REP --> SEED
+```
+
+No network response reaches the working cache without a hash and signature check. Reputation and
+credits influence node selection but never replace cryptographic verification.
+
+## 7. Related documents
+
+- [Detailed guide](README.en.md)
+- [Rules R1–R33](RULES.en.md)
+- [Русская версия](ARCHITECTURE.ru.md)

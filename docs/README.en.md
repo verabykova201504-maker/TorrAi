@@ -1,0 +1,334 @@
+# TorrAi — detailed documentation (EN)
+
+> 🌐 **Language / Язык:** **English** · [Русский](README.ru.md) · [Short overview](../README.md) · [Architecture](ARCHITECTURE.en.md) · [Rules R1–R33](RULES.en.md)
+
+TorrAi is torrent-style distributed storage and execution of local AI models. The interface
+follows uTorrent: a release list, peer table, a map of "pieces" (here: model layers), speeds,
+quota, seeding, trust and a separate streaming chat tab.
+
+## Contents
+
+- [Quick start](#quick-start)
+- [Simple start](#simple-start)
+- [Integrity checks (R1/R5/R6)](#integrity-checks-r1r5r6)
+- [Model + agent bundle](#model--agent-bundle)
+- [Resources, GPU and queues](#resources-gpu-and-queues)
+- [What works today](#what-works-today)
+- [Connecting a real model](#connecting-a-real-model)
+- [Chat adaptation to model modalities](#chat-adaptation-to-model-modalities)
+- [Layer nodes, DHT, reputation and credits](#layer-nodes-dht-reputation-and-credits)
+- [Architecture](#architecture)
+- [What affects performance](#what-affects-performance)
+- [Limitations of the current version](#limitations-of-the-current-version)
+
+## Quick start
+
+```powershell
+python -m pip install -r requirements.txt
+python run.py
+```
+
+Alternative on Windows: `run.bat`.
+
+Tests:
+
+```powershell
+python -m unittest discover -s tests -v          # unit + integration tests
+python tests/smoke_ui.py                         # headless UI smoke test
+$env:PYTHONPATH='.'; python tests/simulate_process.py  # end-to-end simulation
+```
+
+The end-to-end simulation covers demo chat, an OpenAI-compatible chat, adding/seeding/publishing
+a release, bundles, an agent fetched by URL, downloading layers over DHT, the download and
+generation queues, and incomplete-download healing.
+
+The first launch creates `~/.torrai`:
+
+- `models/` — sparse model files (HF-like layout `models--<id>/snapshots/`);
+- `torrents/`, `seeds/` (hardlink view used for seeding), `quarantine/`;
+- `trust/dev_key.key` — local Ed25519 catalog key;
+- `catalog.json`, `state/torrai.sqlite3`, `settings.json`.
+
+A demo release is added automatically: a sparse ~2.1 GB file, 24 layers, a signed manifest. In
+demo mode it is considered ready immediately (real weights are not downloaded), so chat works at
+once; in other modes progress starts from zero. Demo replies are synthetic diagnostics of
+streaming/UI, not answers from a real language model.
+
+## Simple start
+
+The **Settings** tab works in automatic mode by default: the model directory, speed, memory and
+context size, and the mode are chosen from free disk space and RAM. Usually pressing **Save
+settings** is enough. **Restore auto settings** resets everything to the recommended values, and
+**Advanced settings** opens expert parameters (ports, keys, R12/R20–R33 flags) only when needed.
+A choice made in the simple form (including Demo) is preserved while advanced settings are open —
+the old value in an advanced field does not overwrite it. Separate HDD/SSD folders/quotas,
+GPU/VRAM and queue limits are also hidden under advanced settings, keeping the simple mode short.
+
+Chat becomes active only after the model is 100% downloaded in demo and distributed modes. In
+llama-server mode you need a path to the server binary; in local API mode you need an address and
+model name. These modes do not depend on torrent release progress. While the required model is not
+available, the input field and send button are disabled and chat explains the reason and the next
+step. Only a connected OpenAI-compatible server or distributed mode with real GGUF weights returns
+a real answer; otherwise chat text is a diagnostic stub, not a model reply.
+
+If a saved manifest was once corrupted by a local priority mutation (causing
+`R13: model without a verified signature` after restart), the app restores the signed copy from
+the local catalog at startup. Piece priorities no longer modify the signed manifest, so the error
+does not recur.
+
+## Integrity checks (R1/R5/R6)
+
+When a `.torrent` is imported, its piece hashes (SHA-1) go into the signed manifest. The
+**Recheck** button compares available pieces against those hashes; not-yet-downloaded pieces are
+not treated as corrupted. The manifest now has `FileInfo.sha256` and `piece_hashes`. The
+**Publish** action does **not** download the model: it only publishes an already verified
+release, filling missing file and layer hashes from the verified local cache, and re-signs the
+manifest. For incomplete models use **🩹 Heal** — it opens a separate window with all models that
+have unverified pieces and resumes downloading from available sources. Network layer download
+without a SHA-256 in the signed manifest is disabled by default (`require_layer_sha256`): for
+models without such hashes use `.torrent` + libtorrent, which verifies pieces itself. Hardlink
+seeding is created only after a full check and license check; manifest file paths cannot escape
+the release directory. See [RULES.md](RULES.md) for details.
+
+## Model + agent bundle
+
+The **📦 Build bundle** button on the releases tab assembles a signed local release from a GGUF
+model and an agent source directory. The packer:
+
+- copies the model into `model/` and the code into `agent/`;
+- skips `.git`, `__pycache__`, `.env`, private keys (`*.key`, `*.pem`) and temporary files;
+- computes SHA-256 for every file, piece and component, plus piece SHA-1 for `.torrent`;
+- stores `kind="bundle"`, the torrent infohash and a `components` list with versions and hashes;
+- generates a `.torrent` with all bundle files so libtorrent can really seed it, not only simulate;
+- signs the manifest and adds the bundle to the local catalog.
+
+After assembly a bundle can be rechecked, seeded and published with the same buttons as a model.
+Signature checks and `verify_release()` also compare component SHA-256, so replacing `agent/` or
+`model/` does not pass as a valid bundle. Agent code is distributed as data only: TorrAi does not
+run it automatically and does not add it to autostart.
+
+An agent may be provided not only as a local directory but also as a `zip`/`tar`/`tar.gz` URL. A
+URL is accepted only over `http(s)` and only with a mandatory archive SHA-256; the archive is
+downloaded to the cache, hash-checked and unpacked without absolute paths, `..`, symlinks or zip
+bombs. Provenance (`source_url`, `archive_sha256`) goes into the signed manifest.
+
+## Resources, GPU and queues
+
+- **Disk (R5):** advanced settings let you choose a shared cache directory or separate HDD/SSD
+  folders with their own quotas and a per-release limit. Quota checks account for already used
+  space; a folder change applies after restart.
+- **GPU:** with NVIDIA present, the app detects GPUs and VRAM via `nvidia-smi` and picks the
+  number of GPU layers automatically. You can set the device, `-ngl`, VRAM budget and tensor
+  split explicitly; managed llama-server flags are replaced and other arguments are preserved.
+- **Download queue:** no more than the configured number of torrents download at once; the rest
+  are shown as queued. Priority 0–9 changes by double-clicking the Priority column; equal
+  priorities use FIFO, manual pause is not lifted automatically, and priorities persist across
+  restarts.
+- **Generation queue:** shared by chat and API, priority 0–9 with FIFO inside equal priority,
+  limits for all requests and per session, cancellation of a waiting request via Stop, and a cap
+  on concurrent RPCs per layer node. Queue state is exposed in `/v1/status`
+  (`generation_queue`); request priority is a chat parameter.
+- **Heal incomplete downloads:** the **🩹 Heal** button on the Torrents tab opens a window with
+  all models that have unverified pieces. The table shows readiness, missing pieces, layers,
+  status, priority and available sources; **Heal selected** / **Heal all** resumes downloading
+  and tries Web-seed/BEP19 and DHT in order. Network layers are accepted only with a SHA-256 from
+  the signed manifest (R1).
+
+## What works today
+
+| Subsystem | State |
+|---|---|
+| uTorrent-like UI | toolbar, 13-column table, bottom tabs Overview / Layers / Files / Peers / Trackers / Speed / Inference, status bar, log |
+| Add torrent | magnet/name/size/layers/piece dialog + manifest signing |
+| Model + agent bundle | `kind=bundle` packer: model + code in one signed release, SHA-256 of files/pieces/components, seeding and publishing |
+| Storage | quota (global, HDD/SSD and per model including used space), sparse allocation, hardlink seeding, GGUF v3 parser (tensor offsets → layers) |
+| Trust | Ed25519 (PyNaCl) + SHA-256, quarantine verdict, `Verified` ≠ `safe to run`, publish only with consent |
+| Swarm | `libtorrent 2.1` when a `.torrent` exists, otherwise built-in simulation; DHT/peers/speeds/seeding; web-seeds for cold start, including BEP19 `url-list` from `.torrent` (HTTP Range per file or layer URL templates, accepted only by manifest SHA-256) |
+| Layer nodes | LAN multicast **and** public DHT (BEP44 mutable items): node catalog under a separate salt, record versions and per-node shards, lookup by layer; announcements under network-secret and `node_id` keys plus a compatible per-release record. Layers are really downloaded from DHT nodes over signed RPC with SHA-256 verification, catalog cache 30 s, R7 order (critical layers first). Announcements are signed with HMAC-SHA256, DHT records with an Ed25519 key from the same secret. TLS over the HMAC channel with a certificate derived from the network secret; replay protection and SHA-256 checks against the manifest (R1/R9/R12) |
+| Distributed RPC | `distributed` mode: activations are computed by local layers and remote nodes over signed `POST /v1/forward` via TLS; the node response is checked by signature and hash, the route comes from the planner |
+| GGUF kernel | GGUF v3 tensor loader (F32/F16/BF16/Q4_0/Q8_0, K-quants Q4_K/Q5_K/Q6_K including Q4_K_M/Q5_K_M/Q6_K) and a real RMSNorm → attention (RoPE + GQA) → SwiGLU block; enabled automatically when a node has a real `.gguf`, otherwise a deterministic stub runs |
+| KV cache | the layer owner receives KV in the request and returns the updated sliding window; format `{"k": [...], "v": [...]}` with legacy list KV for compatibility, separate K/V are SHA-256 checked and live only inside one generation (R14) |
+| Planner | critical path + rarest-first, route grouping by node, piece priority R7, Run gate R8, automatic GPU layer selection by VRAM |
+| Queues | downloads: active limit, manual priority 0–9, auto-pause separate from user pause; generation: priority/FIFO, limits for all requests and per session, cancel waiting requests, RPC semaphore per node |
+| Chat | three columns (sessions/models · dialog · parameters and metrics), streaming, Stop, SQLite history, `.md` export, delete via **🗑 Delete** or the session context menu (with confirmation, generation stop and history cleanup); the last session opens at startup instead of creating a new one; automatic model capability detection and adaptive attachment/generation buttons |
+| Reliability | a watcher interrupts generation if a layer node disappears (R16); auto-unload after idle (R19); startup failures (R13/R4) and Stop always finish generation even if an adapter sends no final chunk — chat never stays in "Generating…" |
+| Reputation and seeding | SQLite accounting of node successes/failures, latency and served bytes; reputation influences node selection; signed Ed25519 attestations carry observations between machines (freshness, no self-attestation, bounded weight); R12 trust policy is fail-closed by default: third-party scores count only from pinned observers, with a ban list, HEX pins of independent local keys, a source limit, optional majority quorum, and R20 Sybil protection via challenge-response with a minimum confirmed service. R21 binds a vote to release/layer by SHA-256 from the signed manifest; R22 checks source uniqueness against the DHT/LAN catalog; R23 confirms real byte exchange for that release/layer; R24 adds proof of work for observer identity; R25 signs node announcements with an independent Ed25519 key checked against pins; R26 derives self-certified `node_id` from the pubkey; R27 checks `node_id`/key consistency in the DHT catalog; R28 uses slot pointers to reduce node loss during publish races; R29 replaces local service accounting with a portable signed receipt; R30 accepts self-certified `node_id` instead of a manual HEX pin; R31 adds signed credit vouchers with a monotonic sequence and replay protection; R32 publishes the last voucher number in DHT for provider checks; R33 adds a signed provider receipt for an accepted voucher and records number conflicts. Legacy `mesh_secret` signatures remain only in `secret` mode; seeding earns credits, remote reads/RPC spend them, and requests are rejected at zero balance |
+| Local API | `http://127.0.0.1:8080/v1` — `/v1/models`, `/v1/status` (including `generation_queue`), `/v1/chat/completions` with SSE and a `priority` parameter, `/v1/images/generations`, `/v1/audio/speech`; model modalities are returned in `/v1/models` and `/v1/status` |
+
+## Connecting a real model
+
+**Option A — llama.cpp / Ollama / another OpenAI-compatible server.**
+Settings → mode `openai`, `Base URL` (for example `http://127.0.0.1:8080/v1` for llama-server or
+`http://127.0.0.1:11434/v1` for Ollama), model name. Do not point `Base URL` at TorrAi's own API
+on port 8080 — that creates a loop, now blocked with a clear message. If the model is "asleep"
+and the first token arrives after 30 seconds, increase **Runtime timeout** in advanced settings
+(default 300 s); the old timeout was tied to the remote-layer timeout and produced
+`runtime error: timed out`.
+
+**Option B — the app launches llama-server.**
+Mode `llama-server`, provide the binary path and arguments.
+
+**Option C — no model.** Mode `demo`: a deterministic generator that exercises the whole UI,
+streaming, API and statistics without weights. Its messages are marked as diagnostics, not real
+Llama answers.
+
+**Option D — distributed prototype.** Mode `distributed`: the planner assigns local and remote
+layers; local layers apply a deterministic function and remote layers go through signed RPC to
+discovered nodes. If a real GGUF is in the cache/release, the real kernel runs for
+F32/F16/BF16/Q4_0/Q8_0 and K-quants Q4_K/Q5_K/Q6_K with separate K/V; other types (Q2_K/Q3_K/IQ/TQ)
+use the stub. Without real weights this is still only route diagnostics, not a model answer.
+
+## Chat adaptation to model modalities
+
+Chat detects model capabilities itself: it requests `input_modalities` / `output_modalities`
+from an OpenAI-compatible server via `GET /v1/models`, parses explicit manifest/description
+fields and name heuristics (`llava`, `whisper`, `dall-e`, `tts`, `flux`, `gpt-4o`, etc.). Depending
+on the result, only applicable buttons appear: **🖼 Image**, **🎵 Audio**, **📎 File**, and tasks
+such as **Draw**, **Speak**, **Transcribe**. Attachments and generated images/audio are shown in
+the dialog, saved to `~/.torrai/chat_media`, and included in SQLite history and `.md` export.
+
+If a model does not declare modalities, capabilities can be fixed manually: **Settings →
+Inference → Model capabilities** (`auto`, `text`, `vision`, `audio`, `multimodal`, `imagegen`,
+`audiogen`, `all`). The same place sets a separate **Generation model** (for
+`/v1/images/generations` and `/v1/audio/speech`) and the attachment size limit.
+
+For OpenAI-compatible chat, attachments are sent as standard content parts: `image_url` with a
+data URL and `input_audio` with base64; dialog history is sent with the current request. Demo mode
+generates a test PNG image and a WAV signal so the whole interface can be checked without weights.
+
+Real weights are not included in the repository. The demo manifest is synthetic: it verifies
+signing/quota/layer mechanics but contains no real tensors.
+
+The **🌐 Layer nodes** button on the main toolbar shows discovered nodes (including ones found via
+DHT), their reputation and source, lets you verify a signature, run a test layer computation and
+enable/disable your own node. Network secret, external address, ports and bootstrap nodes are set
+in Settings. Public publishing is enabled by the **public DHT (BEP44)** flag; if DHT is unavailable
+the app keeps working over LAN. Credit accounting and the initial balance are configured there
+too; the balance is visible in the nodes dialog and in `/v1/status`. The **⇄ Reputation** button
+starts an exchange of signed observations (background gossip is enabled by the **signed reputation
+gossip** flag); **🛡 Verify observer**, **★ Pin observer** and **⛔ Block observer** manage the
+R12/R20 lists directly from the node list. The trust mode (`pinned`/`secret`/`off`), lists, HEX
+keys, source limit, quorum and R20 Sybil settings are in Settings. There you can enable the R21
+release/layer vote binding requirement, the R22 known-catalog-node requirement, the minimum
+release/layer service volume (R23, in MB), the **signed service receipt (R29)** flag, observer PoW
+difficulty (R24, 0–16 bits), the **signed node announcements (R25)** flag, the **node ID from
+pubkey (R26)** flag and an allowed-releases list. For R25 the announcement key must be pinned in
+the HEX key list as `node_id=HEX`; without pins, announcements are not accepted. R26 checks that
+`node_id` equals `n-` + the first 16 hex chars of SHA-256(pubkey) instead of a separate pin, and
+does not require a pin list if R25 is off; the same flag enables R27: DHT catalog records are
+rejected when their `pubkey` does not match `node_id`. The **DHT catalog slots (R28)** flag enables
+pointer records in 16 slots and reads all slots during lookup. The **signed credit vouchers (R31)**
+flag makes the client sign an Ed25519 permission to spend with a limit, sequence number and
+self-certified `node_id`; the provider rejects a request without a voucher, with a wrong address,
+expired or already accepted. The **voucher checkpoint in DHT (R32)** flag additionally publishes
+the last voucher number under the payer's key; the provider requires the voucher number and
+signature hash to match the checkpoint, so an expired voucher does not pass on another machine
+either. The **provider spend receipts (R33)** flag makes the provider sign a receipt for every
+accepted voucher; the client verifies and stores it in SQLite, and when two different receipts for
+one payer number appear, subsequent vouchers are rejected. Enabled R26/R30 also allow signed
+votes, challenges and R29 receipts without a manual HEX pin if `node_id` is derived from the
+observer's pubkey. The **⇩ DHT** button downloads critical layers from DHT nodes over signed RPC;
+**⬇ Web-seed/BEP19** downloads missing layers from HTTP(S) sources in settings, the manifest or
+the `url-list` of an imported `.torrent`. A `.torrent` path can be specified directly in the **Add
+model torrent** dialog: TorrAi reads the infohash, sizes, files and BEP19 seeds, stores the torrent
+in `~/.torrai/torrents`, and connects web-seeds both in libtorrent and in the layer downloader.
+
+## Architecture
+
+See the detailed Mermaid diagrams in [ARCHITECTURE.en.md](ARCHITECTURE.en.md).
+
+```
+torr_ai/
+  core/       data models, EventBus, rules R1–R19
+  trust/      signatures, hashes, verdicts, reputation, R12 trust policy, signed gossip
+  storage/    quota, sparse files, hardlinks, GGUF parser
+  swarm/      libtorrent backend + simulation + LAN discovery + BEP44 DHT node catalog
+  inference/  layer planner, HMAC layer node, adapters, chat gateway, OpenAI API
+  app/        SQLite state, settings, catalog, orchestrator
+  ui/         main window, table, details, chat, settings, statistics
+```
+
+Threads: swarm and generation run in background threads; in Qt, signals reach the UI through
+bridges (`EventBus` → `Signal`); tables update at 5 Hz and the layer grid is virtualized by row.
+
+## What affects performance
+
+- **Disk:** NVMe, 10–15% free space, 8–16 MB pieces for multi-GB GGUF, sparse writes, hardlinks
+  for seeding (no copying).
+- **Download:** web-seeds for cold start and layer healing from DHT nodes (critical first),
+  40–100 peers, pipeline 16–32 requests, endgame, upload limit ≈ 85% of the channel.
+- **Inference:** 1 GbE minimum (10 GbE preferred), RTT < 2–5 ms, Q4_K_M/Q5, local VRAM layers,
+  asynchronous pipeline, KV on the range owner. `first token` and `tok/s` metrics are visible in
+  chat.
+- **UI:** batched updates at 5–10 Hz, no synchronous I/O on the UI thread.
+
+## Limitations of the current version
+
+This is a working end-to-end prototype, not a production P2P network. In particular:
+
+- the GGUF kernel decodes F32/F16/BF16/Q4_0/Q8_0 and K-quants Q4_K/Q5_K/Q6_K (including
+  Q4_K_M/Q5_K_M/Q6_K files); Q2_K/Q3_K, IQ and TQ types are not supported yet — they keep using
+  `layer_transform_with_kv`;
+- attention supports RoPE, GQA and separate K/V (if `attn_v.weight` exists in GGUF), but it is a
+  simplified block on flat activations, not byte-for-byte compatibility with llama.cpp;
+- discovery works simultaneously over LAN (multicast) and public DHT (BEP44 mutable items): the
+  node catalog lives under the salt `torr-ai-dir-v1:<release>`, per-node records under keys
+  derived from the network secret and `node_id`, and one shared per-release record remains for old
+  clients. TTL is 300 s, republication every 180 s. The catalog is updated read-modify-write;
+  libtorrent 2.1 has no CAS, so under truly simultaneous publication the index may temporarily
+  lose a node until the next republish. Record versions and per-node shards let a reader restore a
+  node if it is known from LAN; with R26/R27 the catalog additionally rejects records where
+  `node_id` is not derived from `pubkey`, but this does not replace CAS or provide full consensus.
+  With R28 the publisher also writes a pointer into one of 16 slots and the reader queries all
+  slots and shards, so a publish race loses a node only on a collision in one slot, not in the
+  whole index;
+- web-seeds download layers via HTTP Range or URL templates and always verify the manifest
+  SHA-256; BEP19 `url-list` is read from `.torrent` and used by both libtorrent and the layer
+  loader; WebTorrent/WebRTC signaling is unavailable in libtorrent 2.1, so browser WebRTC peers are
+  not supported; the demo release is not served by web-seeds;
+- credits are local accounting for one user, without consensus or cross-machine double-spend
+  protection. R31 adds a payer-signed permission with a limit and monotonic number, so the same
+  voucher cannot be presented twice to the same node, but different nodes still do not see each
+  other's spending. R32 publishes the last voucher number in DHT and checks it at the provider,
+  reducing the risk of reuse on another machine, but without CAS in BEP44 it is not atomic and
+  does not replace global consensus. R33 adds a signed provider receipt and records a conflict
+  between two receipts for one number, but the conflict is discovered only after both receipts
+  become visible to one node. Reputation is carried by signed observations, but it is gossip with
+  bounded weight, not Byzantine consensus: by default third-party scores do not count until an
+  observer is pinned. A node signs observations with an independent local Ed25519 key from
+  `~/.torrai/trust/observer_key.key` (not derivable from `mesh_secret`); the pubkey is published in
+  `/v1/node/info` and must be explicitly pinned as `node_id=HEX`. Legacy attestations from
+  `mesh_secret` are accepted only in `secret` mode and their impact is capped at ±3. This is still
+  gossip, not a standalone PKI with a global root of trust. The R20 challenge proves control of a
+  key and confirmed service, but not identity uniqueness; R21 compares a layer hash with the signed
+  manifest but does not prove that this observer served that release; with R22 an observer must be
+  announced in the DHT/LAN catalog of that release and must not use one key from different
+  addresses, but it does not prevent creating many independent keys; R23 checks only locally
+  accounted byte exchange with that observer for that release/layer (`-1` means the whole
+  release), so it does not prove service to other nodes and does not protect against accounting
+  tampering on the machine itself; R29 adds a portable receipt signed by the byte receiver, but it
+  requires a pinned key or a self-certified R26 ID and does not prove identity uniqueness; R24
+  raises the cost of a new identity via PoW in challenge-response, but does not provide global
+  uniqueness: one physical node can compute many keys, paying for each; R25 protects node
+  announcements with an independent Ed25519 signature over the network HMAC, but when enabled it
+  requires secure distribution of `node_id=HEX` pins — a local policy, not a global PKI; R26 makes
+  `node_id` self-certifying (`n-` + 16 hex of SHA-256(pubkey)), so an identifier cannot be swapped
+  inside a signed announcement, but one physical node can still create many different keys;
+- TLS over HMAC is enabled by default; it can be disabled by clearing the **TLS over the node
+  HMAC channel** flag in settings (for example, for plain HTTP debugging);
+- license moderation and the takedown catalog are only checks for explicit NC/gated labels in
+  `core/rules.py`.
+
+Vote binding to a release and layer hash from the signed manifest (R21), source checking against
+the DHT/LAN catalog with key-reuse control (R22), and confirmation of a vote by real byte exchange
+for that release/layer (R23) are implemented. R24 adds a computational fee for observer identity
+via PoW; R25 binds a node announcement to a signed independent key verified against pins; R26 makes
+the node identifier a self-certifying derivative of the pubkey; R27 checks that correspondence in
+the DHT catalog; R28 spreads catalog pointers across slots and reduces publish-race loss without
+CAS; R29 replaces local service accounting with a portable signed recipient receipt; R30 lets such
+a vote and receipt be confirmed by a self-certified `node_id` without a manual pin; R31 requires a
+signed credit spend permission with replay protection; R32 publishes the last voucher number in DHT
+for provider verification; R33 issues a signed receipt for an accepted voucher and records number
+conflicts. Full cryptographic node uniqueness without a global PKI/consensus remains an open
+problem. Full catalog consensus requires CAS/a new BEP44 version and is not implemented in
+libtorrent 2.1 yet.

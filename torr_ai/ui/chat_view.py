@@ -1,0 +1,767 @@
+from __future__ import annotations
+
+import html
+import time
+
+from PySide6.QtCore import QObject, Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QPixmap
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDoubleSpinBox,
+    QFileDialog,
+    QFormLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QListWidget,
+    QListWidgetItem,
+    QMenu,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QSpinBox,
+    QSplitter,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..core.models import ChatParams, TorrentEntry
+from ..core.multimodal import ChatAttachment, MediaKind, ModelCapabilities, load_attachment
+from ..inference.adapters import GenerationChunk
+from ..inference.planner import build_plan
+from .theme import make_scroll_area
+
+
+class StreamBridge(QObject):
+    chunk = Signal(str)
+    media = Signal(object)
+    done = Signal(object)
+    error = Signal(str)
+
+
+class ChatView(QWidget):
+    def __init__(self, service) -> None:
+        super().__init__()
+        self.service = service
+        sessions = service.gateway.sessions()
+        if sessions:
+            loaded = service.gateway.session(sessions[0].id)
+            self.session = loaded or sessions[0]
+        else:
+            self.session = service.gateway.new_session()
+        self.handle = None
+        self._pending_done = None
+        self._answer = ""
+        self._last_prompt = ""
+        self._last_attachments: list[ChatAttachment] = []
+        self._attachments: list[ChatAttachment] = []
+        self._caps = ModelCapabilities()
+        self._bubble: QLabel | None = None
+        self.bridge = StreamBridge()
+        self.bridge.chunk.connect(self._append_token)
+        self.bridge.media.connect(self._add_media)
+        self.bridge.done.connect(self._finish)
+
+        left = self._left_panel()
+        center = self._center_panel()
+        right = self._right_panel()
+        left.setMinimumWidth(150)
+        center.setMinimumWidth(280)
+        right.setMinimumWidth(190)
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.addWidget(left)
+        splitter.addWidget(center)
+        splitter.addWidget(right)
+        splitter.setChildrenCollapsible(False)
+        splitter.setStretchFactor(0, 1)
+        splitter.setStretchFactor(1, 4)
+        splitter.setStretchFactor(2, 1)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(2, 2, 2, 2)
+        layout.addWidget(splitter)
+        self.reload_sessions()
+        self.reload_models()
+        self._render_messages()
+
+    # ---------- panels ----------
+    def _left_panel(self) -> QWidget:
+        w = QWidget()
+        layout = QVBoxLayout(w)
+        self.btn_new = QPushButton("＋ Новый чат")
+        self.btn_new.clicked.connect(self.new_chat)
+        self.btn_delete = QPushButton("🗑 Удалить")
+        self.btn_delete.setToolTip("Удалить выбранный чат (можно также нажать правой кнопкой в списке)")
+        self.btn_delete.clicked.connect(self._delete_selected_session)
+        buttons = QHBoxLayout()
+        buttons.addWidget(self.btn_new, 1)
+        buttons.addWidget(self.btn_delete)
+        self.session_list = QListWidget()
+        self.session_list.itemClicked.connect(self._select_session)
+        self.session_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.session_list.customContextMenuRequested.connect(self._session_context_menu)
+        self.model_combo = QComboBox()
+        self.model_combo.currentIndexChanged.connect(self._on_model_changed)
+        self.lbl_model = QLabel("Модель: не выбрана")
+        self.lbl_model.setWordWrap(True)
+        self.btn_unload = QPushButton("Выгрузить из VRAM")
+        self.btn_unload.clicked.connect(self._unload)
+        layout.addLayout(buttons)
+        layout.addWidget(QLabel("Сессии:"))
+        layout.addWidget(self.session_list, 2)
+        layout.addWidget(QLabel("Модель (только ГОТОВАЯ):"))
+        layout.addWidget(self.model_combo)
+        layout.addWidget(self.lbl_model)
+        layout.addWidget(self.btn_unload)
+        return w
+
+    def _center_panel(self) -> QWidget:
+        w = QWidget()
+        layout = QVBoxLayout(w)
+        self.lbl_no_model = QLabel()
+        self.lbl_no_model.setWordWrap(True)
+        self.lbl_no_model.setObjectName("hint")
+        self.lbl_no_model.setVisible(False)
+        layout.addWidget(self.lbl_no_model)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.messages_host = QWidget()
+        self.messages_layout = QVBoxLayout(self.messages_host)
+        self.messages_layout.addStretch(1)
+        self.scroll.setWidget(self.messages_host)
+        self.input = QPlainTextEdit()
+        self.input.setPlaceholderText("Сообщение… Enter — отправить, Shift+Enter — новая строка")
+        self.input.setMinimumHeight(64)
+        self.input.setMaximumHeight(120)
+        self.input.installEventFilter(self)
+
+        self.combo_task = QComboBox()
+        self.combo_task.addItem("💬 Чат")
+        self.combo_task.setItemData(0, "chat")
+        self.combo_task.setToolTip("Тип запроса определяется возможностями выбранной модели")
+        self.btn_attach_image = QPushButton("🖼 Картинка")
+        self.btn_attach_image.clicked.connect(lambda: self._pick_attachment(MediaKind.IMAGE))
+        self.btn_attach_audio = QPushButton("🎵 Звук")
+        self.btn_attach_audio.clicked.connect(lambda: self._pick_attachment(MediaKind.AUDIO))
+        self.btn_attach_file = QPushButton("📎 Файл")
+        self.btn_attach_file.clicked.connect(lambda: self._pick_attachment(MediaKind.FILE))
+        tools = QHBoxLayout()
+        tools.addWidget(self.combo_task)
+        tools.addWidget(self.btn_attach_image)
+        tools.addWidget(self.btn_attach_audio)
+        tools.addWidget(self.btn_attach_file)
+        tools.addStretch(1)
+
+        self.attachment_list = QListWidget()
+        self.attachment_list.setMaximumHeight(64)
+        self.attachment_list.setToolTip("Двойной клик — убрать вложение")
+        self.attachment_list.itemDoubleClicked.connect(self._remove_attachment)
+        self.lbl_attach_hint = QLabel("Вложений нет")
+        self.lbl_attach_hint.setObjectName("hint")
+
+        row = QHBoxLayout()
+        self.btn_send = QPushButton("Отправить ▶")
+        self.btn_send.clicked.connect(self.send)
+        self.btn_stop = QPushButton("Stop")
+        self.btn_stop.setObjectName("danger")
+        self.btn_stop.setEnabled(False)
+        self.btn_stop.clicked.connect(self.stop)
+        self.lbl_state = QLabel("Готово")
+        row.addWidget(self.lbl_state, 1)
+        row.addWidget(self.btn_stop)
+        row.addWidget(self.btn_send)
+        layout.addWidget(self.scroll, 1)
+        layout.addLayout(tools)
+        layout.addWidget(self.lbl_attach_hint)
+        layout.addWidget(self.attachment_list)
+        layout.addWidget(self.input)
+        layout.addLayout(row)
+        return w
+
+    def _right_panel(self) -> QWidget:
+        w = QWidget()
+        outer = QVBoxLayout(w)
+        caps_group = QGroupBox("Возможности модели")
+        caps_layout = QVBoxLayout(caps_group)
+        self.lbl_caps = QLabel("—")
+        self.lbl_caps.setWordWrap(True)
+        self.lbl_caps.setObjectName("hint")
+        caps_layout.addWidget(self.lbl_caps)
+        outer.addWidget(caps_group)
+
+        group = QGroupBox("Параметры генерации")
+        form = QFormLayout(group)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        self.spin_temp = QDoubleSpinBox()
+        self.spin_temp.setRange(0, 2)
+        self.spin_temp.setSingleStep(0.05)
+        self.spin_top_p = QDoubleSpinBox()
+        self.spin_top_p.setRange(0, 1)
+        self.spin_top_p.setSingleStep(0.05)
+        self.spin_max = QSpinBox()
+        self.spin_max.setRange(32, 32768)
+        self.spin_context = QSpinBox()
+        self.spin_context.setRange(1024, 131072)
+        self.spin_seed = QSpinBox()
+        self.spin_seed.setRange(-1, 2_000_000_000)
+        self.spin_priority = QSpinBox()
+        self.spin_priority.setRange(0, 9)
+        self.spin_priority.setValue(5)
+        self.spin_priority.setToolTip(
+            "Приоритет запроса в общей очереди генерации: 9 — первым, 0 — последним."
+        )
+        self.chk_local = QCheckBox("Только локальные слои (R9)")
+        self.system = QPlainTextEdit()
+        self.system.setFixedHeight(64)
+        form.addRow("Temperature:", self.spin_temp)
+        form.addRow("Top-P:", self.spin_top_p)
+        form.addRow("Max tokens:", self.spin_max)
+        form.addRow("Контекст:", self.spin_context)
+        form.addRow("Seed:", self.spin_seed)
+        form.addRow("Приоритет:", self.spin_priority)
+        form.addRow("", self.chk_local)
+        form.addRow("System prompt:", self.system)
+        outer.addWidget(group)
+
+        route_group = QGroupBox("Маршрут слоёв (R11)")
+        route_layout = QVBoxLayout(route_group)
+        self.route_tree = QTreeWidget()
+        self.route_tree.setHeaderLabels(["Узел", "Слои", "Задержка"])
+        route_header = self.route_tree.header()
+        route_header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        route_header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        route_header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        self.route_tree.setUniformRowHeights(True)
+        route_layout.addWidget(self.route_tree)
+        outer.addWidget(route_group)
+
+        perf_group = QGroupBox("Скорость")
+        perf_layout = QFormLayout(perf_group)
+        self.lbl_ttft = QLabel("—")
+        self.lbl_tps = QLabel("—")
+        self.lbl_tokens = QLabel("—")
+        self.lbl_mode = QLabel(self.service.gateway.mode_label)
+        perf_layout.addRow("First token:", self.lbl_ttft)
+        perf_layout.addRow("Токен/с:", self.lbl_tps)
+        perf_layout.addRow("Токенов:", self.lbl_tokens)
+        perf_layout.addRow("Рантайм:", self.lbl_mode)
+        outer.addWidget(perf_group)
+        btn_export = QPushButton("Экспорт чата .md")
+        btn_export.clicked.connect(self.export)
+        outer.addWidget(btn_export)
+        outer.addStretch(1)
+        area = make_scroll_area(w)
+        area.setMinimumWidth(190)
+        return area
+
+    # ---------- helpers ----------
+    def reload_models(self) -> None:
+        self.model_combo.blockSignals(True)
+        self.model_combo.clear()
+        ready = [e for e in self.service.entries if e.progress >= 0.999]
+        for entry in ready:
+            self.model_combo.addItem(entry.manifest.name, entry.id)
+        if ready:
+            current = next((i for i, e in enumerate(ready) if e.id == self.session.release_id), 0)
+            self.model_combo.setCurrentIndex(current)
+            self.session.release_id = ready[current].id
+        self.model_combo.blockSignals(False)
+        entry = self.current_entry()
+        if entry:
+            plan = build_plan(entry, self.service.peers_for(entry), self.service.settings)
+            self.lbl_model.setText(f"{entry.manifest.name}\nстатус: {entry.status.value} · слоёв {entry.layers_ready}/{len(entry.manifest.layers)}")
+            self.route_tree.clear()
+            for hop in plan.route:
+                self.route_tree.addTopLevelItem(QTreeWidgetItem([hop.node, hop.layers, f"{hop.latency_ms:.1f} мс"]))
+        else:
+            self.lbl_model.setText("Нет готовых моделей — докачай релиз во вкладке «Торренты»")
+            self.route_tree.clear()
+        self._update_capabilities()
+        self._update_availability()
+
+    def current_entry(self) -> TorrentEntry | None:
+        rid = self.model_combo.currentData() or self.session.release_id
+        return self.service.entry(rid) if rid else None
+
+    def _update_availability(self) -> None:
+        """Без готовой модели чат неактивен и показывает понятную причину."""
+        settings = self.service.settings
+        mode = settings.inference_mode
+        ready = self.model_combo.count() > 0
+        if mode in ("demo", "distributed"):
+            enabled = ready
+            reason = (
+                "Модель ещё не готова. Откройте вкладку «Торренты» и дождитесь завершения "
+                "загрузки (100%) — после этого чат станет доступен."
+            )
+        elif mode == "llama-server":
+            enabled = bool(getattr(settings, "llama_server_path", "")) or self.service.gateway.runtime.active
+            reason = (
+                "Для режима llama-server укажите путь к исполняемому файлу в дополнительных "
+                "настройках — после этого чат станет доступен."
+            )
+        else:
+            enabled = bool(settings.inference_base_url and settings.inference_model)
+            reason = "Укажите адрес локального API и имя модели в настройках."
+        for widget in (
+            self.input,
+            self.combo_task,
+            self.btn_attach_image,
+            self.btn_attach_audio,
+            self.btn_attach_file,
+        ):
+            widget.setEnabled(enabled)
+        self.btn_send.setEnabled(enabled and self.handle is None)
+        self.lbl_no_model.setVisible(not enabled)
+        if not enabled:
+            self.lbl_no_model.setText(reason)
+
+    # ---------- адаптивные возможности ----------
+    def _update_capabilities(self) -> None:
+        caps = self.service.gateway.capabilities(self.current_entry())
+        self._caps = caps
+        self.lbl_caps.setText(" · ".join(caps.labels()) + f"  [{caps.source}]")
+        self.btn_attach_image.setVisible(caps.vision or caps.image_output)
+        self.btn_attach_audio.setVisible(caps.audio_input)
+        self.btn_attach_file.setVisible(True)
+
+        current = self.combo_task.currentData() or "chat"
+        options = [("chat", "💬 Чат")]
+        if caps.image_output:
+            options.append(("image", "🎨 Нарисовать"))
+        if caps.audio_output:
+            options.append(("audio", "🔊 Озвучить"))
+        if caps.audio_input:
+            options.append(("transcribe", "📝 Транскрибировать"))
+        self.combo_task.blockSignals(True)
+        self.combo_task.clear()
+        for value, label in options:
+            self.combo_task.addItem(label, value)
+        index = self.combo_task.findData(current)
+        self.combo_task.setCurrentIndex(index if index >= 0 else 0)
+        self.combo_task.blockSignals(False)
+
+    def _pick_attachment(self, kind: str) -> None:
+        filters = {
+            MediaKind.IMAGE: "Изображения (*.png *.jpg *.jpeg *.gif *.webp *.bmp);;Все файлы (*.*)",
+            MediaKind.AUDIO: "Аудио (*.wav *.mp3 *.ogg *.m4a *.flac);;Все файлы (*.*)",
+            MediaKind.FILE: "Все файлы (*.*)",
+        }
+        path, _ = QFileDialog.getOpenFileName(self, "Прикрепить файл", "", filters.get(kind, "*.*"))
+        if not path:
+            return
+        limit = int(getattr(self.service.settings, "max_attachment_mb", 32) or 32) * 1024 * 1024
+        try:
+            attachment = load_attachment(path, kind, max_bytes=limit)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Вложение", str(exc))
+            return
+        self._attachments.append(attachment)
+        self._render_attachments()
+
+    def _render_attachments(self) -> None:
+        self.attachment_list.clear()
+        for index, attachment in enumerate(self._attachments):
+            marker = {
+                MediaKind.IMAGE: "🖼",
+                MediaKind.AUDIO: "🎵",
+                MediaKind.VIDEO: "🎬",
+            }.get(attachment.kind, "📎")
+            item = QListWidgetItem(f"{marker} {attachment.name}")
+            item.setData(Qt.ItemDataRole.UserRole, index)
+            item.setToolTip("Двойной клик — убрать вложение")
+            self.attachment_list.addItem(item)
+        self.lbl_attach_hint.setText(
+            f"Вложений: {len(self._attachments)}" if self._attachments else "Вложений нет"
+        )
+
+    def _remove_attachment(self, item: QListWidgetItem) -> None:
+        index = item.data(Qt.ItemDataRole.UserRole)
+        if isinstance(index, int) and 0 <= index < len(self._attachments):
+            self._attachments.pop(index)
+            self._render_attachments()
+
+    def reload_sessions(self) -> None:
+        self.session_list.clear()
+        current = None
+        for session in self.service.gateway.sessions():
+            item = QListWidgetItem(session.title)
+            item.setData(Qt.ItemDataRole.UserRole, session.id)
+            self.session_list.addItem(item)
+            if session.id == self.session.id:
+                current = item
+        if current:
+            self.session_list.setCurrentItem(current)
+        self.btn_delete.setEnabled(self.session_list.count() > 0)
+
+    def _select_session(self, item: QListWidgetItem) -> None:
+        self._open_session(item.data(Qt.ItemDataRole.UserRole))
+
+    def _open_session(self, session_id: str) -> bool:
+        session = self.service.gateway.session(session_id)
+        if not session:
+            return False
+        self.session = session
+        self._render_messages()
+        self.reload_models()
+        self._load_params()
+        return True
+
+    def _session_context_menu(self, pos) -> None:
+        item = self.session_list.itemAt(pos)
+        if not item:
+            return
+        menu = QMenu(self)
+        open_action = menu.addAction("Открыть")
+        delete_action = menu.addAction("🗑 Удалить чат")
+        chosen = menu.exec(self.session_list.mapToGlobal(pos))
+        if chosen == open_action:
+            self._select_session(item)
+        elif chosen == delete_action:
+            self._delete_session(item.data(Qt.ItemDataRole.UserRole))
+
+    def _delete_selected_session(self) -> None:
+        item = self.session_list.currentItem()
+        if item:
+            self._delete_session(item.data(Qt.ItemDataRole.UserRole))
+
+    def _delete_session(self, session_id: str | None) -> None:
+        if not session_id:
+            return
+        session = next((s for s in self.service.gateway.sessions() if s.id == session_id), None)
+        if not session:
+            return
+        answer = QMessageBox.question(
+            self,
+            "Удалить чат",
+            f"Удалить чат «{session.title}»? История сообщений будет удалена.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        is_current = session.id == self.session.id
+        if is_current and self.handle:
+            # Prevents _finish() from saving the cancelled exchange into a deleted session.
+            self.handle = None
+            self._pending_done = None
+            self._bubble = None
+            self.btn_send.setEnabled(True)
+            self.btn_stop.setEnabled(False)
+            self.lbl_state.setText("Готово")
+        self.service.gateway.delete_session(session_id)
+        if is_current:
+            remaining = self.service.gateway.sessions()
+            if remaining:
+                self._open_session(remaining[0].id)
+            else:
+                release_id = self.session.release_id
+                self.session = self.service.gateway.new_session(release_id)
+                self.reload_models()
+                self._render_messages()
+                self._load_params()
+        self.reload_sessions()
+
+    def new_chat(self) -> None:
+        self.session = self.service.gateway.new_session(self.session.release_id)
+        self.reload_sessions()
+        self._render_messages()
+
+    def _on_model_changed(self) -> None:
+        rid = self.model_combo.currentData()
+        if rid and rid != self.session.release_id:
+            # R17: changing model starts a new session
+            self.session = self.service.gateway.new_session(rid)
+            self.session.release_id = rid
+            self.service.gateway.update_params(self.session, self._params())
+            self.reload_sessions()
+            self._render_messages()
+            self.reload_models()
+
+    def _unload(self) -> None:
+        if entry := self.current_entry():
+            self.service.set_runtime_loaded(entry.id, False)
+
+    def _params(self) -> ChatParams:
+        return ChatParams(
+            temperature=self.spin_temp.value(),
+            top_p=self.spin_top_p.value(),
+            max_tokens=self.spin_max.value(),
+            context=self.spin_context.value(),
+            system_prompt=self.system.toPlainText() or "Ты полезный локальный ИИ-помощник TorrAi.",
+            seed=self.spin_seed.value(),
+            priority=self.spin_priority.value(),
+            local_only=self.chk_local.isChecked()
+            or not getattr(self.service.settings, "remote_nodes_allowed", True),
+        )
+
+    def _load_params(self) -> None:
+        p = self.session.params
+        self.spin_temp.setValue(p.temperature)
+        self.spin_top_p.setValue(p.top_p)
+        self.spin_max.setValue(p.max_tokens)
+        self.spin_context.setValue(p.context)
+        self.spin_seed.setValue(p.seed)
+        self.spin_priority.setValue(int(getattr(p, "priority", 5)))
+        self.chk_local.setChecked(p.local_only)
+        self.system.setPlainText(p.system_prompt)
+
+    def _render_messages(self) -> None:
+        while self.messages_layout.count() > 1:
+            item = self.messages_layout.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        session = self.service.gateway.session(self.session.id)
+        for message in session.messages if session else []:
+            self._add_bubble(
+                message.role,
+                message.content,
+                message.stats,
+                message.attachments,
+                message.media,
+            )
+        self.messages_layout.addStretch(1)
+
+    def _media_widget(self, attachment: ChatAttachment, role: str) -> QWidget:
+        host = QWidget()
+        column = QVBoxLayout(host)
+        column.setContentsMargins(4, 4, 4, 4)
+        column.setSpacing(3)
+        if attachment.kind == MediaKind.IMAGE:
+            preview = QLabel()
+            pixmap = QPixmap()
+            if attachment.path:
+                pixmap.load(attachment.path)
+            if pixmap.isNull():
+                pixmap.loadFromData(attachment.read_bytes())
+            if pixmap.isNull():
+                preview.setText("[изображение недоступно]")
+            else:
+                preview.setPixmap(
+                    pixmap.scaled(
+                        360,
+                        240,
+                        Qt.AspectRatioMode.KeepAspectRatio,
+                        Qt.TransformationMode.SmoothTransformation,
+                    )
+                )
+            column.addWidget(preview)
+        elif attachment.kind == MediaKind.AUDIO:
+            row = QHBoxLayout()
+            row.addWidget(QLabel("🎵 " + attachment.name))
+            btn = QPushButton("▶ Открыть")
+            btn.setMaximumWidth(90)
+
+            def play() -> None:
+                if attachment.path and QUrl.fromLocalFile(attachment.path).isValid():
+                    QDesktopServices.openUrl(QUrl.fromLocalFile(attachment.path))
+
+            btn.clicked.connect(play)
+            row.addWidget(btn)
+            row.addStretch(1)
+            column.addLayout(row)
+        else:
+            label = QLabel(f"📎 {attachment.name}")
+            label.setWordWrap(True)
+            column.addWidget(label)
+        name = QLabel(attachment.name)
+        name.setObjectName("hint")
+        name.setWordWrap(True)
+        column.addWidget(name)
+        host.setObjectName("bubble_user" if role == "user" else "bubble_ai")
+        return host
+
+    def _add_bubble(
+        self,
+        role: str,
+        text: str,
+        stats=None,
+        attachments: list[ChatAttachment] | None = None,
+        media: list[ChatAttachment] | None = None,
+    ) -> QLabel:
+        host = QWidget()
+        row = QHBoxLayout(host)
+        row.setContentsMargins(0, 0, 0, 0)
+        column = QWidget()
+        inner = QVBoxLayout(column)
+        inner.setContentsMargins(0, 0, 0, 0)
+        inner.setSpacing(4)
+
+        bubble = QLabel(html.escape(text).replace("\n", "<br>"))
+        bubble.setWordWrap(True)
+        bubble.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        bubble.setObjectName("bubble_user" if role == "user" else "bubble_ai")
+        inner.addWidget(bubble)
+        for attachment in attachments or []:
+            inner.addWidget(self._media_widget(attachment, role))
+        for attachment in media or []:
+            inner.addWidget(self._media_widget(attachment, role))
+        if stats:
+            details = QLabel(
+                f"first token {stats.ttft_ms} мс · {stats.tokens_per_sec:.1f} tok/s · {stats.tokens} токенов"
+            )
+            details.setObjectName("hint")
+            inner.addWidget(details)
+
+        max_width = max(240, self.messages_host.width() - 60) if self.messages_host.width() > 100 else 700
+        column.setMaximumWidth(max_width)
+        if role == "user":
+            row.addStretch(1)
+            row.addWidget(column)
+        else:
+            row.addWidget(column)
+            row.addStretch(1)
+        self.messages_layout.insertWidget(self.messages_layout.count() - 1, host)
+        return bubble
+
+    def _add_media(self, items: list[ChatAttachment]) -> None:
+        if not self.handle:
+            return
+        for attachment in items or []:
+            self.messages_layout.insertWidget(
+                self.messages_layout.count() - 1, self._media_widget(attachment, "assistant")
+            )
+        self.scroll.verticalScrollBar().setValue(self.scroll.verticalScrollBar().maximum())
+
+    # ---------- generation ----------
+    def send(self) -> None:
+        if self.handle:
+            return
+        task = self.combo_task.currentData() or "chat"
+        prompt = self.input.toPlainText().strip()
+        if not prompt:
+            defaults = {"image": "Красивая абстрактная картинка", "audio": "Короткое приветствие"}
+            prompt = defaults.get(task, "")
+            if not prompt:
+                if task == "transcribe" and not any(
+                    item.kind == MediaKind.AUDIO for item in self._attachments
+                ):
+                    QMessageBox.information(self, "Транскрипция", "Прикрепите аудиофайл.")
+                    return
+                if not prompt:
+                    return
+        attachments = list(self._attachments)
+        self._last_prompt = prompt
+        self._last_attachments = attachments
+        self.input.clear()
+        self._attachments.clear()
+        self._render_attachments()
+        self.service.gateway.update_params(self.session, self._params())
+        self._add_bubble("user", prompt, attachments=attachments)
+        self._bubble = self._add_bubble("assistant", "")
+        self._answer = ""
+        self.lbl_state.setText("Генерация…")
+        self.btn_send.setEnabled(False)
+        self.btn_stop.setEnabled(True)
+
+        def on_chunk(chunk: GenerationChunk) -> None:
+            self.bridge.chunk.emit(chunk.text)
+            if chunk.media:
+                self.bridge.media.emit(list(chunk.media))
+            if chunk.done or chunk.stats:
+                if self.handle is None:
+                    # A refusal can be delivered before stream() returns the handle.
+                    self._pending_done = chunk
+                else:
+                    self.bridge.done.emit(chunk)
+
+        entry = self.current_entry()
+        self.handle = self.service.gateway.stream(
+            self.session,
+            prompt,
+            entry,
+            self.service.inference_peers(entry),
+            on_chunk,
+            attachments,
+            task,
+            list(self.session.messages),
+        )
+        if self._pending_done is not None:
+            pending, self._pending_done = self._pending_done, None
+            self.bridge.done.emit(pending)
+
+    def stop(self) -> None:
+        if self.handle:
+            self.handle.cancel()
+            self.lbl_state.setText("Остановлено")
+
+    def _append_token(self, text: str) -> None:
+        if not text or not self.handle:
+            return
+        self._answer += text
+        if self._bubble:
+            self._bubble.setText(html.escape(self._answer).replace("\n", "<br>"))
+        self.scroll.verticalScrollBar().setValue(self.scroll.verticalScrollBar().maximum())
+
+    def _finish(self, chunk: GenerationChunk) -> None:
+        if not self.handle:
+            return
+        handle = self.handle
+        self.handle = None
+        self.service.gateway.save_exchange(
+            self.session, self._last_prompt, self._answer, handle, self._last_attachments
+        )
+        if chunk.stats:
+            self.lbl_ttft.setText(f"{chunk.stats.ttft_ms} мс")
+            self.lbl_tps.setText(f"{chunk.stats.tokens_per_sec:.1f}")
+            self.lbl_tokens.setText(str(chunk.stats.tokens))
+            if self._bubble:
+                details = QLabel(
+                    f"first token {chunk.stats.ttft_ms} мс · {chunk.stats.tokens_per_sec:.1f} tok/s · {chunk.stats.tokens} токенов"
+                )
+                details.setObjectName("hint")
+                self.messages_layout.insertWidget(self.messages_layout.count() - 1, details)
+        if handle.cancel_event.is_set():
+            if self._bubble:
+                self._bubble.setText(self._bubble.text() + " <i>[прервано]</i>")
+        self.btn_send.setEnabled(True)
+        self.btn_stop.setEnabled(False)
+        self.lbl_state.setText("Готово")
+        self.reload_sessions()
+        self._render_messages()
+        self._bubble = None
+
+    def export(self) -> None:
+        session = self.service.gateway.session(self.session.id)
+        if not session:
+            return
+        lines = [f"# {session.title}", f"Модель: {session.release_id}", ""]
+        for message in session.messages:
+            suffix = ""
+            if message.attachments:
+                suffix += " · вложения: " + ", ".join(item.name for item in message.attachments)
+            if message.media:
+                suffix += " · медиа: " + ", ".join(item.name for item in message.media)
+            lines.append(f"**{message.role}**: {message.content}{suffix}\n")
+        from PySide6.QtWidgets import QFileDialog
+
+        path, _ = QFileDialog.getSaveFileName(self, "Экспорт чата", "chat.md", "Markdown (*.md)")
+        if path:
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(lines))
+            QMessageBox.information(self, "Экспорт", "Чат сохранён")
+
+    def eventFilter(self, watched, event) -> bool:
+        from PySide6.QtCore import QEvent
+        from PySide6.QtGui import QKeyEvent
+
+        if watched is self.input and event.type() == QEvent.Type.KeyPress:
+            if isinstance(event, QKeyEvent) and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+                    return False
+                self.send()
+                return True
+        return super().eventFilter(watched, event)
+
+    def refresh(self) -> None:
+        self.reload_models()
+        self.lbl_mode.setText(self.service.gateway.mode_label)
+        self._update_capabilities()

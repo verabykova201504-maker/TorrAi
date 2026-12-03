@@ -1,0 +1,418 @@
+"""Real GGUF tensor loader and transformer-layer kernel.
+
+Supported tensor types: F32, F16, BF16, Q4_0, Q8_0 and the K-quants Q4_K,
+Q5_K and Q6_K (including Q4_K_M/Q5_K_M/Q6_K files, which mix them with F16).
+Attention supports RoPE, grouped-query attention and separate K/V caches
+(with a tied fallback when the model has no ``attn_v.weight``).
+"""
+from __future__ import annotations
+
+import math
+import re
+import struct
+from dataclasses import dataclass
+from pathlib import Path
+
+try:
+    import numpy as np
+except ImportError:  # pragma: no cover - зависимость есть в requirements.txt
+    np = None
+
+from ..storage.cache import gguf_data_offset, read_gguf_string, read_gguf_value
+
+# Идентификаторы типов из ggml.h (GGML_TYPE_*); Q8_0 = 8, BF16 = 30.
+DT_F32 = 0
+DT_F16 = 1
+DT_Q4_0 = 2
+DT_Q8_0 = 8
+DT_Q2_K = 10
+DT_Q3_K = 11
+DT_Q4_K = 12
+DT_Q5_K = 13
+DT_Q6_K = 14
+DT_BF16 = 30
+ITEMSIZE = {DT_F32: 4, DT_F16: 2, DT_BF16: 2}
+BLOCK_BYTES = {DT_Q4_0: 18, DT_Q8_0: 34}
+BLOCK_WEIGHTS = 32
+# Суперблоки K-квантов содержат 256 весов; размеры структур из ggml-common.h.
+K_BLOCK_BYTES = {DT_Q4_K: 144, DT_Q5_K: 176, DT_Q6_K: 210}
+K_BLOCK_WEIGHTS = 256
+
+
+class UnsupportedTensorType(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class GgufTensor:
+    name: str
+    dims: tuple[int, ...]
+    dtype: int
+    offset: int  # relative to tensor data area
+
+    @property
+    def count(self) -> int:
+        result = 1
+        for dim in self.dims:
+            result *= dim
+        return result
+
+
+class GgufFile:
+    """Reads GGUF v3 header and individual tensors without loading the whole file."""
+
+    def __init__(self, path: str | Path) -> None:
+        self.path = Path(path)
+        self.metadata: dict[str, object] = {}
+        self.tensors: dict[str, GgufTensor] = {}
+        with open(self.path, "rb") as fh:
+            if fh.read(4) != b"GGUF":
+                raise ValueError("не GGUF файл")
+            version = struct.unpack("<I", fh.read(4))[0]
+            if version != 3:
+                raise ValueError(f"неподдерживаемая версия GGUF: {version}")
+            tensor_count, kv_count = struct.unpack("<QQ", fh.read(16))
+            for _ in range(kv_count):
+                key = read_gguf_string(fh)
+                value_type = struct.unpack("<I", fh.read(4))[0]
+                self.metadata[key] = read_gguf_value(fh, value_type)
+            raw_tensors: list[tuple[str, tuple[int, ...], int, int]] = []
+            for _ in range(tensor_count):
+                name = read_gguf_string(fh)
+                n_dims = struct.unpack("<I", fh.read(4))[0]
+                dims = tuple(struct.unpack("<Q", fh.read(8))[0] for _ in range(n_dims))
+                dtype = struct.unpack("<I", fh.read(4))[0]
+                offset = struct.unpack("<Q", fh.read(8))[0]
+                raw_tensors.append((name, dims, dtype, offset))
+            self.data_offset = gguf_data_offset(fh.tell())
+            for name, dims, dtype, offset in raw_tensors:
+                self.tensors[name] = GgufTensor(name, dims, dtype, offset)
+
+    def tensor(self, name: str):
+        """Return one tensor as float32 ndarray; never materializes the whole model."""
+        if np is None:
+            raise RuntimeError("для GGUF-вычислений нужен numpy")
+        info = self.tensors.get(name)
+        if info is None:
+            raise KeyError(name)
+        if info.dtype in BLOCK_BYTES:
+            blocks = (info.count + BLOCK_WEIGHTS - 1) // BLOCK_WEIGHTS
+            size = blocks * BLOCK_BYTES[info.dtype]
+        elif info.dtype in K_BLOCK_BYTES:
+            blocks = (info.count + K_BLOCK_WEIGHTS - 1) // K_BLOCK_WEIGHTS
+            size = blocks * K_BLOCK_BYTES[info.dtype]
+        elif info.dtype in ITEMSIZE:
+            size = info.count * ITEMSIZE[info.dtype]
+        else:
+            raise UnsupportedTensorType(
+                f"тип {info.dtype} тензора {name} пока не поддерживается "
+                "(доступны F32/F16/BF16/Q4_0/Q8_0/Q4_K/Q5_K/Q6_K)"
+            )
+        with open(self.path, "rb") as fh:
+            fh.seek(self.data_offset + info.offset)
+            raw = fh.read(size)
+        if len(raw) != size:
+            raise ValueError(f"тензор {name} обрезан")
+        if info.dtype in BLOCK_BYTES or info.dtype in K_BLOCK_BYTES:
+            values = self._dequant_blocks(raw, info.dtype, info.count)[: info.count]
+        elif info.dtype == DT_F32:
+            values = np.frombuffer(raw, dtype="<f4")
+        elif info.dtype == DT_F16:
+            values = np.frombuffer(raw, dtype="<f2").astype(np.float32)
+        else:
+            words = np.frombuffer(raw, dtype="<u2").astype(np.uint32) << 16
+            values = words.view(np.float32)
+        return np.array(values, dtype=np.float32, copy=True).reshape(info.dims)
+
+    @staticmethod
+    def _dequant_blocks(raw: bytes, dtype: int, count: int):
+        if dtype in K_BLOCK_BYTES:
+            return GgufFile._dequant_k_blocks(raw, dtype, count)
+        blocks = (count + BLOCK_WEIGHTS - 1) // BLOCK_WEIGHTS
+        packed = np.frombuffer(raw, dtype=np.uint8).reshape(blocks, BLOCK_BYTES[dtype])
+        scales = np.frombuffer(packed[:, :2].copy().tobytes(), dtype="<f2").astype(np.float32)
+        if dtype == DT_Q4_0:
+            quant = packed[:, 2:]
+            low = (quant & 0x0F).astype(np.float32) - 8.0
+            high = (quant >> 4).astype(np.float32) - 8.0
+            values = np.empty((blocks, BLOCK_WEIGHTS), dtype=np.float32)
+            values[:, 0::2] = low
+            values[:, 1::2] = high
+        else:
+            quant = np.frombuffer(packed[:, 2:].copy().tobytes(), dtype="<i1").reshape(blocks, BLOCK_WEIGHTS)
+            values = quant.astype(np.float32)
+        return (values * scales[:, None]).reshape(-1)
+
+    @staticmethod
+    def _scale_min_k4(j: int, scales):
+        """Векторный аналог get_scale_min_k4() из ggml."""
+        if j < 4:
+            d = scales[:, j] & 63
+            m = scales[:, j + 4] & 63
+        else:
+            d = (scales[:, j + 4] & 0x0F) | ((scales[:, j - 4] >> 6) << 4)
+            m = (scales[:, j + 4] >> 4) | ((scales[:, j] >> 6) << 4)
+        return d.astype(np.float32), m.astype(np.float32)
+
+    @staticmethod
+    def _dequant_k_blocks(raw: bytes, dtype: int, count: int):
+        """Деквантовка суперблоков Q4_K/Q5_K/Q6_K по эталону ggml-quants.c."""
+        blocks = (count + K_BLOCK_WEIGHTS - 1) // K_BLOCK_WEIGHTS
+        values = np.zeros((blocks, K_BLOCK_WEIGHTS), dtype=np.float32)
+        packed = np.frombuffer(raw, dtype=np.uint8).reshape(blocks, K_BLOCK_BYTES[dtype])
+
+        if dtype in (DT_Q4_K, DT_Q5_K):
+            d = np.frombuffer(packed[:, :2].copy().tobytes(), dtype="<f2").astype(np.float32)
+            dmin = np.frombuffer(packed[:, 2:4].copy().tobytes(), dtype="<f2").astype(np.float32)
+            scales = packed[:, 4:16]
+            quant = packed[:, 16:] if dtype == DT_Q4_K else packed[:, 48:]
+            qh = packed[:, 16:48] if dtype == DT_Q5_K else None
+            for group in range(4):
+                base = group * 64
+                index = group * 2
+                sc1, mn1 = GgufFile._scale_min_k4(index, scales)
+                sc2, mn2 = GgufFile._scale_min_k4(index + 1, scales)
+                d1 = (d * sc1)[:, None]
+                m1 = (dmin * mn1)[:, None]
+                d2 = (d * sc2)[:, None]
+                m2 = (dmin * mn2)[:, None]
+                block = quant[:, group * 32 : (group + 1) * 32]
+                low = (block & 0x0F).astype(np.float32)
+                high = (block >> 4).astype(np.float32)
+                if qh is not None:
+                    bits = qh.astype(np.uint16)
+                    low += ((bits & (1 << (2 * group))) != 0).astype(np.float32) * 16.0
+                    high += ((bits & (2 << (2 * group))) != 0).astype(np.float32) * 16.0
+                values[:, base : base + 32] = d1 * low - m1
+                values[:, base + 32 : base + 64] = d2 * high - m2
+            return values.reshape(-1)
+
+        ql = packed[:, :128]
+        qh = packed[:, 128:192]
+        scales = np.frombuffer(packed[:, 192:208].copy().tobytes(), dtype="<i1").reshape(blocks, 16)
+        d = np.frombuffer(packed[:, 208:210].copy().tobytes(), dtype="<f2").astype(np.float32)
+        indexes = np.arange(32) // 16
+        for half in range(2):
+            base = half * 128
+            qlo = half * 64
+            qho = half * 32
+            sco = half * 8
+            low_q = ql[:, qlo : qlo + 32].astype(np.int16)
+            high_q = ql[:, qlo + 32 : qlo + 64].astype(np.int16)
+            high_bits = qh[:, qho : qho + 32].astype(np.int16)
+            q1 = ((low_q & 0x0F) | ((high_bits & 0x03) << 4)) - 32
+            q2 = ((high_q & 0x0F) | (((high_bits >> 2) & 0x03) << 4)) - 32
+            q3 = ((low_q >> 4) | (((high_bits >> 4) & 0x03) << 4)) - 32
+            q4 = ((high_q >> 4) | (((high_bits >> 6) & 0x03) << 4)) - 32
+            scale = d[:, None] * scales[:, sco : sco + 8].astype(np.float32)
+            values[:, base : base + 32] = scale[:, indexes] * q1
+            values[:, base + 32 : base + 64] = scale[:, indexes + 2] * q2
+            values[:, base + 64 : base + 96] = scale[:, indexes + 4] * q3
+            values[:, base + 96 : base + 128] = scale[:, indexes + 6] * q4
+        return values.reshape(-1)
+
+
+class GGUFLayerKernel:
+    """Runs a small real transformer block over a flat activation vector.
+
+    Supported tensor names follow llama.cpp conventions:
+    ``blk.N.attn_norm/attn_q/attn_k/attn_v/attn_output/ffn_norm/ffn_up/ffn_gate/ffn_down``.
+    Missing tensors degrade to identity operations, so even partial models work.
+    """
+
+    MAX_DIM = 256
+
+    def __init__(self, path: str | Path, layers=None) -> None:
+        self.file = GgufFile(path)
+        self.layers = list(layers or [])
+        self._prefixes: dict[int, str] = {}
+        for index, layer in enumerate(self.layers):
+            match = re.search(r"blk\.(\d+)", layer.name)
+            if match:
+                self._prefixes[index] = f"blk.{match.group(1)}."
+
+    def supports(self, index: int) -> bool:
+        if np is None:
+            return False
+        if index in self._prefixes:
+            prefix = self._prefixes[index]
+            return any(name.startswith(prefix) for name in self.file.tensors)
+        name = self.layers[index].name.lower() if index < len(self.layers) else ""
+        if "embed" in name:
+            return any("embed" in key.lower() for key in self.file.tensors)
+        if "output" in name or "lm_head" in name:
+            return any("output" in key.lower() or "lm_head" in key.lower() for key in self.file.tensors)
+        return False
+
+    @staticmethod
+    def _as_kv(kv, window: int) -> dict[str, list[list[float]]]:
+        """Accept both legacy list KV and the new split k/v dictionary."""
+        if isinstance(kv, dict):
+            keys = [list(row) for row in kv.get("k", [])][-window:]
+            values = [list(row) for row in kv.get("v", [])][-window:]
+        else:
+            keys = [list(row) for row in (kv or [])][-window:]
+            values = [list(row) for row in keys]
+        return {"k": keys, "v": values}
+
+    def forward(self, index: int, activation: list[float], kv=None, window: int = 32) -> tuple[list[float], dict[str, list[list[float]]]]:
+        window = max(1, min(window, self.MAX_DIM))
+        state = self._as_kv(kv, window)
+        x = np.asarray(activation[: self.MAX_DIM], dtype=np.float32)
+        dim = x.size
+        if index in self._prefixes:
+            x, state = self._block(self._prefixes[index], x, state, window)
+        else:
+            name = self.layers[index].name.lower() if index < len(self.layers) else ""
+            key = self._pick(("token_embd.weight", "tok_embeddings.weight", "embeddings.weight") if "embed" in name else ("output.weight", "lm_head.weight"))
+            if key is not None:
+                x = self._fit(self._matvec(self.file.tensor(key), x), dim)
+        x = self._fit(x, dim)
+        result = [round(float(value), 6) for value in x]
+        if state["k"]:
+            previous = np.asarray(state["k"][-1][:dim], dtype=np.float32)
+            if previous.size == dim:
+                result = [
+                    round(float(0.75 * current + 0.25 * past), 6)
+                    for current, past in zip(result, previous)
+                ]
+        return result, state
+
+    def _pick(self, names: tuple[str, ...], prefix: str = ""):
+        for name in names:
+            key = prefix + name
+            if key in self.file.tensors:
+                return key
+        return None
+
+    def _tensor(self, prefix: str, names: tuple[str, ...]):
+        key = self._pick(names, prefix)
+        return self.file.tensor(key) if key else None
+
+    @staticmethod
+    def _fit(values, dim: int):
+        if values.size > dim:
+            return values[:dim]
+        if values.size < dim:
+            return np.pad(values, (0, dim - values.size))
+        return values
+
+    @staticmethod
+    def _matvec(weight, vector):
+        if weight.ndim != 2:
+            raise ValueError("ожидалась двумерная матрица весов")
+        if weight.shape[1] == vector.size:
+            return weight @ vector
+        if weight.shape[0] == vector.size:
+            return weight.T @ vector
+        raise ValueError(f"форма весов {weight.shape} не подходит к активации {vector.size}")
+
+    @staticmethod
+    def _rmsnorm(vector, weight=None):
+        scale = 1.0 / math.sqrt(float(np.mean(vector * vector)) + 1e-5)
+        if weight is not None and weight.ndim == 1 and weight.size == vector.size:
+            return vector * scale * weight
+        return vector * scale
+
+    @staticmethod
+    def _project(weight, vector, dim: int):
+        """Apply a linear weight even if the flat activation has another size."""
+        if weight is None:
+            return GGUFLayerKernel._fit(vector, dim)
+        source = GGUFLayerKernel._fit(vector, weight.shape[1])
+        return GGUFLayerKernel._fit(GGUFLayerKernel._matvec(weight, source), dim)
+
+    @staticmethod
+    def _rows_to_heads(rows: list[list[float]], n_kv: int, head_dim: int, kv_len: int):
+        matrix = np.zeros((len(rows), kv_len), dtype=np.float32)
+        for position, row in enumerate(rows):
+            values = np.asarray(row[:kv_len], dtype=np.float32)
+            matrix[position, : values.size] = values
+        return matrix.reshape(len(rows), n_kv, head_dim)
+
+    def _rope(self, vector, heads: int, head_dim: int, position: int):
+        """Rotary positional embedding, applied to Q and K only (never to V)."""
+        if head_dim < 2 or position <= 0:
+            return vector
+        base = float(self.file.metadata.get("llama.rope.freq_base", 10000.0))
+        result = vector.copy()
+        half = head_dim // 2
+        for head in range(heads):
+            offset = head * head_dim
+            for i in range(half):
+                frequency = 1.0 / (base ** (2 * i / head_dim))
+                angle = position * frequency
+                cosine, sine = math.cos(angle), math.sin(angle)
+                first = result[offset + i]
+                second = result[offset + half + i]
+                result[offset + i] = first * cosine - second * sine
+                result[offset + half + i] = first * sine + second * cosine
+        return result
+
+    def _attention(
+        self,
+        query,
+        key,
+        value,
+        state: dict[str, list[list[float]]],
+        window: int,
+    ) -> tuple[object, dict[str, list[list[float]]]]:
+        """Multi-head attention with separate cached K/V, RoPE and GQA."""
+        dim = query.size
+        n_head = max(1, min(int(self.file.metadata.get("llama.attention.head_count", 1)), dim))
+        n_kv = max(1, min(int(self.file.metadata.get("llama.attention.head_count_kv", n_head)), n_head))
+        head_dim = max(1, dim // n_head)
+        q_len = n_head * head_dim
+        kv_len = n_kv * head_dim
+        position = len(state.get("k", []))
+        q = self._rope(self._fit(query, q_len), n_head, head_dim, position)
+        k = self._rope(self._fit(key, kv_len), n_kv, head_dim, position)
+        v = self._fit(value, kv_len)
+        past_k = self._rows_to_heads(state.get("k", []), n_kv, head_dim, kv_len)
+        past_v = self._rows_to_heads(state.get("v", []), n_kv, head_dim, kv_len)
+        keys = np.vstack([past_k, k.reshape(1, n_kv, head_dim)])[-window:]
+        values = np.vstack([past_v, v.reshape(1, n_kv, head_dim)])[-window:]
+        q_heads = q.reshape(n_head, head_dim)
+        output = np.zeros(dim, dtype=np.float32)
+        scale = math.sqrt(head_dim)
+        for head in range(n_head):
+            kv_head = (head * n_kv) // n_head
+            scores = (keys[:, kv_head, :] @ q_heads[head]) / scale
+            weights = np.exp(scores - np.max(scores))
+            weights /= np.sum(weights)
+            start = head * head_dim
+            output[start : start + head_dim] = weights @ values[:, kv_head, :]
+        updated = {
+            "k": [row.reshape(-1).tolist() for row in keys],
+            "v": [row.reshape(-1).tolist() for row in values],
+        }
+        return output, updated
+
+    def _block(self, prefix: str, x, state: dict[str, list[list[float]]], window: int):
+        dim = x.size
+        norm1 = self._tensor(prefix, ("attn_norm.weight", "attention_norm.weight"))
+        qw = self._tensor(prefix, ("attn_q.weight", "attn.query.weight"))
+        kw = self._tensor(prefix, ("attn_k.weight", "attn.key.weight"))
+        vw = self._tensor(prefix, ("attn_v.weight", "attn.value.weight"))
+        ow = self._tensor(prefix, ("attn_output.weight", "attn.o.weight"))
+        h = self._rmsnorm(x, norm1)
+        query = self._project(qw, h, dim)
+        key = self._project(kw, h, dim)
+        # Без явного V-тензора сохраняем прежнюю связанную K/V-поведение.
+        value = self._project(vw, h, dim) if vw is not None else key.copy()
+        attention, state = self._attention(query, key, value, state, window)
+        x = x + self._project(ow, attention, dim)
+
+        norm2 = self._tensor(prefix, ("ffn_norm.weight", "ffn.norm.weight"))
+        up = self._tensor(prefix, ("ffn_up.weight", "feed_forward.up.weight"))
+        gate = self._tensor(prefix, ("ffn_gate.weight", "feed_forward.gate.weight"))
+        down = self._tensor(prefix, ("ffn_down.weight", "feed_forward.down.weight"))
+        h2 = self._rmsnorm(x, norm2)
+        feed = self._project(up, h2, dim)
+        if gate is not None:
+            gate_value = self._project(gate, h2, dim)
+            # Устойчивый сигмоид: exp только от отрицательных абсолютных значений.
+            decay = np.exp(-np.abs(gate_value))
+            sigmoid = np.where(gate_value >= 0, 1.0 / (1.0 + decay), decay / (1.0 + decay))
+            feed = feed * sigmoid
+        return x + self._project(down, feed, dim), state

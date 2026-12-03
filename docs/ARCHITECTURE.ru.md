@@ -1,0 +1,272 @@
+# Архитектура TorrAi (RU)
+
+> 🌐 **Язык / Language:** **Русский** · [English](ARCHITECTURE.en.md) · [Краткий обзор](../README.md) · [Подробно](README.ru.md) · [Правила R1–R33](RULES.md)
+
+Документ описывает крупные компоненты, потоки данных и точки доверия. Схемы используют
+Mermaid и отображаются на GitHub без дополнительных плагинов.
+
+## 1. Компоненты системы
+
+```mermaid
+flowchart TB
+    subgraph Clients["Клиенты"]
+        USER["Пользователь"]
+        EXT["Внешний OpenAI-клиент"]
+    end
+
+    subgraph UI["Интерфейс и API"]
+        QT["PySide6 UI<br/>Торренты · Чат · Статистика · Настройки"]
+        API["Local API<br/>/v1/models · /v1/chat/completions · /v1/status"]
+    end
+
+    subgraph APP["ApplicationService — оркестратор"]
+        ORCH["Каталог · настройки · SQLite"]
+        GW["ChatGateway<br/>сессии · стриминг · очередь"]
+        PLAN["Планировщик слоёв<br/>R7 · R8"]
+        RT["RuntimeManager<br/>demo · openai · llama-server · distributed"]
+    end
+
+    subgraph TRUST["Доверие"]
+        SIGN["Подписи Ed25519<br/>SHA-256 · карантин"]
+        REP["Репутация · кредиты<br/>R12 · R20–R33"]
+    end
+
+    subgraph STORAGE["Хранилище"]
+        ST["StorageManager<br/>sparse · квоты · hardlink"]
+        GGUF["GGUF v3<br/>парсер и ядро"]
+    end
+
+    subgraph SWARM["Сварм"]
+        LT["libtorrent / симуляция"]
+        WS["Web-seeds · BEP19"]
+        DHT["DHT BEP44 · LAN multicast"]
+    end
+
+    subgraph NODES["Узлы слоёв"]
+        LNS["LayerNodeServer<br/>TLS + HMAC + SHA-256"]
+        RLC["RemoteLayerClient"]
+    end
+
+    subgraph EXTNET["Внешние системы"]
+        PEERS["Пиры и трекеры"]
+        DHTNET["Публичный DHT"]
+        HTTP["HTTP(S) web-seeds"]
+        LLM["llama-server / Ollama / OpenAI"]
+    end
+
+    USER --> QT
+    EXT --> API
+    QT --> ORCH
+    API --> GW
+    ORCH --> GW
+    ORCH --> ST
+    ORCH --> SIGN
+    ORCH --> LT
+    ORCH --> DHT
+    GW --> PLAN
+    GW --> RT
+    GW --> REP
+    PLAN --> RLC
+    RT --> LLM
+    RLC --> LNS
+    LT --> PEERS
+    WS --> HTTP
+    DHT --> DHTNET
+    LT --> ST
+    WS --> ST
+    ST --> GGUF
+    LNS --> GGUF
+    SIGN --> ST
+```
+
+### Ключевые связи
+
+| Компонент | Отвечает за | Основные файлы |
+|---|---|---|
+| `UI` | окно, таблица релизов, детали, чат, настройки, статистика, правила | `torr_ai/ui/*` |
+| `ApplicationService` | сборка подсистем, каталог, настройки, SQLite, фоновые задачи | `torr_ai/app/service.py` |
+| `SwarmService` | загрузка/раздача, очередь загрузок, приоритеты, сидинг | `torr_ai/swarm/service.py` |
+| `ChatGateway` | сессии, стриминг, отмена, очередь генерации, метрики | `torr_ai/inference/gateway.py` |
+| `Планировщик` | критические слои, rarest-first, маршрут local/remote | `torr_ai/inference/planner.py` |
+| `Trust` | подписи, хеши, вердикты, репутация, кредиты, R12/R20–R33 | `torr_ai/trust/*` |
+| `Storage` | квоты, sparse-файлы, hardlink-сидинг, GGUF | `torr_ai/storage/*` |
+| `Сварм` | libtorrent/симуляция, DHT, web-seeds, LAN-обнаружение | `torr_ai/swarm/*` |
+| `Узлы слоёв` | публикация/поиск узлов, RPC слоёв, KV, TLS+HMAC | `torr_ai/inference/node.py`, `torr_ai/swarm/dht.py` |
+| `Local API` | OpenAI-совместимые эндпоинты | `torr_ai/inference/api.py` |
+
+## 2. Жизненный цикл релиза
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as Пользователь
+    participant APP as ApplicationService
+    participant TR as Trust
+    participant SW as Swarm
+    participant ST as Storage
+
+    U->>APP: Добавить .torrent / magnet / бандл
+    APP->>TR: Проверить подпись манифеста
+    TR-->>APP: Вердикт R1/R2
+    APP->>ST: Выделить sparse-файл, проверить квоту R5
+    APP->>SW: Поставить в очередь загрузки R6/R7
+    SW->>ST: Записать куски и проверить SHA-256/SHA-1
+    U->>APP: «Перепроверить»
+    APP->>TR: Сверить наличные куски с подписанными хешами
+    TR-->>APP: Готово R1/R6
+    APP->>ST: Создать hardlink-сидинг
+    APP-->>U: Можно запускать R13 и публиковать
+```
+
+Порядок важен: сеть не считается источником истины. Куски принимаются только после проверки
+против подписанного манифеста, а сидинг и публикация — только после полной проверки.
+
+## 3. Путь инференса
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Чат / API
+    participant G as ChatGateway
+    participant P as Планировщик
+    participant L as Локальные слои
+    participant R as Удалённый узел
+    participant K as KV-кэш владельца
+
+    C->>G: prompt + priority
+    G->>P: build_plan()
+    P-->>G: local/remote + route
+    G->>L: forward по локальным слоям
+    L->>K: читать и обновить KV
+    G->>R: POST /v1/forward (TLS + HMAC + ваучер)
+    R->>K: KV диапазона слоёв
+    R-->>G: активации + KV + подпись
+    G->>G: проверить SHA-256 R1/R9
+    G-->>C: SSE-чанки · Stop · метрики
+```
+
+- Локальные и удалённые слои выбирает планировщик; маршрут группируется по узлам.
+- KV-кэш живёт на владельце диапазона слоёв и не передаётся целиком.
+- Удалённый ответ проверяется по подписи и хешу; при потере узла генерация прерывается (R16).
+- `Stop` отменяет генерацию в рантайме, даже если адаптер не прислал финальный чанк (R15).
+
+## 4. Карта модулей
+
+```mermaid
+flowchart LR
+    subgraph core["core"]
+        MODELS["models.py<br/>Manifest · LayerInfo · Settings"]
+        RULES["rules.py<br/>R1–R19"]
+        EVENTS["events.py<br/>EventBus"]
+        AUTO["autoconfig.py"]
+        MULTI["multimodal.py"]
+        PATHS["paths.py · pieces.py"]
+    end
+
+    subgraph app["app"]
+        SERVICE["service.py"]
+        STATE["state.py"]
+        CATALOG["catalog.py"]
+        SETTINGS["settings_store.py"]
+    end
+
+    subgraph swarm["swarm"]
+        BACKEND["backend.py"]
+        SERVICE2["service.py"]
+        BEP19["bep19.py"]
+        WEBSEED["webseed.py"]
+        DISCOVERY["discovery.py"]
+        DHT["dht.py"]
+    end
+
+    subgraph inference["inference"]
+        ADAPTERS["adapters.py"]
+        GATEWAY["gateway.py"]
+        PLANNER["planner.py"]
+        NODE["node.py"]
+        GGUF["gguf.py"]
+        API["api.py"]
+        SCHED["scheduler.py"]
+        TLS["tls.py"]
+    end
+
+    subgraph trust["trust"]
+        SIGNING["signing.py"]
+        REPUTATION["reputation.py"]
+        CREDITS["credits.py"]
+        OBSERVER["observer_key.py"]
+    end
+
+    subgraph storage["storage"]
+        CACHE["cache.py"]
+    end
+
+    subgraph pack["pack"]
+        BUNDLE["bundle.py"]
+        FETCH["fetch.py"]
+    end
+
+    SERVICE --> STATE
+    SERVICE --> CATALOG
+    SERVICE --> SETTINGS
+    SERVICE --> SERVICE2
+    SERVICE --> DISCOVERY
+    SERVICE --> DHT
+    SERVICE --> GATEWAY
+    SERVICE --> NODE
+    SERVICE --> CACHE
+    SERVICE --> SIGNING
+    SERVICE --> BUNDLE
+    GATEWAY --> ADAPTERS
+    GATEWAY --> PLANNER
+    GATEWAY --> SCHED
+    GATEWAY --> STATE
+    PLANNER --> RULES
+    NODE --> SIGNING
+    NODE --> REPUTATION
+    NODE --> CREDITS
+    NODE --> GGUF
+    SERVICE2 --> BACKEND
+    SERVICE2 --> BEP19
+    BACKEND --> WEBSEED
+    DHT --> DISCOVERY
+    BUNDLE --> FETCH
+    SIGNING --> MODELS
+    RULES --> MODELS
+```
+
+## 5. Потоки и хранилище
+
+- **Потоки:** сварм и генерация работают в фоновых потоках; Qt получает сигналы через мосты
+  (`EventBus` → `Signal`). Таблицы обновляются с частотой 5 Гц, сетка слоёв виртуализирована.
+- **Данные:** `~/.torrai/models`, `torrents`, `seeds`, `quarantine`, `trust`, `catalog.json`,
+  `state/torrai.sqlite3`, `settings.json`, `chat_media`.
+- **Секреты:** `trust/dev_key.key` — ключ каталога; `trust/observer_key.key` — независимый ключ
+  наблюдателя; `mesh_secret` задаётся в настройках и не хранится в репозитории.
+- **Сеть:** libtorrent при наличии `.torrent`, иначе симуляция; DHT и LAN-обнаружение работают
+  параллельно; web-seeds используются для холодного старта и догрузки.
+
+## 6. Точки доверия
+
+```mermaid
+flowchart LR
+    MANIFEST["Подписанный манифест<br/>Ed25519 + SHA-256"] --> VERIFY["Проверка R1/R2/R4"]
+    VERIFY --> QUARANTINE["Карантин<br/>до проверки"]
+    VERIFY --> CACHE["Рабочий кэш"]
+    CACHE --> SEED["Сидинг R6"]
+    CACHE --> RUN["Run R8/R13"]
+    RUN --> RPC["Удалённый RPC<br/>TLS + HMAC R9"]
+    RPC --> HASH["Сверка SHA-256 слоя R1"]
+    HASH --> GEN["Генерация R14–R16"]
+    REP["Репутация и кредиты<br/>R12/R20–R33"] --> RPC
+    REP --> SEED
+```
+
+Ни один сетевой ответ не попадает в рабочий кэш без проверки хеша и подписи. Репутация и
+кредиты влияют на выбор узлов, но не заменяют криптографическую проверку.
+
+## 7. Связанные документы
+
+- [Подробное описание](README.ru.md)
+- [Правила R1–R33](RULES.md)
+- [English architecture](ARCHITECTURE.en.md)

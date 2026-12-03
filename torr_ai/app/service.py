@@ -1,0 +1,992 @@
+"""Application orchestrator tying storage, trust, swarm and inference together."""
+from __future__ import annotations
+
+import hashlib
+import logging
+import shutil
+import uuid
+import threading
+import time
+from pathlib import Path
+
+from ..core.events import EventBus
+from ..core.models import Manifest, ModelStatus, PieceStatus, Settings, TorrentEntry, VerificationVerdict
+from ..core.paths import safe_relative_path
+from ..core.pieces import piece_indices
+from ..core.rules import can_seed, check_license, download_order
+from ..inference.adapters import RuntimeManager
+from ..inference.api import ApiServer
+from ..inference.gateway import ChatGateway
+from ..inference.node import LayerNodeServer, LayerSource, RemoteLayerClient, ensure_layer_kernel
+from ..storage.cache import StorageManager, hash_layer_bytes
+from ..swarm.bep19 import torrent_summary
+from ..swarm.dht import DhtLayerDiscovery, select_dht_host
+from ..swarm.discovery import LayerDiscovery
+from ..swarm.service import SwarmService
+from ..swarm.webseed import WebSeedClient
+from ..trust.observer_key import ObserverKey
+from ..trust.reputation import AttestationTrust, ReputationLedger, node_key
+from ..trust.signing import Signer, hash_file, verify_manifest, verify_pieces as verify_manifest_pieces, verify_release
+from .catalog import Catalog
+from .settings_store import SettingsStore
+from .state import StateStore
+
+
+class ApplicationService:
+    def __init__(self, data_dir: str | None = None) -> None:
+        self.bus = EventBus()
+        self.settings_store = SettingsStore(Path(data_dir or Path.home() / ".torrai") / "settings.json")
+        self.settings: Settings = self.settings_store.load()
+        if data_dir:
+            self.settings.data_dir = data_dir
+        self.storage = StorageManager(self.settings)
+        self.signer = Signer(str(Path(self.settings.data_dir) / "trust" / "dev_key.key"))
+        if not self.settings.pinned_public_keys:
+            self.settings.pinned_public_keys = [self.signer.public_hex]
+            self.settings_store.save(self.settings)
+            self.log("DEV: сгенерирован и зашит локальный ключ каталога")
+        self.catalog = Catalog(Path(self.settings.data_dir) / "catalog.json", self.signer)
+        self.observer_key = ObserverKey(
+            Path(self.settings.data_dir) / "trust" / "observer_key.key"
+        )
+        if self.settings.local_observer_pubkey != self.observer_key.public_hex:
+            self.settings.local_observer_pubkey = self.observer_key.public_hex
+            self.settings_store.save(self.settings)
+            self.log(
+                f"R12: локальный ключ наблюдателя {self.observer_key.public_hex[:16]}…"
+            )
+        self.store = StateStore(self.storage.state_db)
+        self.ledger = ReputationLedger(self.store.conn)
+        self.ledger.set_trust(AttestationTrust.from_settings(self.settings))
+        self.ledger.set_proof_checker(self._release_layer_hash)
+        self.ledger.set_source_checker(self._known_dht_source)
+        self.swarm = SwarmService(self.settings, self.storage, self.bus)
+        self.webseeds = WebSeedClient(
+            self.settings,
+            log=self.log,
+            torrent_path=lambda release_id: self.storage.torrent_path(release_id),
+        )
+        self.runtime = RuntimeManager(self.settings)
+        self.remote_layers = RemoteLayerClient(
+            self.settings, self.ledger, observer_key=self.observer_key
+        )
+        self.gateway = ChatGateway(
+            self.settings,
+            self.store,
+            self.runtime,
+            ledger=self.ledger,
+            remote_layers=self.remote_layers,
+        )
+        self.api = ApiServer(self.settings, self.gateway, lambda: list(self.swarm.entries.values()))
+        self.discovery = LayerDiscovery(
+            self.settings,
+            external_host=select_dht_host(self.settings),
+            observer_key=self.observer_key,
+        )
+        if getattr(self.settings, "require_signed_node_ads", False):
+            self.discovery.set_pubkey_checker(self._node_pubkey_allowed)
+        self.remote_layers.node_id = self.discovery.node_id
+        self.dht = DhtLayerDiscovery(self.settings, self.discovery, self.bus)
+        self.layer_node = LayerNodeServer(
+            self.settings,
+            self.discovery.node_id,
+            ledger=self.ledger,
+            observer_key=self.observer_key,
+            credit_checkpoint_lookup=self.dht.get_credit_checkpoint,
+        )
+        self.remote_layers.credit_checkpoint_publisher = (
+            self.dht.publish_credit_checkpoint
+        )
+        self.discovery.set_reputation_provider(
+            lambda address: self.ledger.reputation(address, self.settings.mesh_secret)
+        )
+        self.gateway.set_discovery(self.discovery)
+        self._ad_stop = threading.Event()
+        self._ad_thread: threading.Thread | None = None
+        self._gossip_stop = threading.Event()
+        self._gossip_thread: threading.Thread | None = None
+        self._dht_cache: dict[str, tuple[float, list]] = {}
+        self.bus.subscribe("log", self.log)
+
+    def start(self) -> None:
+        self.swarm.start()
+        self.api.start()
+        self.discovery.start()
+        self.dht.start()
+        if self.settings.layer_node_enabled:
+            try:
+                address = self.layer_node.start(port=self.settings.layer_node_port)
+                self.remote_layers.local_address = address
+                self.log(f"R9: узел слоёв слушает {address} (HMAC-SHA256)")
+            except OSError as exc:
+                self.log(f"узел слоёв не запущен: {exc}")
+        self._ad_thread = threading.Thread(target=self._advertise_loop, name="torr-ai-ads", daemon=True)
+        self._ad_thread.start()
+        if self.settings.reputation_gossip_enabled:
+            self._gossip_thread = threading.Thread(
+                target=self._gossip_loop, name="torr-ai-rep-gossip", daemon=True
+            )
+            self._gossip_thread.start()
+        manifests = self.store.load_torrents()
+        priorities = self.store.load_torrent_priorities()
+        if not manifests:
+            demo = self.catalog.sample_manifest()
+            self.catalog.save([demo])
+            self.add_torrent(demo, initial_progress=self._initial_progress(demo))
+        else:
+            for manifest in manifests:
+                try:
+                    repaired = self._repair_manifest(manifest)
+                    self.add_torrent(
+                        repaired,
+                        initial_progress=self._initial_progress(repaired),
+                        priority=priorities.get(repaired.release_id, 5),
+                    )
+                except Exception as exc:
+                    self.log(f"не удалось восстановить {manifest.release_id}: {exc}")
+        self.log("TorrAi готов. Локальный API: " f"http://{self.settings.api_host}:{self.settings.api_port}/v1")
+
+    def log(self, message: str) -> None:
+        text = str(message)
+        try:
+            self.store.log_event("log", text)
+        except Exception:
+            pass
+        print(f"[TorrAi] {text}", flush=True)
+
+    @property
+    def entries(self) -> list[TorrentEntry]:
+        return list(self.swarm.entries.values())
+
+    def entry(self, release_id: str) -> TorrentEntry | None:
+        return self.swarm.entries.get(release_id)
+
+    def verify(self, manifest) -> VerificationVerdict:
+        verdict = verify_manifest(manifest, self.settings.pinned_public_keys, self.signer)
+        root = self.storage.release_dir(manifest.release_id)
+        return verify_release(root, manifest, verdict)
+
+    def _repair_manifest(self, manifest):
+        """Восстановить подписанный манифест после старых локальных мутаций.
+
+        Раньше симулятор сварма менял ``FileInfo.priority`` прямо в подписанном
+        манифесте. После сохранения и перезапуска подпись переставала проверяться,
+        хотя файлы и слои были на месте, и R13 блокировал генерацию. Для	local
+        каталога есть подписанная копия — безопаснее взять её, чем переподписывать
+        непроверенные данные.
+        """
+        if self.verify(manifest).ok:
+            return manifest
+        for candidate in self.catalog.load():
+            if candidate.release_id != manifest.release_id:
+                continue
+            if candidate.total_size != manifest.total_size:
+                continue
+            if candidate.piece_size != manifest.piece_size:
+                continue
+            if [f.path for f in candidate.files] != [f.path for f in manifest.files]:
+                continue
+            if not self.verify(candidate).ok:
+                continue
+            self.log(
+                f"R1: восстановлен подписанный манифест {manifest.release_id} "
+                f"из локального каталога (причина: {', '.join(self.verify(manifest).reasons)})"
+            )
+            return candidate
+        return manifest
+
+    @staticmethod
+    def _is_demo_manifest(manifest) -> bool:
+        text = f"{manifest.name} {manifest.description}".lower()
+        return (
+            "демо" in text
+            or str(manifest.release_id).startswith("hf/demo/")
+            or "demo" in str(manifest.release_id).lower()
+        )
+
+    def _initial_progress(self, manifest) -> float:
+        """Демо без весов не должно заставлять ждать симуляцию скачивания."""
+        if self.settings.inference_mode == "demo" and self._is_demo_manifest(manifest):
+            return 1.0
+        return 0.0
+
+    def add_torrent(
+        self,
+        manifest,
+        initial_progress: float = 0.0,
+        torrent_bytes: bytes | None = None,
+        priority: int = 5,
+    ) -> TorrentEntry:
+        summary = None
+        if torrent_bytes is not None:
+            summary = torrent_summary(torrent_bytes)
+            if summary.total_size != manifest.total_size:
+                raise RuntimeError("размер торрента не совпадает с манифестом")
+            if summary.piece_size != manifest.piece_size:
+                raise RuntimeError("размер куска торрента не совпадает с манифестом")
+            if manifest.infohash and manifest.infohash != summary.infohash:
+                raise RuntimeError("infohash торрента не совпадает с манифестом")
+        ok, reason = self.storage.quota_ok(
+            manifest.total_size, release_id=manifest.release_id
+        )
+        if not ok:
+            raise RuntimeError(reason)
+        if torrent_bytes is not None:
+            self.storage.save_torrent_bytes(manifest.release_id, torrent_bytes)
+        path = self.storage.reserve(manifest)
+        verdict = self.verify(manifest)
+        entry = TorrentEntry(
+            manifest=manifest,
+            path=path,
+            status=ModelStatus.UNVERIFIED if not verdict.ok else ModelStatus.CHECKING,
+            verification=verdict,
+            priority=max(0, min(9, int(priority))),
+        )
+        self.swarm.add(entry)
+        self._dht_cache.pop(entry.id, None)
+        try:
+            self.apply_download_priorities(entry)
+        except Exception as exc:
+            self.log(f"не удалось выставить приоритеты слоёв: {exc}")
+        self.store.save_torrent(entry)
+        if initial_progress > 0:
+            piece_count = len(entry.pieces)
+            done = int(piece_count * initial_progress)
+            for i, piece in enumerate(entry.pieces):
+                from ..core.models import PieceStatus
+
+                entry.pieces[i] = PieceStatus.VERIFIED if i < done else PieceStatus.MISSING
+            entry.downloaded = int(entry.manifest.total_size * initial_progress)
+            entry.progress = initial_progress
+        self.swarm.rebalance()
+        self.log(f"добавлен релиз: {manifest.name} ({verdict.label})")
+        if summary and summary.webseeds:
+            self.log(f"BEP19: добавлено web-seeds из торрента: {len(summary.webseeds)}")
+        self.bus.publish("torrents", self.entries)
+        return entry
+
+    def add_demo(self) -> TorrentEntry:
+        manifest = self.catalog.sample_manifest(f"hf/demo/{uuid.uuid4().hex[:8]}")
+        return self.add_torrent(manifest, initial_progress=self._initial_progress(manifest))
+
+    def pack_bundle(
+        self,
+        *,
+        release_id: str,
+        name: str,
+        model_path: str | Path,
+        agent_path: str | Path = "",
+        family: str = "bundle",
+        license: str = "Apache-2.0",
+        version: str = "1",
+        agent_version: str = "1",
+        quantization: str = "Q4_K_M",
+        piece_mb: int = 16,
+        layers: int = 24,
+        description: str = "",
+        agent_url: str = "",
+        agent_sha256: str = "",
+    ) -> TorrentEntry:
+        """Собрать локальный подписанный бандл «модель + код агента».
+
+        Пакер копирует данные в каталог релиза, считает SHA-256 файлов, кусков
+        и компонентов, после чего манифест подписывается. Дальше бандл ведёт
+        себя как обычный релиз: его можно перепроверить, сидировать и
+        опубликовать.
+        """
+        from ..pack.bundle import BundleComponent, BundlePacker
+        from ..pack.fetch import fetch_agent_archive
+
+        release_id = str(release_id or "").strip()
+        name = str(name or "").strip()
+        if not release_id:
+            raise RuntimeError("release_id не может быть пустым")
+        if not name:
+            raise RuntimeError("название бандла не может быть пустым")
+        if self.entry(release_id):
+            raise RuntimeError("такой релиз уже добавлен")
+
+        source_url = str(agent_url or "").strip()
+        archive_sha256 = str(agent_sha256 or "").strip().lower()
+        if source_url:
+            if not archive_sha256:
+                raise RuntimeError(
+                    "для агента по ссылке нужен SHA-256 архива из подписанного манифеста"
+                )
+            cache = (
+                Path(self.storage.root)
+                / "state"
+                / "agent_cache"
+                / archive_sha256[:16]
+            )
+            if not cache.exists() or not any(cache.iterdir()):
+                fetch_agent_archive(source_url, archive_sha256, cache)
+                self.log(
+                    f"агент скачан по ссылке и проверен по SHA-256: {source_url}"
+                )
+            agent_path = cache
+        else:
+            archive_sha256 = ""
+        if not Path(agent_path).is_dir():
+            raise RuntimeError(f"нет каталога агента: {agent_path}")
+        root = self.storage.release_dir(release_id)
+        if root.exists() and any(root.iterdir()):
+            raise RuntimeError(f"каталог релиза уже не пуст: {root}")
+
+        def check_quota(total_size: int) -> None:
+            ok, reason = self.storage.quota_ok(total_size)
+            if not ok:
+                raise RuntimeError(reason)
+
+        packer = BundlePacker(
+            root,
+            piece_size=max(1, int(piece_mb)) * 1024 * 1024,
+            layers=max(1, int(layers)),
+        )
+        components = [
+            BundleComponent("model", "model", model_path, "model", version=version),
+            BundleComponent(
+                "agent",
+                "agent",
+                agent_path,
+                "agent",
+                version=agent_version,
+                source_url=source_url,
+                archive_sha256=archive_sha256,
+            ),
+        ]
+        try:
+            result = packer.pack(
+                release_id=release_id,
+                name=name,
+                components=components,
+                signer=self.signer,
+                family=family,
+                license=license,
+                version=version,
+                quantization=quantization,
+                description=description,
+                quota_checker=check_quota,
+            )
+            entry = self.add_torrent(
+                result.manifest,
+                initial_progress=1.0,
+                torrent_bytes=result.torrent_bytes,
+            )
+            ok, errors = self.verify_pieces(release_id)
+            if not ok:
+                self.remove_torrent(release_id)
+                raise RuntimeError("R1: " + "; ".join(errors[:4]))
+            entry.status = ModelStatus.READY
+            entry.verification = self.verify(entry.manifest)
+            self.store.save_torrent(entry)
+            manifests = [
+                item
+                for item in self.catalog.load()
+                if item.release_id != entry.manifest.release_id
+            ] + [entry.manifest]
+            self.catalog.save(manifests)
+            self.bus.publish("torrents", self.entries)
+            self.log(
+                f"R1: упакован бандл {release_id}: "
+                f"{len(entry.manifest.files)} файлов, "
+                f"{len(entry.manifest.components)} компонентов"
+            )
+            return entry
+        except Exception:
+            shutil.rmtree(root, ignore_errors=True)
+            raise
+
+    def seed_from_cache(self, release_id: str) -> str:
+        """R5/R6/R12: hardlink-вид создаётся только для проверенного релиза."""
+        entry = self.entry(release_id)
+        if entry is None:
+            raise RuntimeError("нет такого релиза")
+        allowed, reason = can_seed(entry)
+        if not allowed:
+            raise RuntimeError(reason)
+        allowed, reason = check_license(entry.manifest)
+        if not allowed:
+            raise RuntimeError(reason)
+        path = self.storage.hardlink_view(entry.manifest)
+        self.log(f"R5/R6: hardlink-сидинг подготовлен: {path}")
+        return path
+
+    def publish_release(self, release_id: str) -> Manifest:
+        """R3/R4: опубликовать релиз, дополнив подписанный манифест хешами.
+
+        Для распределения модели вместе с кодом агента важно, что надёжные
+        хеши файлов и слоёв вычисляются из уже проверенного локального кэша и
+        попадают в подпись. Непроверенные или частичные данные хешироваться
+        не должны — иначе другие узлы примут мусор как эталон.
+        """
+        entry = self.entry(release_id)
+        if entry is None:
+            raise RuntimeError("нет такого релиза")
+        allowed, reason = can_seed(entry)
+        if not allowed:
+            raise RuntimeError(reason)
+        allowed, reason = check_license(entry.manifest)
+        if not allowed:
+            raise RuntimeError(reason)
+        root = Path(entry.path) if entry.path else None
+        if root is not None:
+            for info in entry.manifest.files:
+                if info.sha256 or not self._pieces_local(entry, info.piece_start, info.piece_end):
+                    continue
+                try:
+                    target = safe_relative_path(root, info.path)
+                except ValueError:
+                    continue
+                if target.exists() and target.stat().st_size >= info.size:
+                    info.sha256 = hash_file(target)
+            for layer in entry.manifest.layers:
+                if layer.sha256 or not self._layer_local(entry, layer):
+                    continue
+                file = self._file_for_piece(entry, layer.piece_start)
+                if file is None:
+                    continue
+                try:
+                    target = safe_relative_path(root, file.path)
+                except ValueError:
+                    continue
+                if target.exists() and target.stat().st_size >= file.size:
+                    layer.sha256 = hash_layer_bytes(target, layer, entry.manifest.piece_size)
+        signed = self.catalog.publish(entry.manifest, consent=True)
+        entry.manifest = signed
+        entry.verification = self.verify(signed)
+        self.store.save_torrent(entry)
+        manifests = [m for m in self.catalog.load() if m.release_id != signed.release_id] + [signed]
+        self.catalog.save(manifests)
+        self.log(f"R3: опубликован релиз {signed.release_id} с хешами файлов и слоёв")
+        return signed
+
+    def remove_torrent(self, release_id: str) -> None:
+        self.swarm.remove(release_id)
+        self._dht_cache.pop(release_id, None)
+        self.store.delete_torrent(release_id)
+        self.log(f"удалён релиз {release_id}")
+
+    def pause(self, release_id: str) -> None:
+        self.swarm.pause(release_id)
+
+    def resume(self, release_id: str) -> None:
+        self.swarm.resume(release_id)
+
+    def set_torrent_priority(self, release_id: str, priority: int) -> None:
+        """Ручной приоритет в очереди загрузок; сохраняется между запусками."""
+        entry = self.entry(release_id)
+        if entry is None:
+            raise RuntimeError("нет такого релиза")
+        entry.priority = max(0, min(9, int(priority)))
+        self.swarm.set_entry_priority(release_id, entry.priority)
+        self.store.save_torrent(entry)
+
+    def set_piece_priority(self, release_id: str, indices: list[int], priority: int) -> None:
+        self.swarm.set_priority(release_id, indices, priority)
+
+    def set_runtime_loaded(self, release_id: str, loaded: bool) -> None:
+        if entry := self.entry(release_id):
+            entry.runtime_loaded = loaded
+            entry.status = ModelStatus.RUNNING if loaded else ModelStatus.READY
+            self.bus.publish("torrents", self.entries)
+
+    @property
+    def credit_balance(self) -> float:
+        return self.ledger.balance(self.settings)
+
+    def save_settings(self) -> None:
+        self.ledger.set_trust(AttestationTrust.from_settings(self.settings))
+        self.discovery.require_signed_ads = bool(
+            getattr(self.settings, "require_signed_node_ads", False)
+        )
+        self.discovery.require_self_certified = bool(
+            getattr(self.settings, "require_self_certified_node_ids", False)
+        )
+        if self.discovery.require_self_certified and self.observer_key is not None:
+            from ..trust.observer_key import node_id_for_pubkey
+
+            expected = node_id_for_pubkey(self.observer_key.public_hex)
+            if expected and self.discovery.node_id != expected:
+                self.discovery.node_id = expected
+                self.layer_node.node_id = expected
+                self.remote_layers.node_id = expected
+                self.log(f"R26: самосертифицирующийся node_id {expected}")
+        if self.discovery.require_signed_ads:
+            self.discovery.set_pubkey_checker(self._node_pubkey_allowed)
+        else:
+            self.discovery.set_pubkey_checker(None)
+        if hasattr(self, "dht"):
+            self.dht.refresh_keys()
+        if getattr(self, "gateway", None) and getattr(self.gateway, "scheduler", None):
+            self.gateway.scheduler.configure(
+                max_concurrent=int(self.settings.max_concurrent_generations or 0),
+                max_per_session=int(self.settings.max_concurrent_per_session or 0),
+                enabled=bool(self.settings.generation_queue_enabled),
+            )
+        if getattr(self, "swarm", None):
+            self.swarm.rebalance()
+        self.settings_store.save(self.settings)
+
+    def _node_pubkey_allowed(self, node_id: str, pubkey: str) -> bool:
+        """R25: объявление принимается только от закреплённого Ed25519-ключа."""
+        try:
+            return self.ledger.trust.key_allowed(
+                str(node_id or ""), str(pubkey or ""), require_pin=True
+            )
+        except Exception:
+            return False
+
+    # ---------- R21: release-scoped reputation ----------
+    def _known_dht_source(self, node_id: str, release_id: str, layer_index: int) -> bool:
+        """R22: наблюдатель объявлен в DHT/LAN-каталоге этого релиза и слоя."""
+        node_id = str(node_id or "").strip()
+        release_id = str(release_id or "").strip()
+        if not node_id or not release_id:
+            return False
+        try:
+            index = int(layer_index)
+        except (TypeError, ValueError, OverflowError):
+            index = -1
+        for info in self.discovery.nodes(release_id):
+            if info.node_id != node_id or not info.valid:
+                continue
+            if index >= 0 and index not in info.layers:
+                continue
+            return True
+        return False
+
+    def _release_layer_hash(self, release_id: str, index: int) -> str:
+        """SHA-256 слоя, зафиксированный в подписанном и проверенном манифесте."""
+        entry = self.entry(str(release_id or "").strip())
+        if entry is None or not entry.verification.ok:
+            return ""
+        try:
+            position = int(index)
+        except (TypeError, ValueError, OverflowError):
+            return ""
+        if position < 0 or position >= len(entry.manifest.layers):
+            return ""
+        return str(entry.manifest.layers[position].sha256 or "").strip().lower()
+
+    def _release_layer_proof(self, target: str = "") -> tuple[str, int]:
+        """Выбрать подписанный слой, к которому привязывается gossip-голос."""
+        host = node_key(target) if target else ""
+        allowed = {
+            str(item).strip()
+            for item in getattr(self.settings, "attestation_allowed_releases", []) or []
+            if str(item).strip()
+        }
+        best: tuple[int, str, int] | None = None
+        for entry in self.entries:
+            if allowed and entry.id not in allowed:
+                continue
+            if not entry.verification.ok:
+                continue
+            target_layers: set[int] = set()
+            if host:
+                for info in self.discovery.nodes(entry.id):
+                    if node_key(info.address) == host:
+                        target_layers.update(info.layers)
+                for peer in self.peers_for(entry):
+                    if node_key(peer.address) == host:
+                        target_layers.update(peer.layers)
+            for layer in entry.manifest.layers:
+                if not layer.sha256:
+                    continue
+                # Слой, который реально есть у опрашиваемого узла, предпочтительнее.
+                rank = 0 if layer.index in target_layers else 1
+                candidate = (rank, entry.id, layer.index)
+                if best is None or candidate < best:
+                    best = candidate
+        if best is None:
+            return "", -1
+        return best[1], best[2]
+
+    # ---------- distributed layer nodes ----------
+    def _register_layer_sources(self) -> None:
+        from pathlib import Path
+
+        if not hasattr(self, "_kernel_logged"):
+            self._kernel_logged: set[str] = set()
+        for entry in self.entries:
+            manifest = entry.manifest
+            real_path = ""
+            if manifest.files:
+                candidate = Path(entry.path) / manifest.files[0].path
+                if candidate.exists() and candidate.stat().st_size >= manifest.files[0].size:
+                    real_path = str(candidate)
+            self.layer_node.add_source(LayerSource(manifest, real_path))
+            if real_path and entry.id not in self._kernel_logged:
+                kernel = ensure_layer_kernel(entry.id, real_path, manifest.layers)
+                if kernel:
+                    self._kernel_logged.add(entry.id)
+                    self.log(f"GGUF: загружен REAL-вычислитель слоёв из {Path(real_path).name}")
+
+    def _advertise_loop(self) -> None:
+        while not self._ad_stop.is_set():
+            try:
+                self._register_layer_sources()
+                for entry in self.entries:
+                    layers = [layer.index for layer in entry.manifest.layers]
+                    self.discovery.advertise(
+                        entry.id, layers, self.settings.layer_node_port, self.settings.layer_node_tls
+                    )
+                    self.dht.publish(
+                        entry.id, layers, self.settings.layer_node_port, self.settings.layer_node_tls
+                    )
+            except Exception as exc:
+                self.log(f"ошибка объявления слоёв: {exc}")
+            self._ad_stop.wait(5.0)
+
+    def _gossip_loop(self) -> None:
+        # Дать discovery/DHT время найти узлы перед первым обменом.
+        self._gossip_stop.wait(10.0)
+        while not self._gossip_stop.is_set():
+            try:
+                accepted = self.gossip_reputation()
+                if accepted:
+                    self.log(f"R12: принято подписанных наблюдений репутации: {accepted}")
+            except Exception as exc:
+                self.log(f"ошибка gossip репутации: {exc}")
+            self._gossip_stop.wait(60.0)
+
+    def gossip_reputation(self, *, max_nodes: int = 12, max_targets: int = 24) -> int:
+        """Обменять подписанные оценки с известными узлами (не консенсус)."""
+        if not self.settings.reputation_gossip_enabled:
+            return 0
+        local_keys = {node_key(self.layer_node.address)} if self.layer_node.address else set()
+        nodes: dict[str, str] = {}
+        for info in self.discovery.nodes():
+            if info.node_id == self.discovery.node_id:
+                continue
+            key = node_key(info.address)
+            if key and key not in local_keys:
+                nodes[key] = info.address
+        for record in self.ledger.all():
+            key = node_key(record.address)
+            if key and key not in local_keys and key not in nodes:
+                nodes[key] = record.address or key
+        targets = set(nodes)
+        targets.update(record.key for record in self.ledger.all())
+        for entry in self.entries:
+            for peer in self.peers_for(entry):
+                key = node_key(peer.address)
+                if key and key not in local_keys:
+                    targets.add(key)
+        targets.discard("")
+        trust = AttestationTrust.from_settings(self.settings)
+        need_proof = (
+            trust.require_release
+            or bool(trust.allowed_releases)
+            or trust.min_release_service_mb > 0
+            or trust.require_service_receipt
+        )
+        accepted = 0
+        for target in list(targets)[:max_targets]:
+            release_id, layer_index = (
+                self._release_layer_proof(target) if need_proof else ("", -1)
+            )
+            for address in list(nodes.values())[:max_nodes]:
+                try:
+                    accepted += self.remote_layers.fetch_attestations(
+                        address, target, release_id, layer_index
+                    )
+                except Exception:
+                    continue
+        return accepted
+
+    def peers_for(self, entry: TorrentEntry) -> list:
+        """R12: discovered authenticated nodes + swarm peers."""
+        peers = list(entry.peer_list)
+        known = {peer.address for peer in peers}
+        for peer in self.discovery.peers(entry.id):
+            if peer.address not in known:
+                peers.append(peer)
+        return peers
+
+    def inference_peers(self, entry: TorrentEntry | None) -> list:
+        """Удалённые узлы нужны только распределённому режиму."""
+        if entry is None or self.settings.inference_mode != "distributed":
+            return []
+        return self.peers_for(entry)
+
+    def apply_download_priorities(self, entry: TorrentEntry) -> None:
+        """R7:critical-слои и редкие слои получают максимальный приоритет кусков."""
+        order = download_order(entry.manifest.layers, self.peers_for(entry))
+        for rank, index in enumerate(order):
+            if index >= len(entry.manifest.layers):
+                continue
+            layer = entry.manifest.layers[index]
+            priority = 7 if layer.critical else max(1, 6 - min(4, rank // 4))
+            indices = list(piece_indices(layer.piece_start, layer.piece_end, len(entry.pieces)))
+            if indices:
+                self.set_piece_priority(entry.id, indices, priority)
+
+    @staticmethod
+    def _file_for_piece(entry: TorrentEntry, piece_index: int):
+        """Найти файл, покрывающий кусок (для одного файла range может быть не заполнен)."""
+        files = entry.manifest.files
+        if len(files) == 1:
+            return files[0]
+        for info in files:
+            end = max(info.piece_end, info.piece_start)
+            if info.piece_start <= piece_index <= end:
+                return info
+        return None
+
+    def _pieces_local(self, entry: TorrentEntry, start: int, end: int) -> bool:
+        indices = list(piece_indices(start, end, len(entry.pieces)))
+        return bool(indices) and all(entry.pieces[i] == PieceStatus.VERIFIED for i in indices)
+
+    def _layer_local(self, entry: TorrentEntry, layer) -> bool:
+        return self._pieces_local(entry, layer.piece_start, layer.piece_end)
+
+    def _layer_hash_error(self, layer) -> str:
+        """R1: без подписанного хеша слой по сети принимать нельзя."""
+        if not getattr(self.settings, "require_layer_sha256", True):
+            return ""
+        if layer.sha256:
+            return ""
+        return "R1: у слоя нет SHA-256 в подписанном манифесте, сетевая догрузка запрещена"
+
+    def verify_pieces(self, release_id: str, indices: list[int] | None = None) -> tuple[bool, list[str]]:
+        """R1: проверить наличные куски релиза против хешей из манифеста."""
+        entry = self.entry(release_id)
+        if entry is None:
+            return False, ["нет такого релиза"]
+        return verify_manifest_pieces(
+            self.storage.release_dir(entry.id), entry.manifest, indices
+        )
+
+    def _dht_holders(self, entry: TorrentEntry, index: int | None = None, *, refresh: bool = False) -> list:
+        """Найти держателей слоя через DHT, кэшируя результат на 30 секунд."""
+        if not self.settings.layer_node_dht:
+            return []
+        now = time.monotonic()
+        cached = self._dht_cache.get(entry.id)
+        nodes = cached[1] if cached and now - cached[0] <= 30.0 and not refresh else None
+        if nodes is None:
+            nodes = list(self.dht.lookup(entry.id, None))
+            self._dht_cache[entry.id] = (now, nodes)
+        local = {node_key(self.layer_node.address)} if self.layer_node.address else set()
+        return [
+            node
+            for node in nodes
+            if node.node_id != self.discovery.node_id
+            and node_key(node.address) not in local
+            and (index is None or index in node.layers)
+        ]
+
+    def _store_layer(self, entry: TorrentEntry, layer, data: bytes) -> bool:
+        """Записать проверенные байты слоя в кэш и отметить его куски (R1/R5)."""
+        if not data:
+            self.log(f"слой {layer.index}: источник вернул пустые байты")
+            return False
+        file = self._file_for_piece(entry, layer.piece_start)
+        if file is None or not entry.path:
+            return False
+        body = data[: layer.size]
+        if layer.sha256 and hashlib.sha256(body).hexdigest() != layer.sha256.lower():
+            self.log(f"R1: отклонён слой {layer.index}: SHA-256 не совпал с манифестом")
+            return False
+        try:
+            target = safe_relative_path(entry.path, file.path)
+        except ValueError as exc:
+            self.log(f"R5: {exc}")
+            return False
+        target.parent.mkdir(parents=True, exist_ok=True)
+        piece_size = max(1, entry.manifest.piece_size)
+        offset = (layer.piece_start - file.piece_start) * piece_size
+        with open(target, "r+b") as fh:
+            fh.seek(offset)
+            fh.write(body)
+        for i in piece_indices(layer.piece_start, layer.piece_end, len(entry.pieces)):
+            entry.pieces[i] = PieceStatus.VERIFIED
+        verified = sum(1 for piece in entry.pieces if piece == PieceStatus.VERIFIED)
+        entry.downloaded = min(entry.manifest.total_size, verified * piece_size)
+        entry.progress = entry.downloaded / max(entry.manifest.total_size, 1)
+        if entry.progress >= 0.999 and entry.status not in (
+            ModelStatus.PAUSED,
+            ModelStatus.RUNNING,
+        ):
+            entry.status = ModelStatus.SEEDING
+        return True
+
+    def fetch_layer(self, entry: TorrentEntry, index: int) -> bytes:
+        layer = entry.manifest.layers[index]
+        if reason := self._layer_hash_error(layer):
+            self.log(reason)
+            raise RuntimeError(reason)
+        try:
+            data = self.webseeds.fetch_layer(entry, index, layer.sha256)
+            if data is not None:
+                return data
+        except Exception as exc:
+            self.log(f"web-seed не отдал слой {index}: {exc}")
+        candidates = list(self.discovery.nodes(entry.id))
+        candidates.extend(self._dht_holders(entry, index))
+        seen: set[str] = set()
+        unique = []
+        for node in candidates:
+            if node.address not in seen:
+                seen.add(node.address)
+                unique.append(node)
+        unique.sort(
+            key=lambda node: (
+                -self.ledger.reputation(node.address, self.settings.mesh_secret),
+                node.latency_ms,
+            )
+        )
+        for node in unique:
+            if index not in node.layers:
+                continue
+            try:
+                return self.remote_layers.fetch_layer(node.address, entry.id, index, layer.sha256)
+            except Exception as exc:
+                self.log(f"узел {node.address} не отдал слой {index}: {exc}")
+        raise RuntimeError("нет доступных узлов с этим слоем")
+
+    def download_from_webseeds(self, entry: TorrentEntry, max_layers: int = 4) -> list[int]:
+        """Холодный старт: догрузить отсутствующие слои через web-seeds (R1/R6)."""
+        if not self.settings.webseeds_enabled:
+            return []
+        fetched: list[int] = []
+        for layer in entry.manifest.layers:
+            if len(fetched) >= max_layers:
+                break
+            if self._layer_local(entry, layer):
+                continue
+            if reason := self._layer_hash_error(layer):
+                self.log(f"слой {layer.index}: {reason}")
+                continue
+            data = self.webseeds.fetch_layer(entry, layer.index, layer.sha256)
+            if data is None or not self._store_layer(entry, layer, data):
+                continue
+            fetched.append(layer.index)
+            self.log(f"web-seed: слой {layer.index} записан в кэш")
+        if fetched:
+            self.store.save_torrent(entry)
+            self.bus.publish("torrents", self.entries)
+        return fetched
+
+    def download_from_dht(
+        self, entry: TorrentEntry, max_layers: int = 8, *, refresh: bool = False
+    ) -> list[int]:
+        """Догрузить слои от узлов, найденных в DHT, в порядке R7 (R1/R9/R12)."""
+        if not self.settings.layer_node_dht:
+            return []
+        nodes = self._dht_holders(entry, None, refresh=refresh)
+        if not nodes:
+            return []
+        peers = [
+            node.as_peer(self.ledger.reputation(node.address, self.settings.mesh_secret))
+            for node in nodes
+        ]
+        order = download_order(entry.manifest.layers, peers)
+        fetched: list[int] = []
+        for index in order:
+            if len(fetched) >= max_layers or index >= len(entry.manifest.layers):
+                break
+            layer = entry.manifest.layers[index]
+            if self._layer_local(entry, layer):
+                continue
+            if reason := self._layer_hash_error(layer):
+                self.log(f"слой {layer.index}: {reason}")
+                continue
+            holders = [node for node in nodes if index in node.layers]
+            holders.sort(
+                key=lambda node: (
+                    -self.ledger.reputation(node.address, self.settings.mesh_secret),
+                    node.latency_ms,
+                )
+            )
+            for node in holders[: max(1, self.settings.max_remote_hops)]:
+                try:
+                    data = self.remote_layers.fetch_layer(
+                        node.address, entry.id, index, layer.sha256
+                    )
+                except Exception as exc:
+                    self.log(f"DHT-узел {node.address} не отдал слой {index}: {exc}")
+                    continue
+                if self._store_layer(entry, layer, data):
+                    fetched.append(index)
+                    self.log(f"DHT: слой {index} загружен от {node.address}")
+                    break
+        if fetched:
+            self.store.save_torrent(entry)
+            self.bus.publish("torrents", self.entries)
+        return fetched
+
+    def incomplete_entries(self) -> list[TorrentEntry]:
+        """Модели, у которых не все куски проверены локально."""
+        items = [
+            entry
+            for entry in self.entries
+            if entry.progress < 0.999
+            or any(piece != PieceStatus.VERIFIED for piece in entry.pieces)
+        ]
+        items.sort(
+            key=lambda e: (-int(e.priority), e.progress, e.manifest.name.lower())
+        )
+        return items
+
+    def heal_incomplete(self, release_id: str, max_layers: int = 8) -> dict[str, object]:
+        """Попытаться докачать недостающие слои выбранной модели (R1/R6/R7)."""
+        entry = self.entry(release_id)
+        if entry is None:
+            raise RuntimeError("нет такого релиза")
+        self.resume(release_id)
+        self.apply_download_priorities(entry)
+        fetched_web: list[int] = []
+        fetched_dht: list[int] = []
+        errors: list[str] = []
+        try:
+            fetched_web = self.download_from_webseeds(entry, max_layers=max_layers)
+        except Exception as exc:
+            errors.append(f"web-seed: {exc}")
+        try:
+            fetched_dht = self.download_from_dht(entry, max_layers=max_layers, refresh=True)
+        except Exception as exc:
+            errors.append(f"DHT: {exc}")
+        missing = sum(1 for p in entry.pieces if p != PieceStatus.VERIFIED)
+        return {
+            "release_id": release_id,
+            "webseed_layers": fetched_web,
+            "dht_layers": fetched_dht,
+            "missing_pieces": missing,
+            "progress": entry.progress,
+            "status": entry.status.value,
+            "errors": errors,
+        }
+
+    def node_status(self) -> list[dict]:
+        return [
+            {
+                "address": info.address,
+                "release": info.release_id,
+                "layers": ", ".join(str(i) for i in sorted(info.layers)[:12]),
+                "last_seen": round(time.time() - info.last_seen, 1),
+                "source": info.source,
+                "reputation": self.ledger.reputation(info.address, self.settings.mesh_secret),
+                "tls": info.tls,
+            }
+            for info in self.discovery.nodes()
+        ]
+
+    def shutdown(self) -> None:
+        self._ad_stop.set()
+        self._gossip_stop.set()
+        if self._ad_thread:
+            self._ad_thread.join(timeout=2.0)
+            self._ad_thread = None
+        if self._gossip_thread:
+            self._gossip_thread.join(timeout=2.0)
+            self._gossip_thread = None
+        self.gateway.runtime.stop()
+        self.api.stop()
+        self.swarm.shutdown()
+        self.discovery.stop()
+        self.dht.stop()
+        self.layer_node.stop()
+        self.store.close()

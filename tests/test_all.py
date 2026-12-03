@@ -1,0 +1,5193 @@
+from __future__ import annotations
+
+import base64
+import hashlib
+import io
+import json
+import math
+import os
+import shutil
+import struct
+import tempfile
+import threading
+import time
+import unittest
+import urllib.request
+import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+from torr_ai.app.catalog import Catalog
+from torr_ai.app.service import ApplicationService
+from torr_ai.app.state import StateStore
+from torr_ai.core.models import (
+    ChatParams,
+    ChatSession,
+    FileInfo,
+    LayerInfo,
+    Manifest,
+    PeerInfo,
+    PieceStatus,
+    ModelStatus,
+    Settings,
+    TorrentEntry,
+    VerificationVerdict,
+)
+from torr_ai.core.paths import UnsafePathError, is_safe_relative, safe_relative_path
+from torr_ai.core.pieces import piece_indices
+from torr_ai.core.rules import can_run, download_order, quota_ok
+from torr_ai.inference import adapters as adapters_module
+from torr_ai.inference.adapters import DemoAdapter
+from torr_ai.inference.planner import build_plan
+from torr_ai.storage.cache import StorageManager, build_synthetic_layer_map, parse_gguf_layers
+from torr_ai.swarm.backend import SimulatedSwarm
+from torr_ai.trust.signing import Signer, hash_file, sign_manifest, verify_manifest, verify_pieces, verify_release
+
+
+def small_manifest(signer: Signer) -> Manifest:
+    manifest = Manifest(
+        release_id="test/model-q4",
+        name="Тестовая модель",
+        total_size=8 * 1024 * 1024,
+        piece_size=1024 * 1024,
+        files=[FileInfo("model.gguf", 8 * 1024 * 1024)],
+        layers=build_synthetic_layer_map(8 * 1024 * 1024, 1024 * 1024, 4),
+    )
+    return sign_manifest(manifest, signer)
+
+
+def write_tiny_gguf(
+    path: Path,
+    metadata: dict[str, int] | None = None,
+    with_value: bool = False,
+) -> None:
+    """F32 GGUF fixture with a complete tiny llama-style block."""
+    from torr_ai.storage.cache import gguf_data_offset
+
+    hidden = 4
+
+    def matrix(seed: int) -> list[float]:
+        return [round(((row * 3 + col + seed) % 7) / 7.0 - 0.3, 4) for row in range(hidden) for col in range(hidden)]
+
+    specs: list[tuple[str, tuple[int, ...], list[float]]] = [
+        ("tok_embeddings.weight", (hidden, hidden), matrix(1)),
+        ("blk.0.attn_norm.weight", (hidden,), [round(0.8 + i * 0.1, 4) for i in range(hidden)]),
+        ("blk.0.attn_q.weight", (hidden, hidden), matrix(2)),
+        ("blk.0.attn_k.weight", (hidden, hidden), matrix(3)),
+        ("blk.0.attn_output.weight", (hidden, hidden), matrix(4)),
+        ("blk.0.ffn_norm.weight", (hidden,), [round(0.9 - i * 0.05, 4) for i in range(hidden)]),
+        ("blk.0.ffn_up.weight", (hidden, hidden), matrix(5)),
+        ("blk.0.ffn_down.weight", (hidden, hidden), matrix(6)),
+        ("output.weight", (hidden, hidden), matrix(7)),
+    ]
+    if with_value:
+        specs.insert(4, ("blk.0.attn_v.weight", (hidden, hidden), matrix(11)))
+    data = bytearray()
+    offsets: dict[str, int] = {}
+    for name, _, values in specs:
+        offsets[name] = len(data)
+        data.extend(struct.pack(f"<{len(values)}f", *values))
+    metadata = metadata or {}
+    header = bytearray(b"GGUF" + struct.pack("<I", 3) + struct.pack("<QQ", len(specs), len(metadata)))
+    for key, value in metadata.items():
+        encoded = key.encode("utf-8")
+        header.extend(struct.pack("<Q", len(encoded)) + encoded)
+        header.extend(struct.pack("<I", 4) + struct.pack("<I", value))
+    for name, dims, _ in specs:
+        encoded = name.encode("utf-8")
+        header.extend(struct.pack("<Q", len(encoded)) + encoded)
+        header.extend(struct.pack("<I", len(dims)))
+        for dim in dims:
+            header.extend(struct.pack("<Q", dim))
+        header.extend(struct.pack("<I", 0))  # F32
+        header.extend(struct.pack("<Q", offsets[name]))
+    data_offset = gguf_data_offset(len(header))
+    header.extend(b"\0" * (data_offset - len(header)))
+    path.write_bytes(bytes(header) + bytes(data))
+
+
+def write_single_tensor_gguf(
+    path: Path, name: str, dims: tuple[int, ...], dtype: int, raw: bytes
+) -> None:
+    """GGUF-фикстура с одним тензором в заданном квантованном формате."""
+    from torr_ai.storage.cache import gguf_data_offset
+
+    header = bytearray(b"GGUF" + struct.pack("<I", 3) + struct.pack("<QQ", 1, 0))
+    encoded = name.encode("utf-8")
+    header.extend(struct.pack("<Q", len(encoded)) + encoded)
+    header.extend(struct.pack("<I", len(dims)))
+    for dim in dims:
+        header.extend(struct.pack("<Q", dim))
+    header.extend(struct.pack("<I", dtype))
+    header.extend(struct.pack("<Q", 0))
+    data_offset = gguf_data_offset(len(header))
+    header.extend(b"\0" * (data_offset - len(header)))
+    path.write_bytes(bytes(header) + raw)
+
+
+def write_tiny_kquant_gguf(path: Path, dtype: int) -> None:
+    """Маленький llama-блок, где каждый тензор — один K-квантованный блок."""
+    from torr_ai.inference.gguf import DT_Q4_K, DT_Q5_K, DT_Q6_K, K_BLOCK_BYTES
+
+    hidden = 4
+    names = [
+        ("tok_embeddings.weight", (hidden, hidden)),
+        ("blk.0.attn_norm.weight", (hidden,)),
+        ("blk.0.attn_q.weight", (hidden, hidden)),
+        ("blk.0.attn_k.weight", (hidden, hidden)),
+        ("blk.0.attn_output.weight", (hidden, hidden)),
+        ("blk.0.attn_v.weight", (hidden, hidden)),
+        ("blk.0.ffn_norm.weight", (hidden,)),
+        ("blk.0.ffn_up.weight", (hidden, hidden)),
+        ("blk.0.ffn_gate.weight", (hidden, hidden)),
+        ("blk.0.ffn_down.weight", (hidden, hidden)),
+        ("output.weight", (hidden, hidden)),
+    ]
+    block = bytearray(K_BLOCK_BYTES[dtype])
+    if dtype in (DT_Q4_K, DT_Q5_K):
+        struct.pack_into("<e", block, 0, 0.5)
+        struct.pack_into("<e", block, 2, 0.0)
+        block[4:16] = bytes([1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1])
+        if dtype == DT_Q4_K:
+            block[16:144] = bytes([0x21] * 128)
+        else:
+            block[16:48] = bytes([0x03] + [0] * 31)
+            block[48:176] = bytes([0x01] * 128)
+    else:
+        if dtype != DT_Q6_K:
+            raise ValueError(f"неподдерживаемый K-квант: {dtype}")
+        struct.pack_into("<e", block, 208, 0.5)
+        block[192:208] = bytes([1] * 16)
+        block[0:128] = bytes([0x21] * 128)
+
+    from torr_ai.storage.cache import gguf_data_offset
+
+    size = len(block)
+    data = bytes(block) * len(names)
+    header = bytearray(b"GGUF" + struct.pack("<I", 3) + struct.pack("<QQ", len(names), 0))
+    for index, (name, dims) in enumerate(names):
+        encoded = name.encode("utf-8")
+        header.extend(struct.pack("<Q", len(encoded)) + encoded)
+        header.extend(struct.pack("<I", len(dims)))
+        for dim in dims:
+            header.extend(struct.pack("<Q", dim))
+        header.extend(struct.pack("<I", dtype))
+        header.extend(struct.pack("<Q", index * size))
+    data_offset = gguf_data_offset(len(header))
+    header.extend(b"\0" * (data_offset - len(header)))
+    path.write_bytes(bytes(header) + data)
+
+
+class TrustTests(unittest.TestCase):
+    def test_signature_and_tamper(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            signer = Signer(Path(tmp) / "key.key")
+            manifest = small_manifest(signer)
+            verdict = verify_manifest(manifest, [signer.public_hex], signer)
+            self.assertTrue(verdict.origin)
+            manifest.name = "Подменённая модель"
+            verdict = verify_manifest(manifest, [signer.public_hex], signer)
+            self.assertFalse(verdict.origin)
+            self.assertIn("подпись не совпадает", " ".join(verdict.reasons))
+
+    def test_unknown_key_is_unverified(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            signer = Signer(Path(tmp) / "k1.key")
+            other = Signer(Path(tmp) / "k2.key")
+            manifest = small_manifest(signer)
+            verdict = verify_manifest(manifest, [other.public_hex], other)
+            self.assertEqual(verdict.label, "Unverified")
+
+
+class RuleTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.signer = Signer(Path(self.tmp.name) / "key.key")
+        self.manifest = small_manifest(self.signer)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def entry(self) -> TorrentEntry:
+        from torr_ai.core.models import VerificationVerdict
+
+        entry = TorrentEntry(
+            manifest=self.manifest,
+            pieces=[PieceStatus.VERIFIED] * 8,
+            verification=VerificationVerdict("Verified", self.signer.public_hex[:12], True, True),
+        )
+        return entry
+
+    def test_can_run_requires_trust(self) -> None:
+        entry = self.entry()
+        ok, reason = can_run(entry, Settings())
+        self.assertTrue(ok, reason)
+        entry.verification = None
+        ok, reason = can_run(entry, Settings())
+        self.assertFalse(ok)
+        self.assertIn("R13", reason)
+
+    def test_can_run_requires_critical_layers(self) -> None:
+        entry = self.entry()
+        entry.pieces[0] = PieceStatus.MISSING
+        ok, reason = can_run(entry, Settings())
+        self.assertFalse(ok)
+        self.assertIn("R8", reason)
+
+    def test_download_order_critical_first_then_rarest(self) -> None:
+        layers = self.manifest.layers
+        peers = [PeerInfo("a", layers=[0, 1, 2]), PeerInfo("b", layers=[0, 1])]
+        order = download_order(layers, peers)
+        self.assertEqual(order[:2], [0, 3])  # критический путь: эмбеддинг + output
+        self.assertEqual(order[2:], [2, 1])  # затем редкие слои (rarest-first)
+
+    def test_quota(self) -> None:
+        ok, reason = quota_ok(Settings(quota_gb=0.001), 10**9, 10**12)
+        self.assertFalse(ok)
+        self.assertIn("R5", reason)
+
+
+class SignaturePreservationTests(unittest.TestCase):
+    def test_simulated_priority_keeps_manifest_signature(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            signer = Signer(Path(tmp) / "key.key")
+            manifest = small_manifest(signer)
+            entry = TorrentEntry(manifest=manifest, pieces=[PieceStatus.MISSING] * 8)
+            swarm = SimulatedSwarm(Settings(data_dir=tmp))
+            swarm.add(entry)
+            swarm.set_piece_priority(entry.id, [0, 1], 7)
+            verdict = verify_manifest(manifest, [signer.public_hex], signer)
+            self.assertTrue(verdict.origin, verdict.reasons)
+
+    def test_repair_restores_signed_manifest_from_catalog(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            service = ApplicationService(data_dir=tmp)
+            manifest = sign_manifest(small_manifest(service.signer), service.signer)
+            service.catalog.save([manifest])
+            path = service.storage.reserve(manifest)
+            service.store.save_torrent(TorrentEntry(manifest=manifest, path=path))
+
+            tampered = Manifest.from_dict(manifest.to_dict())
+            tampered.files[0].priority = 7
+            self.assertFalse(service.verify(tampered).ok)
+
+            repaired = service._repair_manifest(tampered)
+            self.assertEqual(repaired.signature, manifest.signature)
+            self.assertTrue(service.verify(repaired).ok)
+            service.store.conn.close()
+
+
+class StorageTests(unittest.TestCase):
+    def test_sparse_reserve_and_quota(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Settings(data_dir=tmp, quota_gb=1)
+            storage = StorageManager(settings)
+            signer = Signer(Path(tmp) / "key.key")
+            manifest = small_manifest(signer)
+            path = storage.reserve(manifest)
+            target = Path(path) / manifest.files[0].path
+            self.assertEqual(target.stat().st_size, manifest.total_size)
+            self.assertTrue(storage.hardlink_view(manifest))
+
+    def test_parse_gguf_layer_map(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "tiny.gguf"
+            data = bytearray()
+            data += b"GGUF" + struct.pack("<I", 3) + struct.pack("<QQ", 2, 1)
+            data += struct.pack("<Q", 5) + b"magic" + struct.pack("<I", 4) + struct.pack("<I", 0x67676D66)
+            for name in ("tok_embeddings.weight", "blk.0.attn.weight"):
+                encoded = name.encode()
+                data += struct.pack("<Q", len(encoded)) + encoded
+                data += struct.pack("<I", 1) + struct.pack("<Q", 4) + struct.pack("<I", 2) + struct.pack("<Q", 0)
+            path.write_bytes(data)
+            layers = parse_gguf_layers(path, 1024 * 1024)
+            self.assertEqual(len(layers), 2)
+            self.assertIn("embeddings", layers[0].name)
+
+
+class PlannerTests(unittest.TestCase):
+    def test_route_groups_contiguous_layers(self) -> None:
+        manifest = Manifest(
+            release_id="x",
+            name="Тест",
+            total_size=4 * 1024 * 1024,
+            piece_size=1024 * 1024,
+            layers=[LayerInfo(i, f"blk.{i}", 1024 * 1024, i, i) for i in range(4)],
+        )
+        entry = TorrentEntry(
+            manifest=manifest,
+            pieces=[PieceStatus.VERIFIED, PieceStatus.MISSING, PieceStatus.MISSING, PieceStatus.VERIFIED],
+        )
+        from torr_ai.core.models import VerificationVerdict
+
+        entry.verification = VerificationVerdict("Verified", "abc", True, True)
+        peers = [PeerInfo("192.168.1.5:6881", layers=[1, 2], latency_ms=1.0)]
+        plan = build_plan(entry, peers, Settings())
+        self.assertEqual(plan.local_layers, [0, 3])
+        self.assertEqual(plan.remote_layers, [1, 2])
+        self.assertEqual(len(plan.route), 2)
+        self.assertTrue(plan.route[0].remote is False)
+        self.assertIn("1-2", plan.route[1].layers)
+
+
+class LayerNodeTests(unittest.TestCase):
+    def setUp(self) -> None:
+        from torr_ai.inference.node import clear_layer_kernels
+
+        clear_layer_kernels()
+
+    def tearDown(self) -> None:
+        from torr_ai.inference.node import clear_layer_kernels
+
+        clear_layer_kernels()
+
+    def test_authenticated_layer_transfer(self) -> None:
+        from torr_ai.inference.node import LayerNodeServer, LayerSource, RemoteLayerClient, layer_sha256
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Settings(mesh_secret="test-secret")
+            signer = Signer(Path(tmp) / "key.key")
+            manifest = small_manifest(signer)
+            for layer in manifest.layers:
+                layer.sha256 = layer_sha256(manifest.release_id, layer)
+            node = LayerNodeServer(settings, "node-A", {manifest.release_id: LayerSource(manifest)})
+            address = node.start(port=0)
+            client = RemoteLayerClient(settings)
+            try:
+                info = client.probe(address)
+                self.assertEqual(info["node_id"], "node-A")
+                self.assertIn(0, info["releases"][manifest.release_id])
+                data = client.fetch_layer(address, manifest.release_id, 0, manifest.layers[0].sha256)
+                self.assertTrue(data.startswith(b"TORRAI-LAYER-v1"))
+                with self.assertRaises(Exception):
+                    client.fetch_layer(address, manifest.release_id, 0, "0" * 64)
+            finally:
+                node.stop()
+
+    def test_tls_pinned_channel(self) -> None:
+        from torr_ai.inference.node import LayerNodeServer, LayerSource, NodeUnavailable, RemoteLayerClient
+        from torr_ai.inference.tls import derive_certificate
+
+        cert, key, fingerprint = derive_certificate("tls-secret")
+        self.assertEqual((cert, key, fingerprint), derive_certificate("tls-secret"))
+        self.assertNotEqual(fingerprint, derive_certificate("other-secret")[2])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Settings(mesh_secret="tls-secret", data_dir=tmp)
+            signer = Signer(Path(tmp) / "key.key")
+            manifest = small_manifest(signer)
+            node = LayerNodeServer(settings, "node-tls", {manifest.release_id: LayerSource(manifest)})
+            address = node.start(port=0)
+            self.assertTrue(address.startswith("https://"))
+            try:
+                client = RemoteLayerClient(settings)
+                result = client.forward(address, manifest.release_id, 0, [0.1, 0.2])
+                self.assertEqual(len(result), 2)
+
+                wrong = RemoteLayerClient(Settings(mesh_secret="other-secret", data_dir=tmp))
+                with self.assertRaises(NodeUnavailable):
+                    wrong.forward(address, manifest.release_id, 0, [0.1, 0.2])
+
+                import urllib.request
+
+                plain = address.split("://", 1)[1]
+                with self.assertRaises(Exception):
+                    urllib.request.urlopen(f"http://{plain}/v1/node/info", timeout=3)
+            finally:
+                node.stop()
+
+            legacy_settings = Settings(mesh_secret="tls-secret", layer_node_tls=False, data_dir=tmp)
+            legacy_node = LayerNodeServer(
+                legacy_settings, "node-plain", {manifest.release_id: LayerSource(manifest)}
+            )
+            legacy_address = legacy_node.start(port=0)
+            self.assertTrue(legacy_address.startswith("http://"))
+            try:
+                info = RemoteLayerClient(legacy_settings).probe(legacy_address)
+                self.assertEqual(info["node_id"], "node-plain")
+            finally:
+                legacy_node.stop()
+
+    def test_signed_forward_and_forgery(self) -> None:
+        from torr_ai.inference.node import (
+            LayerNodeServer,
+            LayerSource,
+            NodeUnavailable,
+            RemoteLayerClient,
+            canonical_json,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Settings(mesh_secret="rpc-secret")
+            signer = Signer(Path(tmp) / "key.key")
+            manifest = small_manifest(signer)
+            node = LayerNodeServer(settings, "node-rpc", {manifest.release_id: LayerSource(manifest)})
+            address = node.start(port=0)
+            client = RemoteLayerClient(settings)
+            try:
+                activation = [0.1, -0.2, 0.3, 0.4]
+                result = client.forward(address, manifest.release_id, 1, activation)
+                self.assertEqual(len(result), len(activation))
+                self.assertNotEqual(result, activation)
+                self.assertEqual(result, client.forward(address, manifest.release_id, 1, activation))
+                with self.assertRaises(NodeUnavailable):
+                    client.forward(address, manifest.release_id, 99, activation)
+
+                import urllib.error
+                import urllib.request
+
+                forged = canonical_json(
+                    {
+                        "release": manifest.release_id,
+                        "index": 1,
+                        "activation": activation,
+                        "ts": int(time.time()),
+                        "nonce": "forged-nonce",
+                    }
+                )
+                request = urllib.request.Request(
+                    f"{node.address}/v1/forward",
+                    data=forged,
+                    headers={"Content-Type": "application/json", "X-TorrAi-Sig": "0" * 64},
+                    method="POST",
+                )
+                from torr_ai.inference.tls import client_context
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(request, timeout=3, context=client_context(settings.mesh_secret))
+                self.assertEqual(ctx.exception.code, 403)
+            finally:
+                node.stop()
+
+    def test_rpc_kv_state(self) -> None:
+        from torr_ai.inference.node import (
+            LayerNodeServer,
+            LayerSource,
+            RemoteLayerClient,
+            layer_transform_with_kv,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Settings(mesh_secret="kv-secret")
+            signer = Signer(Path(tmp) / "key.key")
+            manifest = small_manifest(signer)
+            node = LayerNodeServer(settings, "node-kv", {manifest.release_id: LayerSource(manifest)})
+            address = node.start(port=0)
+            client = RemoteLayerClient(settings)
+            try:
+                first, kv1 = client.forward_state(address, manifest.release_id, 0, [0.1, -0.2, 0.3], window=4)
+                second, kv2 = client.forward_state(
+                    address, manifest.release_id, 0, [0.4, -0.5, 0.6], kv=kv1, window=4
+                )
+                self.assertEqual(len(kv1), 1)
+                self.assertEqual(len(kv2), 2)
+                self.assertEqual(kv1[-1], first)
+                self.assertEqual(kv2[-1], second)
+                self.assertNotEqual(first, second)
+                expected, _ = layer_transform_with_kv(
+                    manifest.release_id, 0, [0.4, -0.5, 0.6], kv1, 4
+                )
+                self.assertEqual(second, expected)
+                for _ in range(6):
+                    _, kv2 = client.forward_state(
+                        address, manifest.release_id, 0, [0.1, 0.2, 0.3], kv=kv2, window=4
+                    )
+                self.assertEqual(len(kv2), 4)
+            finally:
+                node.stop()
+
+    def test_real_gguf_layer_kernel(self) -> None:
+        from torr_ai.inference.gguf import GGUFLayerKernel, GgufFile
+        from torr_ai.inference.node import layer_transform_with_kv, register_layer_kernel
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "tiny-f32.gguf"
+            write_tiny_gguf(path)
+            gguf = GgufFile(path)
+            self.assertEqual(gguf.tensor("blk.0.attn_q.weight").shape, (4, 4))
+            layers = [
+                LayerInfo(0, "tok_embeddings.weight", 64, 0, 0),
+                LayerInfo(1, "blk.0.attn_norm.weight", 64, 0, 0),
+                LayerInfo(2, "output.weight", 64, 0, 0),
+            ]
+            kernel = GGUFLayerKernel(path, layers)
+            self.assertTrue(kernel.supports(0))
+            self.assertTrue(kernel.supports(1))
+            self.assertTrue(kernel.supports(2))
+            activation = [0.2, -0.1, 0.35, 0.5]
+            output, kv = kernel.forward(1, activation, window=4)
+            self.assertEqual(len(output), 4)
+            self.assertEqual(set(kv), {"k", "v"})
+            self.assertEqual(len(kv["k"]), 1)
+            self.assertEqual(kv["k"], kv["v"])  # без attn_v.weight K и V связаны
+            second, kv2 = kernel.forward(1, [0.4, 0.1, -0.2, 0.3], kv, 4)
+            self.assertEqual(len(kv2["k"]), 2)
+            self.assertNotEqual(output, second)
+
+            register_layer_kernel("test/real-gguf", kernel)
+            real_output, _ = layer_transform_with_kv("test/real-gguf", 1, activation, window=4)
+            stub_output, _ = layer_transform_with_kv("test/stub", 1, activation, window=4)
+            self.assertEqual(real_output, output)
+            self.assertNotEqual(real_output, stub_output)
+
+    def test_gguf_quantized_blocks(self) -> None:
+        from torr_ai.inference.gguf import (
+            DT_BF16,
+            DT_Q4_0,
+            DT_Q4_K,
+            DT_Q5_K,
+            DT_Q6_K,
+            DT_Q8_0,
+            GgufFile,
+        )
+
+        # Идентификаторы типов должны совпадать с ggml.h.
+        self.assertEqual((DT_Q8_0, DT_BF16, DT_Q4_K, DT_Q5_K, DT_Q6_K), (8, 30, 12, 13, 14))
+
+        q4_raw = struct.pack("<e", 1.0) + bytes([0x88, 0x99] + [0x88] * 14)
+        q4 = GgufFile._dequant_blocks(q4_raw, DT_Q4_0, 32)
+        self.assertEqual(q4[:4].tolist(), [0.0, 0.0, 1.0, 1.0])
+
+        q8_raw = struct.pack("<e", 2.0) + bytes([0, 1, 255, 254] + [0] * 28)
+        q8 = GgufFile._dequant_blocks(q8_raw, DT_Q8_0, 32)
+        self.assertEqual(q8[:4].tolist(), [0.0, 2.0, -2.0, -4.0])
+
+        scales = bytes([1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1])
+        q4k_raw = struct.pack("<ee", 1.0, 0.0) + scales + bytes([0x10] * 128)
+        q4k = GgufFile._dequant_blocks(q4k_raw, DT_Q4_K, 256)
+        self.assertEqual(q4k[:4].tolist(), [0.0, 0.0, 0.0, 0.0])
+        self.assertEqual(q4k[32:35].tolist(), [1.0, 1.0, 1.0])
+
+        q5k_raw = (
+            struct.pack("<ee", 1.0, 0.0)
+            + scales
+            + bytes([0xFF] + [0] * 31)
+            + bytes([0x01] * 128)
+        )
+        q5k = GgufFile._dequant_blocks(q5k_raw, DT_Q5_K, 256)
+        self.assertEqual(q5k[:4].tolist(), [17.0, 1.0, 1.0, 1.0])
+        self.assertEqual(q5k[32:35].tolist(), [16.0, 0.0, 0.0])
+
+        q6k_raw = bytes([0x21] + [0] * 127) + bytes(64) + bytes([1] * 16) + struct.pack("<e", 1.0)
+        q6k = GgufFile._dequant_blocks(q6k_raw, DT_Q6_K, 256)
+        self.assertEqual(q6k[:4].tolist(), [-31.0, -32.0, -32.0, -32.0])
+        self.assertEqual(q6k[64], -30.0)
+        self.assertEqual(q6k[96], -32.0)
+        self.assertEqual(q6k[128], -32.0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "q4k.gguf"
+            write_single_tensor_gguf(path, "blk.0.attn_q.weight", (8, 8), DT_Q4_K, q4k_raw)
+            tensor = GgufFile(path).tensor("blk.0.attn_q.weight")
+            self.assertEqual(tensor.shape, (8, 8))
+            self.assertEqual(tensor[0, 0], 0.0)
+            self.assertEqual(tensor[4, 0], 1.0)  # старший полубайт 32-го веса
+
+    def test_gguf_k_quant_kernel_and_rpc(self) -> None:
+        from torr_ai.inference.gguf import DT_Q4_K, DT_Q5_K, DT_Q6_K, GGUFLayerKernel, GgufFile
+        from torr_ai.inference.node import LayerNodeServer, LayerSource, RemoteLayerClient, register_layer_kernel
+
+        layers = [
+            LayerInfo(0, "tok_embeddings.weight", 64, 0, 0),
+            LayerInfo(1, "blk.0.attn_norm.weight", 64, 0, 0),
+            LayerInfo(2, "output.weight", 64, 0, 0),
+        ]
+        activation = [0.2, -0.1, 0.35, 0.5]
+        for dtype in (DT_Q4_K, DT_Q5_K, DT_Q6_K):
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / f"kquant-{dtype}.gguf"
+                write_tiny_kquant_gguf(path, dtype)
+                values = GgufFile(path).tensor("blk.0.attn_q.weight")
+                self.assertEqual(values.shape, (4, 4))
+                self.assertTrue(all(math.isfinite(float(value)) for value in values.flat))
+
+                kernel = GGUFLayerKernel(path, layers)
+                self.assertTrue(kernel.supports(1))
+                output, kv = kernel.forward(1, activation, window=4)
+                self.assertEqual(len(output), 4)
+                self.assertTrue(all(math.isfinite(value) for value in output))
+                self.assertEqual(set(kv), {"k", "v"})
+
+                release_id = f"test/kquant-{dtype}"
+                register_layer_kernel(release_id, kernel)
+                manifest = Manifest(
+                    release_id=release_id,
+                    name="kquant",
+                    total_size=64,
+                    piece_size=64,
+                    files=[],
+                    layers=layers,
+                )
+                settings = Settings(mesh_secret="kquant-secret")
+                node = LayerNodeServer(settings, f"node-{dtype}", {})
+                node.add_source(LayerSource(manifest, str(path)))
+                address = node.start(port=0)
+                client = RemoteLayerClient(settings)
+                try:
+                    remote, remote_kv = client.forward_state(
+                        address, release_id, 1, activation, window=4
+                    )
+                    self.assertEqual(remote, output)
+                    self.assertEqual(remote_kv, kv)
+                finally:
+                    node.stop()
+
+    def test_rope_and_grouped_query_attention(self) -> None:
+        from torr_ai.inference.gguf import GGUFLayerKernel
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "gqa.gguf"
+            write_tiny_gguf(
+                path,
+                {
+                    "llama.attention.head_count": 2,
+                    "llama.attention.head_count_kv": 1,
+                    "llama.rope.freq_base": 10000,
+                },
+            )
+            layers = [
+                LayerInfo(0, "tok_embeddings.weight", 64, 0, 0),
+                LayerInfo(1, "blk.0.attn_norm.weight", 64, 0, 0),
+                LayerInfo(2, "output.weight", 64, 0, 0),
+            ]
+            kernel = GGUFLayerKernel(path, layers)
+            activation = [0.2, -0.1, 0.35, 0.5]
+            first, _ = kernel.forward(1, activation, window=4)
+            second, _ = kernel.forward(1, activation, [[0.1, 0.2, -0.3, 0.4]], window=4)
+            self.assertTrue(all(math.isfinite(value) for value in first))
+            self.assertNotEqual(first, second)
+
+    def test_split_kv_uses_explicit_value_projection(self) -> None:
+        from torr_ai.inference.gguf import GGUFLayerKernel
+
+        with tempfile.TemporaryDirectory() as tmp:
+            metadata = {
+                "llama.attention.head_count": 2,
+                "llama.attention.head_count_kv": 1,
+            }
+            tied_path = Path(tmp) / "tied.gguf"
+            split_path = Path(tmp) / "split.gguf"
+            write_tiny_gguf(tied_path, metadata)
+            write_tiny_gguf(split_path, metadata, with_value=True)
+            layers = [
+                LayerInfo(0, "tok_embeddings.weight", 64, 0, 0),
+                LayerInfo(1, "blk.0.attn_norm.weight", 64, 0, 0),
+                LayerInfo(2, "output.weight", 64, 0, 0),
+            ]
+            activation = [0.2, -0.1, 0.35, 0.5]
+            tied_output, _ = GGUFLayerKernel(tied_path, layers).forward(1, activation, window=4)
+            split_kernel = GGUFLayerKernel(split_path, layers)
+            split_output, split_kv = split_kernel.forward(1, activation, window=4)
+            self.assertEqual(set(split_kv), {"k", "v"})
+            self.assertEqual(len(split_kv["k"]), 1)
+            self.assertNotEqual(split_kv["k"][0][:2], split_kv["v"][0][:2])
+            self.assertNotEqual(split_output, tied_output)
+            _, next_kv = split_kernel.forward(1, [0.4, 0.1, -0.2, 0.3], split_kv, 4)
+            self.assertEqual(len(next_kv["k"]), 2)
+            self.assertNotEqual(next_kv["k"][0][:2], next_kv["v"][0][:2])
+
+    def test_node_rpc_uses_real_kernel(self) -> None:
+        from torr_ai.inference.gguf import GGUFLayerKernel
+        from torr_ai.inference.node import LayerNodeServer, LayerSource, RemoteLayerClient, register_layer_kernel
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "rpc-f32.gguf"
+            write_tiny_gguf(path, with_value=True)
+            layers = [
+                LayerInfo(0, "tok_embeddings.weight", 64, 0, 0),
+                LayerInfo(1, "blk.0.attn_norm.weight", 64, 0, 0),
+                LayerInfo(2, "output.weight", 64, 0, 0),
+            ]
+            kernel = GGUFLayerKernel(path, layers)
+            release_id = "test/rpc-real"
+            register_layer_kernel(release_id, kernel)
+            manifest = Manifest(release_id=release_id, name="real", total_size=64, piece_size=64, files=[], layers=layers)
+            settings = Settings(mesh_secret="real-secret")
+            node = LayerNodeServer(settings, "node-real", {})
+            node.add_source(LayerSource(manifest, str(path)))
+            address = node.start(port=0)
+            client = RemoteLayerClient(settings)
+            try:
+                activation = [0.1, 0.2, -0.3, 0.4]
+                remote, remote_kv = client.forward_state(address, release_id, 1, activation, window=4)
+                expected, expected_kv = kernel.forward(1, activation, window=4)
+                self.assertEqual(remote, expected)
+                self.assertEqual(remote_kv, expected_kv)
+                self.assertEqual(set(remote_kv), {"k", "v"})
+                self.assertNotEqual(remote_kv["k"][0][:2], remote_kv["v"][0][:2])
+            finally:
+                node.stop()
+
+    def test_distributed_adapter_uses_remote_rpc(self) -> None:
+        from torr_ai.core.models import VerificationVerdict
+        from torr_ai.inference.adapters import DistributedAdapter
+        from torr_ai.inference.node import LayerNodeServer, LayerSource, RemoteLayerClient
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Settings(mesh_secret="adapter-secret", demo_tokens_per_sec=200)
+            signer = Signer(Path(tmp) / "key.key")
+            manifest = small_manifest(signer)
+            node = LayerNodeServer(settings, "node-adapter", {manifest.release_id: LayerSource(manifest)})
+            address = node.start(port=0)
+            client = RemoteLayerClient(settings)
+            try:
+                entry = TorrentEntry(
+                    manifest=manifest,
+                    pieces=[PieceStatus.VERIFIED, PieceStatus.MISSING, PieceStatus.MISSING, PieceStatus.MISSING]
+                    + [PieceStatus.VERIFIED] * 4,
+                    verification=VerificationVerdict("Verified", signer.public_hex[:12], True, True),
+                )
+                peer = PeerInfo(address, layers=[1, 2, 3], latency_ms=1.0)
+                plan = build_plan(entry, [peer], settings)
+                self.assertIn(1, plan.remote_layers)
+                adapter = DistributedAdapter(client)
+                chunks = list(
+                    adapter.stream(
+                        "тест",
+                        ChatParams(max_tokens=3),
+                        settings,
+                        threading.Event(),
+                        plan.route,
+                        plan,
+                    )
+                )
+                text = "".join(chunk.text for chunk in chunks)
+                self.assertIn("KV-окно", text)
+                self.assertTrue(chunks[-1].stats and chunks[-1].stats.tokens >= 1)
+                self.assertIn(address, [hop.node for hop in chunks[-1].stats.route])
+            finally:
+                node.stop()
+
+    def test_forged_request_rejected(self) -> None:
+        from torr_ai.inference.node import LayerNodeServer, LayerSource
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Settings(mesh_secret="real-secret")
+            signer = Signer(Path(tmp) / "key.key")
+            manifest = small_manifest(signer)
+            node = LayerNodeServer(settings, "node-B", {manifest.release_id: LayerSource(manifest)})
+            node.start(port=0)
+            try:
+                import urllib.error
+                import urllib.request
+
+                url = f"{node.address}/v1/node/info?ts={int(time.time())}&nonce=abc&sig={'0' * 64}"
+                from torr_ai.inference.tls import client_context
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(url, timeout=3, context=client_context(settings.mesh_secret))
+                self.assertEqual(ctx.exception.code, 403)
+            finally:
+                node.stop()
+
+
+class ReputationTests(unittest.TestCase):
+    def test_ledger_score_and_credits(self) -> None:
+        from torr_ai.app.state import StateStore
+        from torr_ai.trust.reputation import ReputationLedger
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = StateStore(Path(tmp) / "state.db")
+            ledger = ReputationLedger(store.conn)
+            settings = Settings(initial_credits=10.0, credit_per_mb=1.0)
+            ledger.record_success("1.2.3.4:6883", bytes_count=2 * 1024 * 1024, served=True, settings=settings)
+            ledger.record_success("1.2.3.4:6883", bytes_count=1024 * 1024, settings=settings)
+            record = ledger.get("https://1.2.3.4:6883")
+            self.assertEqual(record.bytes_served, 2 * 1024 * 1024)
+            self.assertEqual(record.bytes_fetched, 1024 * 1024)
+            self.assertAlmostEqual(record.credits_earned, 2.0)
+            self.assertAlmostEqual(record.credits_spent, 1.0)
+            self.assertAlmostEqual(ledger.balance(settings), 11.0)
+            self.assertGreaterEqual(record.score, 5)
+
+            ledger.record_failure("1.2.3.4:6883", reason="timeout")
+            self.assertEqual(ledger.get("1.2.3.4:6883").failures, 1)
+            store.close()
+
+    def test_source_binding_rejects_key_reuse(self) -> None:
+        from torr_ai.app.state import StateStore
+        from torr_ai.trust.reputation import ReputationLedger
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = StateStore(Path(tmp) / "state.db")
+            ledger = ReputationLedger(store.conn)
+            self.assertTrue(ledger.mark_voter("node-A", "abc", "peer-a:6883"))
+            # Перезапуск узла с тем же ключом и адресом — нормально.
+            self.assertTrue(ledger.mark_voter("node-A2", "abc", "peer-a:6883"))
+            # Один ключ с другого адреса и чужой ключ с того же адреса — конфликт.
+            self.assertFalse(ledger.mark_voter("node-B", "abc", "peer-b:6883"))
+            self.assertFalse(ledger.mark_voter("node-C", "def", "peer-a:6883"))
+            self.assertEqual(ledger.verified_voters().get("node-A2"), "abc")
+            store.close()
+
+    def test_scoped_release_service_required_for_vote(self) -> None:
+        from torr_ai.trust.reputation import AttestationTrust, ReputationLedger
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = StateStore(Path(tmp) / "scoped.db")
+            ledger = ReputationLedger(store.conn)
+            ledger.set_trust(
+                AttestationTrust(mode="secret", min_release_service_mb=0.0005)
+            )
+            addr = "peer:6883"
+            ledger.record_success(
+                addr, bytes_count=512, release_id="rel", layer_index=0
+            )
+            self.assertFalse(
+                ledger.mark_voter(
+                    "observer-A", "abc", addr, release_id="rel", layer_index=0
+                )
+            )
+            ledger.record_success(
+                addr, bytes_count=1024, release_id="rel", layer_index=0
+            )
+            self.assertTrue(
+                ledger.mark_voter(
+                    "observer-A", "abc", addr, release_id="rel", layer_index=0
+                )
+            )
+            self.assertEqual(
+                ledger.verified_voter_proofs().get("observer-A"), ("rel", 0)
+            )
+            ledger.record_success(
+                "peer-b:6883", bytes_count=4096, release_id="other", layer_index=0
+            )
+            self.assertFalse(
+                ledger.mark_voter(
+                    "observer-B",
+                    "def",
+                    "peer-b:6883",
+                    release_id="rel",
+                    layer_index=0,
+                )
+            )
+            # При включённом R23 непрявязанное подтверждение не проходит.
+            self.assertFalse(ledger.mark_voter("observer-C", "ghi", "peer-c:6883"))
+            store.close()
+
+    def test_credit_exhaustion_blocks_remote_read(self) -> None:
+        from torr_ai.app.state import StateStore
+        from torr_ai.inference.node import NodeUnavailable, RemoteLayerClient
+        from torr_ai.trust.reputation import ReputationLedger
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = StateStore(Path(tmp) / "state.db")
+            settings = Settings(initial_credits=0.0)
+            client = RemoteLayerClient(settings, ReputationLedger(store.conn))
+            with self.assertRaises(NodeUnavailable):
+                client._check_credit(settings.credit_per_forward)
+            store.close()
+
+    def test_reputation_influences_plan(self) -> None:
+        from torr_ai.core.models import VerificationVerdict
+
+        manifest = Manifest(
+            release_id="rep",
+            name="Тест",
+            total_size=2 * 1024 * 1024,
+            piece_size=1024 * 1024,
+            layers=[LayerInfo(0, "blk.0", 1024 * 1024, 0, 0)],
+        )
+        entry = TorrentEntry(
+            manifest=manifest,
+            pieces=[PieceStatus.MISSING, PieceStatus.MISSING],
+            verification=VerificationVerdict("Verified", "abc", True, True),
+        )
+        peers = [
+            PeerInfo("slow-trusted:6883", layers=[0], latency_ms=5.0, reputation=10),
+            PeerInfo("fast-untrusted:6883", layers=[0], latency_ms=4.0, reputation=-5),
+        ]
+        plan = build_plan(entry, peers, Settings())
+        self.assertEqual(plan.route[0].node, "slow-trusted:6883")
+
+    def test_served_layer_earns_credit(self) -> None:
+        from torr_ai.app.state import StateStore
+        from torr_ai.inference.node import LayerNodeServer, LayerSource, RemoteLayerClient
+        from torr_ai.trust.reputation import ReputationLedger
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Settings(mesh_secret="rep-secret", layer_node_tls=False)
+            signer = Signer(Path(tmp) / "key.key")
+            manifest = small_manifest(signer)
+            store = StateStore(Path(tmp) / "state.db")
+            ledger = ReputationLedger(store.conn)
+            node = LayerNodeServer(
+                settings, "rep-node", {manifest.release_id: LayerSource(manifest)}, ledger=ledger
+            )
+            node.start(port=0)
+            try:
+                client = RemoteLayerClient(settings, ledger)
+                data = client.fetch_layer(node.address, manifest.release_id, 0)
+                self.assertTrue(data)
+                served = ledger.get(node.address)
+                self.assertGreater(served.bytes_served, 0)
+                self.assertGreater(served.credits_earned, 0)
+                self.assertGreater(ledger.get(node.address).bytes_fetched, 0)
+            finally:
+                node.stop()
+                store.close()
+
+
+class ReputationGossipTests(unittest.TestCase):
+    SECRET = "gossip-secret"
+
+    def test_signature_freshness_and_self_attestation(self) -> None:
+        from torr_ai.trust.reputation import make_attestation, verify_attestation
+
+        item = make_attestation(
+            self.SECRET,
+            "observer-A",
+            "peer:6883",
+            node_id="peer-A",
+            successes=6,
+            failures=1,
+            bytes_served=20 * 1024 * 1024,
+        )
+        payload = item.to_dict()
+        self.assertIsNotNone(verify_attestation(payload, self.SECRET))
+        self.assertIsNone(verify_attestation(payload, "wrong-secret"))
+
+        forged = dict(payload)
+        forged["successes"] = 999
+        self.assertIsNone(verify_attestation(forged, self.SECRET))
+        stale = make_attestation(
+            self.SECRET, "observer-A", "peer:6883", ts=time.time() - 3600
+        ).to_dict()
+        self.assertIsNone(verify_attestation(stale, self.SECRET))
+
+        self.assertIsNone(
+            verify_attestation(
+                make_attestation(self.SECRET, "observer-A", "observer-A").to_dict(),
+                self.SECRET,
+            )
+        )
+        self.assertIsNone(
+            verify_attestation(
+                make_attestation(
+                    self.SECRET, "observer-A", "peer:6883", node_id="observer-A"
+                ).to_dict(),
+                self.SECRET,
+            )
+        )
+        self.assertIsNone(
+            verify_attestation(
+                payload, self.SECRET, local_addresses=["peer:6883"]
+            )
+        )
+
+    def test_trust_policy_pins_blocks_and_off(self) -> None:
+        from torr_ai.trust.reputation import (
+            AttestationTrust,
+            attestation_public_hex,
+            make_attestation,
+            verify_attestation,
+        )
+
+        item = make_attestation(
+            self.SECRET, "observer-A", "peer:6883", successes=6
+        ).to_dict()
+        key = attestation_public_hex(self.SECRET, "observer-A")
+        wrong_key = attestation_public_hex(self.SECRET, "observer-B")
+
+        self.assertIsNone(
+            verify_attestation(
+                item, self.SECRET, trust=AttestationTrust(mode="pinned")
+            )
+        )
+        pinned = AttestationTrust(
+            mode="pinned",
+            trusted_observers=("observer-A",),
+            pinned_observer_keys=(f"observer-A={key}",),
+            max_observers=4,
+        )
+        self.assertIsNotNone(verify_attestation(item, self.SECRET, trust=pinned))
+        self.assertIsNone(
+            verify_attestation(
+                item,
+                self.SECRET,
+                trust=AttestationTrust(
+                    mode="pinned",
+                    trusted_observers=("observer-A",),
+                    pinned_observer_keys=(f"observer-A={wrong_key}",),
+                ),
+            )
+        )
+        self.assertIsNone(
+            verify_attestation(
+                item,
+                self.SECRET,
+                trust=AttestationTrust(mode="secret", blocked_observers=("observer-A",)),
+            )
+        )
+        self.assertIsNone(
+            verify_attestation(item, self.SECRET, trust=AttestationTrust(mode="off"))
+        )
+
+    def test_independent_key_accept_forgery_and_legacy(self) -> None:
+        from torr_ai.trust.observer_key import ObserverKey
+        from torr_ai.trust.reputation import (
+            AttestationTrust,
+            make_attestation,
+            verify_attestation,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "trust" / "observer_key.key"
+            first = ObserverKey(path)
+            second = ObserverKey(path)
+            self.assertEqual(first.public_hex, second.public_hex)
+
+            item = make_attestation(
+                self.SECRET,
+                "observer-A",
+                "peer:6883",
+                node_id="peer-A",
+                successes=8,
+                signing_key=first.signing_key,
+                pubkey=first.public_hex,
+            ).to_dict()
+            trust = AttestationTrust(
+                mode="pinned",
+                trusted_observers=("observer-A",),
+                pinned_observer_keys=(f"observer-A={first.public_hex}",),
+            )
+            self.assertIsNotNone(verify_attestation(item, self.SECRET, trust=trust))
+            # Независимый ключ без явного пинка не принимается ни в одном режиме.
+            self.assertIsNone(verify_attestation(item, self.SECRET))
+            self.assertIsNone(
+                verify_attestation(item, self.SECRET, trust=AttestationTrust(mode="secret"))
+            )
+            self.assertIsNone(
+                verify_attestation(
+                    item,
+                    self.SECRET,
+                    trust=AttestationTrust(
+                        mode="pinned",
+                        trusted_observers=("observer-A",),
+                        pinned_observer_keys=(f"observer-A={'0' * 64}",),
+                    ),
+                )
+            )
+            forged_pubkey = dict(item)
+            forged_pubkey["pubkey"] = "1" * 64
+            self.assertIsNone(
+                verify_attestation(forged_pubkey, self.SECRET, trust=trust)
+            )
+            forged_value = dict(item)
+            forged_value["successes"] = 999
+            self.assertIsNone(verify_attestation(forged_value, self.SECRET, trust=trust))
+            # Знание mesh_secret не позволяет подделать независимую подпись.
+            impostor = make_attestation(
+                self.SECRET, "observer-A", "peer:6883", successes=999
+            ).to_dict()
+            impostor["pubkey"] = first.public_hex
+            self.assertIsNone(verify_attestation(impostor, self.SECRET, trust=trust))
+
+            legacy = make_attestation(
+                self.SECRET, "observer-B", "peer:6883", successes=3
+            ).to_dict()
+            self.assertIsNotNone(verify_attestation(legacy, self.SECRET))
+            self.assertIsNotNone(
+                verify_attestation(
+                    legacy, self.SECRET, trust=AttestationTrust(mode="secret")
+                )
+            )
+
+    def test_ledger_independent_attestation_roundtrip(self) -> None:
+        from torr_ai.trust.observer_key import ObserverKey
+        from torr_ai.trust.reputation import AttestationTrust, ReputationLedger
+
+        with tempfile.TemporaryDirectory() as tmp:
+            key = ObserverKey(Path(tmp) / "observer.key")
+            source_store = StateStore(Path(tmp) / "source.db")
+            target_store = StateStore(Path(tmp) / "target.db")
+            source = ReputationLedger(source_store.conn)
+            target = ReputationLedger(target_store.conn)
+            source.record_success(
+                "peer:6883",
+                node_id="peer-A",
+                bytes_count=20 * 1024 * 1024,
+                served=True,
+                settings=Settings(credit_per_mb=1.0),
+            )
+            item = source.attestation_for(
+                "peer:6883", self.SECRET, "observer-A", observer_key=key
+            )
+            self.assertIsNotNone(item)
+            trust = AttestationTrust(
+                mode="pinned",
+                trusted_observers=("observer-A",),
+                pinned_observer_keys=(f"observer-A={key.public_hex}",),
+            )
+            target.set_trust(trust)
+            self.assertTrue(target.import_attestation(item.to_dict(), self.SECRET))
+            stored = target.attestations("peer:6883")
+            self.assertEqual(len(stored), 1)
+            self.assertEqual(stored[0].pubkey, key.public_hex)
+            self.assertGreater(
+                target.reputation("peer:6883", self.SECRET),
+                target.reputation("peer:6883"),
+            )
+            source_store.close()
+            target_store.close()
+
+    def test_dht_source_requirement(self) -> None:
+        from torr_ai.trust.reputation import (
+            AttestationTrust,
+            attestation_public_hex,
+            make_attestation,
+            verify_attestation,
+        )
+
+        key_pin = attestation_public_hex(self.SECRET, "observer-A")
+        trust = AttestationTrust(
+            mode="pinned",
+            trusted_observers=("observer-A",),
+            pinned_observer_keys=(f"observer-A={key_pin}",),
+            require_dht_source=True,
+        )
+        proof_checker = lambda release, index: (
+            "a" * 64 if release == "test/model-q4" and index == 0 else ""
+        )
+        item = make_attestation(
+            self.SECRET,
+            "observer-A",
+            "peer:6883",
+            node_id="peer-A",
+            successes=8,
+            release_id="test/model-q4",
+            layer_index=0,
+            layer_sha256="a" * 64,
+        ).to_dict()
+        known_source = lambda node_id, release, index: (
+            node_id == "observer-A"
+            and release == "test/model-q4"
+            and index == 0
+        )
+        self.assertIsNotNone(
+            verify_attestation(
+                item,
+                self.SECRET,
+                trust=trust,
+                proof_checker=proof_checker,
+                source_checker=known_source,
+            )
+        )
+        self.assertIsNone(
+            verify_attestation(
+                item,
+                self.SECRET,
+                trust=trust,
+                proof_checker=proof_checker,
+                source_checker=lambda *_: False,
+            )
+        )
+        self.assertIsNone(
+            verify_attestation(
+                item, self.SECRET, trust=trust, proof_checker=proof_checker
+            )
+        )
+        legacy = make_attestation(
+            self.SECRET, "observer-A", "peer:6883", successes=8
+        ).to_dict()
+        self.assertIsNone(
+            verify_attestation(
+                legacy,
+                self.SECRET,
+                trust=trust,
+                proof_checker=proof_checker,
+                source_checker=known_source,
+            )
+        )
+
+    def test_release_scoped_attestation_verifies_manifest_hash(self) -> None:
+        from torr_ai.inference.node import layer_sha256
+        from torr_ai.trust.reputation import (
+            AttestationTrust,
+            attestation_public_hex,
+            make_attestation,
+            verify_attestation,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            signer = Signer(Path(tmp) / "key.key")
+            manifest = small_manifest(signer)
+            for layer in manifest.layers:
+                layer.sha256 = layer_sha256(manifest.release_id, layer)
+            sign_manifest(manifest, signer)
+            digest = manifest.layers[0].sha256
+            key_pin = attestation_public_hex(self.SECRET, "observer-A")
+            proof_checker = lambda release, index: (
+                digest
+                if release == manifest.release_id and index == 0
+                else ""
+            )
+            trust = AttestationTrust(
+                mode="pinned",
+                trusted_observers=("observer-A",),
+                pinned_observer_keys=(f"observer-A={key_pin}",),
+                require_release=True,
+            )
+            scoped = make_attestation(
+                self.SECRET,
+                "observer-A",
+                "peer:6883",
+                node_id="peer-A",
+                successes=8,
+                release_id=manifest.release_id,
+                layer_index=0,
+                layer_sha256=digest,
+            )
+            checked = verify_attestation(
+                scoped.to_dict(), self.SECRET, trust=trust, proof_checker=proof_checker
+            )
+            self.assertIsNotNone(checked)
+            self.assertEqual(checked.release_id, manifest.release_id)
+            self.assertEqual(checked.layer_sha256, digest)
+
+            forged = make_attestation(
+                self.SECRET,
+                "observer-A",
+                "peer:6883",
+                successes=999,
+                release_id=manifest.release_id,
+                layer_index=0,
+                layer_sha256="1" * 64,
+            )
+            self.assertIsNone(
+                verify_attestation(
+                    forged.to_dict(), self.SECRET, trust=trust, proof_checker=proof_checker
+                )
+            )
+            self.assertIsNone(
+                verify_attestation(scoped.to_dict(), self.SECRET, trust=trust)
+            )
+
+            legacy = make_attestation(
+                self.SECRET, "observer-A", "peer:6883", successes=8
+            ).to_dict()
+            self.assertIsNone(
+                verify_attestation(
+                    legacy, self.SECRET, trust=trust, proof_checker=proof_checker
+                )
+            )
+            loose = AttestationTrust(
+                mode="pinned",
+                trusted_observers=("observer-A",),
+                pinned_observer_keys=(f"observer-A={key_pin}",),
+            )
+            self.assertIsNotNone(
+                verify_attestation(
+                    legacy, self.SECRET, trust=loose, proof_checker=proof_checker
+                )
+            )
+
+            allowed = AttestationTrust(
+                mode="pinned",
+                trusted_observers=("observer-A",),
+                pinned_observer_keys=(f"observer-A={key_pin}",),
+                allowed_releases=(manifest.release_id,),
+            )
+            self.assertIsNotNone(
+                verify_attestation(
+                    scoped.to_dict(),
+                    self.SECRET,
+                    trust=allowed,
+                    proof_checker=proof_checker,
+                )
+            )
+            other = make_attestation(
+                self.SECRET,
+                "observer-A",
+                "peer:6883",
+                successes=8,
+                release_id="other/model",
+                layer_index=0,
+                layer_sha256=digest,
+            )
+            self.assertIsNone(
+                verify_attestation(
+                    other.to_dict(),
+                    self.SECRET,
+                    trust=allowed,
+                    proof_checker=proof_checker,
+                )
+            )
+            self.assertIsNone(
+                verify_attestation(
+                    legacy, self.SECRET, trust=allowed, proof_checker=proof_checker
+                )
+            )
+
+    def test_ledger_scoped_attestation_roundtrip(self) -> None:
+        from torr_ai.trust.reputation import (
+            AttestationTrust,
+            ReputationLedger,
+            make_attestation,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = StateStore(Path(tmp) / "state.db")
+            ledger = ReputationLedger(store.conn)
+            ledger.set_trust(AttestationTrust(mode="secret", require_release=True))
+            ledger.set_proof_checker(
+                lambda release, index: (
+                    "a" * 64 if release == "test/model-q4" and index == 0 else ""
+                )
+            )
+            item = make_attestation(
+                self.SECRET,
+                "observer-A",
+                "peer:6883",
+                successes=100,
+                release_id="test/model-q4",
+                layer_index=0,
+                layer_sha256="a" * 64,
+            )
+            self.assertTrue(ledger.import_attestation(item.to_dict(), self.SECRET))
+            stored = ledger.attestations("peer:6883")
+            self.assertEqual(len(stored), 1)
+            self.assertEqual(stored[0].release_id, "test/model-q4")
+            self.assertEqual(stored[0].layer_index, 0)
+            self.assertEqual(stored[0].layer_sha256, "a" * 64)
+            self.assertGreater(ledger.reputation("peer:6883", self.SECRET), 3)
+
+            ledger.set_trust(AttestationTrust(mode="secret"))
+            legacy = make_attestation(
+                self.SECRET, "observer-B", "peer:6883", successes=1
+            )
+            self.assertTrue(ledger.import_attestation(legacy.to_dict(), self.SECRET))
+            self.assertEqual(len(ledger.attestations("peer:6883")), 2)
+            store.close()
+
+    def test_scoped_gossip_roundtrip_and_rejection(self) -> None:
+        from torr_ai.inference.node import (
+            LayerNodeServer,
+            LayerSource,
+            RemoteLayerClient,
+            layer_sha256,
+        )
+        from torr_ai.trust.observer_key import ObserverKey
+        from torr_ai.trust.reputation import ReputationLedger
+
+        with tempfile.TemporaryDirectory() as tmp:
+            key = ObserverKey(Path(tmp) / "observer.key")
+            signer = Signer(Path(tmp) / "key.key")
+            manifest = small_manifest(signer)
+            for layer in manifest.layers:
+                layer.sha256 = layer_sha256(manifest.release_id, layer)
+            sign_manifest(manifest, signer)
+            settings = Settings(
+                mesh_secret=self.SECRET,
+                layer_node_tls=False,
+                attestation_trust_mode="pinned",
+                trusted_observers=["observer-A"],
+                pinned_observer_keys=[f"observer-A={key.public_hex}"],
+                attestation_require_release=True,
+                attestation_allowed_releases=[manifest.release_id],
+                attestation_require_dht_source=True,
+            )
+            source_store = StateStore(Path(tmp) / "source.db")
+            target_store = StateStore(Path(tmp) / "target.db")
+            source = ReputationLedger(source_store.conn)
+            target = ReputationLedger(target_store.conn)
+            target.set_proof_checker(
+                lambda release, index: (
+                    manifest.layers[index].sha256
+                    if release == manifest.release_id
+                    and 0 <= index < len(manifest.layers)
+                    else ""
+                )
+            )
+            target.set_source_checker(
+                lambda node_id, release, index: (
+                    node_id == "observer-A"
+                    and release == manifest.release_id
+                    and index == 0
+                )
+            )
+            source.record_success(
+                "peer:6883",
+                node_id="peer-A",
+                bytes_count=4 * 1024 * 1024,
+                served=True,
+                settings=settings,
+            )
+            node = LayerNodeServer(
+                settings,
+                "observer-A",
+                {manifest.release_id: LayerSource(manifest)},
+                ledger=source,
+                observer_key=key,
+            )
+            node.start(port=0)
+            try:
+                client = RemoteLayerClient(
+                    settings,
+                    target,
+                    node_id="client-B",
+                    local_address="127.0.0.1:9996",
+                )
+                self.assertEqual(
+                    client.fetch_attestations(
+                        node.address, "peer:6883", manifest.release_id, 0
+                    ),
+                    1,
+                )
+                self.assertEqual(
+                    target.attestations("peer:6883")[0].release_id,
+                    manifest.release_id,
+                )
+                # Без запроса доказательства узел подписывает старый формат — он отклоняется.
+                self.assertEqual(client.fetch_attestations(node.address, "peer:6883"), 0)
+                target.set_source_checker(lambda *_: False)
+                self.assertEqual(
+                    client.fetch_attestations(
+                        node.address, "peer:6883", manifest.release_id, 0
+                    ),
+                    0,
+                )
+            finally:
+                node.stop()
+                source_store.close()
+                target_store.close()
+
+    def test_service_release_proof_and_gossip_selection(self) -> None:
+        from torr_ai.app.service import ApplicationService
+        from torr_ai.inference.node import layer_sha256
+        from torr_ai.swarm.discovery import LayerNodeInfo
+
+        with tempfile.TemporaryDirectory() as tmp:
+            service = ApplicationService(data_dir=tmp)
+            try:
+                manifest = small_manifest(service.signer)
+                for layer in manifest.layers:
+                    layer.sha256 = layer_sha256(manifest.release_id, layer)
+                sign_manifest(manifest, service.signer)
+                entry = service.add_torrent(manifest)
+                self.assertTrue(entry.verification.ok)
+                self.assertEqual(
+                    service._release_layer_hash(manifest.release_id, 0),
+                    manifest.layers[0].sha256,
+                )
+                self.assertEqual(service._release_layer_hash(manifest.release_id, 99), "")
+                self.assertEqual(service._release_layer_hash("unknown/release", 0), "")
+
+                service.settings.attestation_require_release = True
+                service.discovery._nodes["observer-A"] = LayerNodeInfo(
+                    node_id="observer-A",
+                    address="127.0.0.1:6883",
+                    release_id=manifest.release_id,
+                    layers={1},
+                )
+                self.assertTrue(
+                    service._known_dht_source("observer-A", manifest.release_id, 1)
+                )
+                self.assertFalse(
+                    service._known_dht_source("observer-A", manifest.release_id, 0)
+                )
+                self.assertFalse(
+                    service._known_dht_source("observer-B", manifest.release_id, 1)
+                )
+                calls: list[tuple] = []
+                service.remote_layers.fetch_attestations = (
+                    lambda address, target, release_id="", layer_index=-1: calls.append(
+                        (address, target, release_id, layer_index)
+                    )
+                    or 0
+                )
+                service.gossip_reputation(max_nodes=1, max_targets=1)
+                self.assertTrue(calls)
+                self.assertEqual(calls[0][2], manifest.release_id)
+                self.assertEqual(calls[0][3], 1)
+            finally:
+                service.store.close()
+
+    def test_node_info_publishes_observer_pubkey(self) -> None:
+        from torr_ai.inference.node import LayerNodeServer, RemoteLayerClient
+        from torr_ai.trust.observer_key import ObserverKey
+
+        with tempfile.TemporaryDirectory() as tmp:
+            key = ObserverKey(Path(tmp) / "observer.key")
+            settings = Settings(mesh_secret=self.SECRET, layer_node_tls=False)
+            node = LayerNodeServer(settings, "observer-A", observer_key=key)
+            node.start(port=0)
+            try:
+                meta = RemoteLayerClient(
+                    settings, node_id="client-B", local_address="127.0.0.1:9997"
+                ).probe(node.address)
+                self.assertEqual(meta["observer_pubkey"], key.public_hex)
+                self.assertEqual(meta["version"], "3")
+            finally:
+                node.stop()
+
+    def test_gossip_roundtrip_with_independent_key(self) -> None:
+        from torr_ai.inference.node import LayerNodeServer, RemoteLayerClient
+        from torr_ai.trust.observer_key import ObserverKey
+        from torr_ai.trust.reputation import AttestationTrust, ReputationLedger
+
+        with tempfile.TemporaryDirectory() as tmp:
+            key = ObserverKey(Path(tmp) / "observer.key")
+            settings = Settings(
+                mesh_secret=self.SECRET,
+                layer_node_tls=False,
+                credit_per_mb=1.0,
+                attestation_trust_mode="pinned",
+                trusted_observers=["observer-A"],
+                pinned_observer_keys=[f"observer-A={key.public_hex}"],
+            )
+            source_store = StateStore(Path(tmp) / "source.db")
+            target_store = StateStore(Path(tmp) / "target.db")
+            source = ReputationLedger(source_store.conn)
+            target = ReputationLedger(target_store.conn)
+            source.record_success(
+                "peer:6883",
+                node_id="peer-A",
+                bytes_count=4 * 1024 * 1024,
+                served=True,
+                settings=settings,
+            )
+            node = LayerNodeServer(settings, "observer-A", ledger=source, observer_key=key)
+            node.start(port=0)
+            try:
+                client = RemoteLayerClient(
+                    settings,
+                    target,
+                    node_id="client-B",
+                    local_address="127.0.0.1:9996",
+                )
+                self.assertEqual(client.fetch_attestations(node.address, "peer:6883"), 1)
+                self.assertEqual(
+                    target.attestations("peer:6883")[0].pubkey, key.public_hex
+                )
+            finally:
+                node.stop()
+                source_store.close()
+                target_store.close()
+
+    def test_challenge_marks_voter_and_rejects_untrusted(self) -> None:
+        from torr_ai.inference.node import LayerNodeServer, RemoteLayerClient
+        from torr_ai.trust.observer_key import ObserverKey
+        from torr_ai.trust.reputation import ReputationLedger
+
+        with tempfile.TemporaryDirectory() as tmp:
+            key = ObserverKey(Path(tmp) / "observer.key")
+            settings = Settings(
+                mesh_secret=self.SECRET,
+                layer_node_tls=False,
+                attestation_trust_mode="pinned",
+                trusted_observers=["observer-A"],
+                pinned_observer_keys=[f"observer-A={key.public_hex}"],
+            )
+            store = StateStore(Path(tmp) / "state.db")
+            ledger = ReputationLedger(store.conn)
+            node = LayerNodeServer(settings, "observer-A", observer_key=key)
+            node.start(port=0)
+            try:
+                client = RemoteLayerClient(
+                    settings,
+                    ledger,
+                    node_id="client-B",
+                    local_address="127.0.0.1:9995",
+                )
+                self.assertTrue(client.verify_observer(node.address))
+                self.assertEqual(
+                    ledger.verified_voters().get("observer-A"), key.public_hex
+                )
+
+                untrusted = RemoteLayerClient(
+                    Settings(
+                        mesh_secret=self.SECRET,
+                        layer_node_tls=False,
+                        attestation_trust_mode="pinned",
+                    ),
+                    ledger,
+                    node_id="client-C",
+                    local_address="127.0.0.1:9994",
+                )
+                self.assertFalse(untrusted.verify_observer(node.address))
+            finally:
+                node.stop()
+                store.close()
+
+    def test_observer_pow_challenge(self) -> None:
+        from unittest.mock import patch
+
+        from torr_ai.inference.node import (
+            OBSERVER_CHALLENGE_PATH,
+            LayerNodeServer,
+            RemoteLayerClient,
+            _base_url,
+            _signed_get,
+            verify_observer_pow,
+        )
+        from torr_ai.trust.observer_key import ObserverKey
+        from torr_ai.trust.reputation import ReputationLedger
+
+        with tempfile.TemporaryDirectory() as tmp:
+            key = ObserverKey(Path(tmp) / "observer.key")
+            store = StateStore(Path(tmp) / "state.db")
+            ledger = ReputationLedger(store.conn)
+            settings = Settings(
+                mesh_secret=self.SECRET,
+                layer_node_tls=False,
+                attestation_trust_mode="pinned",
+                trusted_observers=["observer-A"],
+                pinned_observer_keys=[f"observer-A={key.public_hex}"],
+                sybil_pow_bits=6,
+            )
+            node = LayerNodeServer(settings, "observer-A", observer_key=key)
+            node.start(port=0)
+            try:
+                with _signed_get(
+                    _base_url(node.address, False),
+                    self.SECRET,
+                    OBSERVER_CHALLENGE_PATH,
+                    {"challenge": "challenge-1", "bits": "6"},
+                    timeout=2.0,
+                ) as response:
+                    data = json.loads(response.read())
+                self.assertEqual(data["pow_bits"], 6)
+                self.assertTrue(
+                    verify_observer_pow(
+                        data["pubkey"], "challenge-1", data["pow_nonce"], 6
+                    )
+                )
+                self.assertFalse(
+                    verify_observer_pow(
+                        data["pubkey"], "challenge-1", data["pow_nonce"] + "x", 6
+                    )
+                )
+                client = RemoteLayerClient(
+                    settings,
+                    ledger,
+                    node_id="client-B",
+                    local_address="127.0.0.1:9993",
+                )
+                self.assertTrue(client.verify_observer(node.address))
+                self.assertEqual(
+                    ledger.verified_voters().get("observer-A"), key.public_hex
+                )
+                # Подмена доказательства не проходит даже при верной подписи.
+                with patch(
+                    "torr_ai.inference.node.verify_observer_pow",
+                    return_value=False,
+                ):
+                    self.assertFalse(client.verify_observer(node.address))
+            finally:
+                node.stop()
+                store.close()
+
+    def test_observer_pow_disabled_is_compatible(self) -> None:
+        from torr_ai.inference.node import LayerNodeServer, RemoteLayerClient
+        from torr_ai.trust.observer_key import ObserverKey
+        from torr_ai.trust.reputation import ReputationLedger
+
+        with tempfile.TemporaryDirectory() as tmp:
+            key = ObserverKey(Path(tmp) / "observer.key")
+            store = StateStore(Path(tmp) / "state.db")
+            ledger = ReputationLedger(store.conn)
+            settings = Settings(
+                mesh_secret=self.SECRET,
+                layer_node_tls=False,
+                attestation_trust_mode="pinned",
+                trusted_observers=["observer-A"],
+                pinned_observer_keys=[f"observer-A={key.public_hex}"],
+                sybil_pow_bits=0,
+            )
+            node = LayerNodeServer(settings, "observer-A", observer_key=key)
+            node.start(port=0)
+            try:
+                client = RemoteLayerClient(
+                    settings,
+                    ledger,
+                    node_id="client-B",
+                    local_address="127.0.0.1:9992",
+                )
+                self.assertTrue(client.verify_observer(node.address))
+            finally:
+                node.stop()
+                store.close()
+
+    def test_voter_proof_must_match_attestation(self) -> None:
+        from torr_ai.trust.reputation import (
+            AttestationTrust,
+            attestation_adjustment,
+            attestation_public_hex,
+            make_attestation,
+        )
+
+        key_pin = attestation_public_hex(self.SECRET, "observer-A")
+        item = make_attestation(
+            self.SECRET,
+            "observer-A",
+            "peer:6883",
+            node_id="target",
+            successes=10,
+            release_id="rel",
+            layer_index=0,
+            layer_sha256="a" * 64,
+        )
+        base = AttestationTrust(
+            mode="pinned",
+            trusted_observers=("observer-A",),
+            pinned_observer_keys=(f"observer-A={key_pin}",),
+            require_voter=True,
+        )
+        strict = AttestationTrust(
+            mode="pinned",
+            trusted_observers=("observer-A",),
+            pinned_observer_keys=(f"observer-A={key_pin}",),
+            require_voter=True,
+            min_release_service_mb=0.001,
+        )
+        voters = {"observer-A": "abc"}
+        adjust = lambda proof: attestation_adjustment(
+            "peer:6883", [item], strict, self.SECRET, voters, None, proof
+        )
+        self.assertGreater(adjust({"observer-A": ("rel", 0)}), 0)
+        self.assertGreater(adjust({"observer-A": ("rel", -1)}), 0)
+        self.assertEqual(adjust({"observer-A": ("other", 0)}), 0)
+        self.assertEqual(adjust(None), 0)
+        self.assertGreater(
+            attestation_adjustment(
+                "peer:6883", [item], base, self.SECRET, voters
+            ),
+            0,
+        )
+
+    def test_r23_scoped_service_flows_into_gossip(self) -> None:
+        from torr_ai.inference.node import (
+            LayerNodeServer,
+            LayerSource,
+            RemoteLayerClient,
+            layer_sha256,
+        )
+        from torr_ai.trust.observer_key import ObserverKey
+        from torr_ai.trust.reputation import (
+            AttestationTrust,
+            ReputationLedger,
+            attestation_adjustment,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            key = ObserverKey(Path(tmp) / "observer.key")
+            signer = Signer(Path(tmp) / "key.key")
+            manifest = small_manifest(signer)
+            for layer in manifest.layers:
+                layer.sha256 = layer_sha256(manifest.release_id, layer)
+            sign_manifest(manifest, signer)
+            settings = Settings(
+                mesh_secret=self.SECRET,
+                layer_node_tls=False,
+                attestation_trust_mode="pinned",
+                trusted_observers=["observer-A"],
+                pinned_observer_keys=[f"observer-A={key.public_hex}"],
+                attestation_require_release=True,
+                attestation_allowed_releases=[manifest.release_id],
+                attestation_min_release_service_mb=0.0005,
+            )
+            source_store = StateStore(Path(tmp) / "source.db")
+            target_store = StateStore(Path(tmp) / "target.db")
+            source = ReputationLedger(source_store.conn)
+            target = ReputationLedger(target_store.conn)
+            trust = AttestationTrust.from_settings(settings)
+            target.set_trust(trust)
+            target.set_proof_checker(
+                lambda release, index: (
+                    manifest.layers[index].sha256
+                    if release == manifest.release_id
+                    and 0 <= index < len(manifest.layers)
+                    else ""
+                )
+            )
+            target.set_source_checker(
+                lambda observer, release, index: (
+                    observer == "observer-A" and release == manifest.release_id
+                )
+            )
+            source.record_success(
+                "peer:6883",
+                node_id="peer-A",
+                bytes_count=4 * 1024 * 1024,
+                served=True,
+                release_id=manifest.release_id,
+                layer_index=0,
+                settings=settings,
+            )
+            node = LayerNodeServer(
+                settings,
+                "observer-A",
+                {manifest.release_id: LayerSource(manifest)},
+                ledger=source,
+                observer_key=key,
+            )
+            node.start(port=0)
+            try:
+                # Клиент действительно получил байты этого релиза от наблюдателя.
+                target.record_success(
+                    node.address,
+                    bytes_count=2048,
+                    release_id=manifest.release_id,
+                    layer_index=-1,
+                    settings=settings,
+                )
+                client = RemoteLayerClient(
+                    settings,
+                    target,
+                    node_id="client-B",
+                    local_address="127.0.0.1:9997",
+                )
+                self.assertEqual(
+                    client.fetch_attestations(
+                        node.address, "peer:6883", manifest.release_id, 0
+                    ),
+                    1,
+                )
+                self.assertEqual(
+                    target.verified_voter_proofs().get("observer-A"),
+                    (manifest.release_id, 0),
+                )
+                self.assertGreater(target.reputation("peer:6883", self.SECRET), 0)
+                # Подмена доказательства другим релизом обнуляет поправку.
+                target.record_success(
+                    node.address,
+                    bytes_count=2048,
+                    release_id="other",
+                    layer_index=0,
+                    settings=settings,
+                )
+                target.mark_voter(
+                    "observer-A",
+                    key.public_hex,
+                    node.address,
+                    release_id="other",
+                    layer_index=0,
+                )
+                self.assertEqual(
+                    attestation_adjustment(
+                        "peer:6883",
+                        target.attestations("peer:6883"),
+                        trust,
+                        self.SECRET,
+                        target.verified_voters(),
+                        target.source_checker,
+                        target.verified_voter_proofs(),
+                    ),
+                    0,
+                )
+            finally:
+                node.stop()
+                source_store.close()
+                target_store.close()
+
+    def test_r29_transferable_receipt_replaces_local_proof(self) -> None:
+        from torr_ai.trust.observer_key import ObserverKey
+        from torr_ai.trust.reputation import (
+            AttestationTrust,
+            ReputationLedger,
+            attestation_adjustment,
+            make_attestation,
+            make_service_receipt,
+            verify_attestation,
+            verify_service_receipt,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            key = ObserverKey(Path(tmp) / "observer.key")
+            sha = "b" * 64
+            trust = AttestationTrust(
+                mode="pinned",
+                trusted_observers=("observer-A",),
+                pinned_observer_keys=(f"observer-A={key.public_hex}",),
+                require_voter=False,
+                require_release=True,
+                require_service_receipt=True,
+                min_release_service_mb=0.0005,
+            )
+            checker = lambda release, index: (
+                sha if release == "rel" and index == 0 else ""
+            )
+            receipt = make_service_receipt(
+                self.SECRET,
+                "observer-A",
+                "peer:6883",
+                bytes_served=2048,
+                release_id="rel",
+                layer_index=0,
+                layer_sha256=sha,
+                signing_key=key.signing_key,
+                pubkey=key.public_hex,
+            )
+            self.assertIsNotNone(
+                verify_service_receipt(receipt, self.SECRET, trust=trust, proof_checker=checker)
+            )
+            item = make_attestation(
+                self.SECRET,
+                "observer-A",
+                "peer:6883",
+                successes=10,
+                bytes_served=2048,
+                release_id="rel",
+                layer_index=0,
+                layer_sha256=sha,
+                signing_key=key.signing_key,
+                pubkey=key.public_hex,
+                service_receipt=receipt,
+            )
+            checked = verify_attestation(
+                item.to_dict(), self.SECRET, trust=trust, proof_checker=checker
+            )
+            self.assertIsNotNone(checked)
+            self.assertEqual(checked.receipt_bytes, 2048)
+            self.assertEqual(
+                attestation_adjustment(
+                    "peer:6883", [checked], trust, self.SECRET
+                ),
+                2,
+            )
+
+            # Подмена байтов в квитанции ломает подпись голоса.
+            forged = item.to_dict()
+            data = json.loads(forged["service_receipt"])
+            data["bytes_served"] = 99 * 1024 * 1024
+            forged["service_receipt"] = json.dumps(
+                data, sort_keys=True, separators=(",", ":")
+            )
+            self.assertIsNone(
+                verify_attestation(forged, self.SECRET, trust=trust, proof_checker=checker)
+            )
+            # Голос без квитанции при включённом R29 не принимается.
+            bare = make_attestation(
+                self.SECRET,
+                "observer-A",
+                "peer:6883",
+                successes=10,
+                bytes_served=2048,
+                release_id="rel",
+                layer_index=0,
+                layer_sha256=sha,
+                signing_key=key.signing_key,
+                pubkey=key.public_hex,
+            )
+            self.assertIsNone(
+                verify_attestation(
+                    bare.to_dict(), self.SECRET, trust=trust, proof_checker=checker
+                )
+            )
+
+            store = StateStore(Path(tmp) / "state.db")
+            ledger = ReputationLedger(store.conn)
+            ledger.set_trust(trust)
+            ledger.set_proof_checker(checker)
+            self.assertTrue(ledger.import_attestation(item.to_dict(), self.SECRET))
+            self.assertEqual(ledger.attestations("peer:6883")[0].receipt_bytes, 2048)
+            self.assertGreater(ledger.reputation("peer:6883", self.SECRET), 3)
+            store.close()
+
+    def test_r29_gossip_roundtrip_without_local_service_proof(self) -> None:
+        from torr_ai.inference.node import (
+            LayerNodeServer,
+            LayerSource,
+            RemoteLayerClient,
+            layer_sha256,
+        )
+        from torr_ai.trust.observer_key import ObserverKey
+        from torr_ai.trust.reputation import AttestationTrust, ReputationLedger
+
+        with tempfile.TemporaryDirectory() as tmp:
+            signer = Signer(Path(tmp) / "key.key")
+            manifest = small_manifest(signer)
+            for layer in manifest.layers:
+                layer.sha256 = layer_sha256(manifest.release_id, layer)
+            sign_manifest(manifest, signer)
+            observer_key = ObserverKey(Path(tmp) / "observer.key")
+            settings = Settings(
+                mesh_secret=self.SECRET,
+                layer_node_tls=False,
+                attestation_trust_mode="pinned",
+                trusted_observers=["observer-A"],
+                pinned_observer_keys=[f"observer-A={observer_key.public_hex}"],
+                attestation_require_service_receipt=True,
+                attestation_min_release_service_mb=0.0005,
+                sybil_guard_enabled=False,
+                enable_credits=False,
+            )
+            observer_store = StateStore(Path(tmp) / "observer.db")
+            verifier_store = StateStore(Path(tmp) / "verifier.db")
+            observer_ledger = ReputationLedger(observer_store.conn)
+            verifier_ledger = ReputationLedger(verifier_store.conn)
+            verifier_ledger.set_trust(AttestationTrust.from_settings(settings))
+            verifier_ledger.set_proof_checker(
+                lambda release, index: (
+                    manifest.layers[index].sha256
+                    if release == manifest.release_id
+                    and 0 <= index < len(manifest.layers)
+                    else ""
+                )
+            )
+            provider = LayerNodeServer(
+                settings, "provider-node", {manifest.release_id: LayerSource(manifest)}
+            )
+            provider.start(port=0)
+            try:
+                downloader = RemoteLayerClient(
+                    settings,
+                    observer_ledger,
+                    node_id="observer-A",
+                    observer_key=observer_key,
+                )
+                data = downloader.fetch_layer(
+                    provider.address, manifest.release_id, 0, manifest.layers[0].sha256
+                )
+                self.assertEqual(hashlib.sha256(data).hexdigest(), manifest.layers[0].sha256)
+                target = provider.address
+                self.assertTrue(
+                    observer_ledger.service_receipt_for(
+                        "observer-A", target, manifest.release_id, 0
+                    )
+                )
+                gossip_node = LayerNodeServer(
+                    settings,
+                    "observer-A",
+                    ledger=observer_ledger,
+                    observer_key=observer_key,
+                )
+                gossip_node.start(port=0)
+                try:
+                    client = RemoteLayerClient(settings, verifier_ledger, node_id="verifier-B")
+                    self.assertEqual(
+                        client.fetch_attestations(
+                            gossip_node.address, target, manifest.release_id, 0
+                        ),
+                        1,
+                    )
+                    items = verifier_ledger.attestations(target)
+                    self.assertEqual(len(items), 1)
+                    self.assertEqual(items[0].observer, "observer-A")
+                    self.assertTrue(items[0].service_receipt)
+                    self.assertGreater(items[0].receipt_bytes, 0)
+                    # У проверяющего нет локального учёта этого релиза/слоя.
+                    self.assertEqual(
+                        verifier_ledger.release_service(target, manifest.release_id, 0)[0],
+                        0,
+                    )
+                    self.assertGreater(verifier_ledger.reputation(target, self.SECRET), 3)
+                finally:
+                    gossip_node.stop()
+            finally:
+                provider.stop()
+                observer_store.close()
+                verifier_store.close()
+
+    def test_r30_self_certified_observer_needs_no_hex_pin(self) -> None:
+        from torr_ai.trust.observer_key import ObserverKey, node_id_for_pubkey
+        from torr_ai.trust.reputation import (
+            AttestationTrust,
+            ReputationLedger,
+            make_attestation,
+            make_service_receipt,
+            verify_attestation,
+            verify_service_receipt,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            key = ObserverKey(Path(tmp) / "observer.key")
+            observer = node_id_for_pubkey(key.public_hex)
+            self.assertTrue(observer.startswith("n-"))
+            sha = "c" * 64
+            checker = lambda release, index: (
+                sha if release == "rel" and index == 0 else ""
+            )
+            settings = Settings(
+                require_self_certified_node_ids=True,
+                attestation_require_service_receipt=True,
+                attestation_trust_mode="pinned",
+                sybil_guard_enabled=False,
+                trusted_observers=[observer],
+            )
+            trust = AttestationTrust.from_settings(settings)
+            self.assertTrue(trust.require_self_certified)
+            self.assertFalse(trust.pinned_observer_keys)
+
+            receipt = make_service_receipt(
+                self.SECRET,
+                observer,
+                "peer:6883",
+                bytes_served=4096,
+                release_id="rel",
+                layer_index=0,
+                layer_sha256=sha,
+                signing_key=key.signing_key,
+                pubkey=key.public_hex,
+            )
+            self.assertIsNotNone(
+                verify_service_receipt(receipt, self.SECRET, trust=trust, proof_checker=checker)
+            )
+            item = make_attestation(
+                self.SECRET,
+                observer,
+                "peer:6883",
+                successes=10,
+                bytes_served=4096,
+                release_id="rel",
+                layer_index=0,
+                layer_sha256=sha,
+                signing_key=key.signing_key,
+                pubkey=key.public_hex,
+                service_receipt=receipt,
+            )
+            checked = verify_attestation(
+                item.to_dict(), self.SECRET, trust=trust, proof_checker=checker
+            )
+            self.assertIsNotNone(checked)
+
+            store = StateStore(Path(tmp) / "state.db")
+            ledger = ReputationLedger(store.conn)
+            ledger.set_trust(trust)
+            ledger.set_proof_checker(checker)
+            self.assertTrue(ledger.import_attestation(item.to_dict(), self.SECRET))
+            reputation = ledger.reputation("peer:6883", self.SECRET)
+            store.close()
+            self.assertGreater(reputation, 3)
+
+            # Без R26/R30 тот же ключ без HEX-пина не принимается.
+            pinned_only = AttestationTrust(
+                mode="pinned",
+                trusted_observers=(observer,),
+                require_service_receipt=True,
+            )
+            self.assertIsNone(
+                verify_attestation(
+                    item.to_dict(), self.SECRET, trust=pinned_only, proof_checker=checker
+                )
+            )
+            # Подмена самосертифицированного ID не проходит.
+            forged_receipt = make_service_receipt(
+                self.SECRET,
+                "n-" + "0" * 16,
+                "peer:6883",
+                bytes_served=4096,
+                release_id="rel",
+                layer_index=0,
+                layer_sha256=sha,
+                signing_key=key.signing_key,
+                pubkey=key.public_hex,
+            )
+            self.assertIsNone(
+                verify_service_receipt(
+                    forged_receipt, self.SECRET, trust=trust, proof_checker=checker
+                )
+            )
+
+    def test_r31_credit_voucher_signature_replay_and_sequence(self) -> None:
+        from torr_ai.trust.credits import make_credit_voucher, verify_credit_voucher
+        from torr_ai.trust.observer_key import ObserverKey, node_id_for_pubkey
+        from torr_ai.trust.reputation import ReputationLedger
+
+        with tempfile.TemporaryDirectory() as tmp:
+            key = ObserverKey(Path(tmp) / "payer.key")
+            payer = node_id_for_pubkey(key.public_hex)
+            payee = "provider:6883"
+            voucher = make_credit_voucher(
+                self.SECRET,
+                payer,
+                payee,
+                5.0,
+                200.0,
+                1,
+                release_id="rel",
+                layer_index=0,
+                signing_key=key.signing_key,
+                pubkey=key.public_hex,
+            )
+            checked = verify_credit_voucher(
+                voucher.to_dict(),
+                self.SECRET,
+                payee_identities=(f"https://{payee}",),
+            )
+            self.assertIsNotNone(checked)
+            self.assertTrue(checked.payer.startswith("n-"))
+
+            tampered = voucher.to_dict()
+            tampered["amount_cap"] = 99.0
+            self.assertIsNone(
+                verify_credit_voucher(
+                    tampered, self.SECRET, payee_identities=(payee,)
+                )
+            )
+            self.assertIsNone(
+                verify_credit_voucher(
+                    voucher.to_dict(), "other-network", payee_identities=(payee,)
+                )
+            )
+            self.assertIsNone(
+                verify_credit_voucher(
+                    voucher.to_dict(), self.SECRET, payee_identities=("other:6883",)
+                )
+            )
+
+            store = StateStore(Path(tmp) / "state.db")
+            ledger = ReputationLedger(store.conn)
+            self.assertTrue(ledger.store_credit_voucher(voucher, "issued"))
+            self.assertEqual(ledger.next_credit_voucher_seq(payer, "issued"), 2)
+            self.assertTrue(
+                ledger.accept_credit_voucher(
+                    voucher.to_dict(), self.SECRET, payee_identities=(payee,)
+                )
+            )
+            self.assertFalse(
+                ledger.accept_credit_voucher(
+                    voucher.to_dict(), self.SECRET, payee_identities=(payee,)
+                )
+            )
+            stale = make_credit_voucher(
+                self.SECRET,
+                payer,
+                payee,
+                1.0,
+                200.0,
+                1,
+                signing_key=key.signing_key,
+                pubkey=key.public_hex,
+                nonce="fresh-but-old-seq",
+            )
+            self.assertFalse(
+                ledger.accept_credit_voucher(
+                    stale.to_dict(), self.SECRET, payee_identities=(payee,)
+                )
+            )
+            nxt = make_credit_voucher(
+                self.SECRET,
+                payer,
+                payee,
+                1.0,
+                200.0,
+                2,
+                signing_key=key.signing_key,
+                pubkey=key.public_hex,
+            )
+            self.assertTrue(
+                ledger.accept_credit_voucher(
+                    nxt.to_dict(), self.SECRET, payee_identities=(payee,)
+                )
+            )
+            self.assertEqual(len(ledger.credit_vouchers(payer, "accepted")), 2)
+            store.close()
+
+    def test_r31_layer_transfer_requires_signed_credit_voucher(self) -> None:
+        from torr_ai.inference.node import (
+            LayerNodeServer,
+            LayerSource,
+            NodeUnavailable,
+            RemoteLayerClient,
+            layer_sha256,
+        )
+        from torr_ai.trust.observer_key import ObserverKey, node_id_for_pubkey
+        from torr_ai.trust.reputation import ReputationLedger
+
+        with tempfile.TemporaryDirectory() as tmp:
+            signer = Signer(Path(tmp) / "key.key")
+            manifest = small_manifest(signer)
+            for layer in manifest.layers:
+                layer.sha256 = layer_sha256(manifest.release_id, layer)
+            sign_manifest(manifest, signer)
+            key = ObserverKey(Path(tmp) / "payer.key")
+            payer = node_id_for_pubkey(key.public_hex)
+            settings = Settings(
+                mesh_secret=self.SECRET,
+                layer_node_tls=False,
+                enable_credits=True,
+                credit_vouchers_enabled=True,
+                sybil_guard_enabled=False,
+            )
+            provider_store = StateStore(Path(tmp) / "provider.db")
+            consumer_store = StateStore(Path(tmp) / "consumer.db")
+            provider_ledger = ReputationLedger(provider_store.conn)
+            consumer_ledger = ReputationLedger(consumer_store.conn)
+            provider = LayerNodeServer(
+                settings,
+                "provider-node",
+                {manifest.release_id: LayerSource(manifest)},
+                ledger=provider_ledger,
+            )
+            provider.start(port=0)
+            try:
+                client = RemoteLayerClient(
+                    settings, consumer_ledger, node_id=payer, observer_key=key
+                )
+                data = client.fetch_layer(
+                    provider.address,
+                    manifest.release_id,
+                    0,
+                    manifest.layers[0].sha256,
+                )
+                self.assertEqual(hashlib.sha256(data).hexdigest(), manifest.layers[0].sha256)
+                accepted = provider_ledger.credit_vouchers(payer, "accepted")
+                issued = consumer_ledger.credit_vouchers(payer, "issued")
+                self.assertEqual(len(accepted), 1)
+                self.assertEqual(len(issued), 1)
+                self.assertEqual(accepted[0].seq, issued[0].seq)
+                self.assertFalse(
+                    provider_ledger.accept_credit_voucher(
+                        issued[0].to_dict(),
+                        self.SECRET,
+                        payee_identities=(provider.node_id, provider.address),
+                    )
+                )
+                anonymous = RemoteLayerClient(settings, consumer_ledger, node_id=payer)
+                with self.assertRaises(NodeUnavailable):
+                    anonymous.fetch_layer(
+                        provider.address, manifest.release_id, 0, manifest.layers[0].sha256
+                    )
+            finally:
+                provider.stop()
+                provider_store.close()
+                consumer_store.close()
+
+    def test_r32_credit_checkpoint_publish_and_verify(self) -> None:
+        from torr_ai.core.events import EventBus
+        from torr_ai.swarm.dht import (
+            DhtKeys,
+            DhtLayerDiscovery,
+            FakeDhtSession,
+            SignedDhtItem,
+            canonical_json,
+            credit_checkpoint_salt,
+            verify_credit_checkpoint,
+        )
+        from torr_ai.swarm.discovery import LayerDiscovery
+        from torr_ai.trust.credits import make_credit_voucher
+        from torr_ai.trust.observer_key import ObserverKey, node_id_for_pubkey
+
+        with tempfile.TemporaryDirectory() as tmp:
+            key = ObserverKey(Path(tmp) / "payer.key")
+            payer = node_id_for_pubkey(key.public_hex)
+            settings = Settings(mesh_secret="r32-secret", credit_checkpoints_enabled=True)
+            bus = EventBus()
+            session = FakeDhtSession()
+            sender_dht = DhtLayerDiscovery(
+                settings,
+                LayerDiscovery(settings, node_id=payer, observer_key=key),
+                bus,
+                session=session,
+            )
+            voucher = make_credit_voucher(
+                settings.mesh_secret,
+                payer,
+                "provider:6883",
+                5.0,
+                200.0,
+                1,
+                release_id="rel",
+                layer_index=0,
+                signing_key=key.signing_key,
+                pubkey=key.public_hex,
+            )
+            self.assertTrue(
+                sender_dht.publish_credit_checkpoint(voucher.to_dict(), 195.0)
+            )
+            reader_dht = DhtLayerDiscovery(
+                settings, LayerDiscovery(settings, node_id="reader"), bus, session=session
+            )
+            checkpoint = reader_dht.get_credit_checkpoint(key.public_hex)
+            self.assertIsNotNone(checkpoint)
+            self.assertEqual(checkpoint["seq"], 1)
+            self.assertEqual(
+                checkpoint["last_voucher_sha256"],
+                hashlib.sha256(voucher.sig.encode("utf-8")).hexdigest(),
+            )
+            self.assertEqual(checkpoint["payer"], payer)
+
+            salt = credit_checkpoint_salt(key.public_hex)
+            keys = DhtKeys(b"", bytes.fromhex(key.public_hex), b"")
+            item = session.get(keys, salt)
+            self.assertIsNotNone(item)
+            forged_payload = json.loads(item.value)
+            forged_payload["seq"] = 99
+            forged = SignedDhtItem(
+                canonical_json(forged_payload), item.seq, item.signature
+            )
+            self.assertIsNone(
+                verify_credit_checkpoint(settings.mesh_secret, key.public_hex, forged)
+            )
+
+    def test_r32_stale_voucher_rejected_by_uninformed_provider(self) -> None:
+        from torr_ai.core.events import EventBus
+        from torr_ai.inference.node import LayerNodeServer, LayerSource, RemoteLayerClient, layer_sha256
+        from torr_ai.swarm.dht import DhtLayerDiscovery, FakeDhtSession
+        from torr_ai.swarm.discovery import LayerDiscovery
+        from torr_ai.trust.credits import make_credit_voucher
+        from torr_ai.trust.observer_key import ObserverKey, node_id_for_pubkey
+        from torr_ai.trust.reputation import ReputationLedger
+
+        with tempfile.TemporaryDirectory() as tmp:
+            signer = Signer(Path(tmp) / "key.key")
+            manifest = small_manifest(signer)
+            for layer in manifest.layers:
+                layer.sha256 = layer_sha256(manifest.release_id, layer)
+            sign_manifest(manifest, signer)
+            key = ObserverKey(Path(tmp) / "payer.key")
+            payer = node_id_for_pubkey(key.public_hex)
+            settings = Settings(
+                mesh_secret="r32-secret",
+                layer_node_tls=False,
+                enable_credits=True,
+                credit_checkpoints_enabled=True,
+                sybil_guard_enabled=False,
+            )
+            bus = EventBus()
+            session = FakeDhtSession()
+            payer_dht = DhtLayerDiscovery(
+                settings,
+                LayerDiscovery(settings, node_id=payer, observer_key=key),
+                bus,
+                session=session,
+            )
+            reader_dht = DhtLayerDiscovery(
+                settings, LayerDiscovery(settings, node_id="provider"), bus, session=session
+            )
+            lookup = lambda public_hex, timeout=2.0: reader_dht.get_credit_checkpoint(
+                public_hex, timeout
+            )
+            stores = [StateStore(Path(tmp) / f"provider{i}.db") for i in range(3)]
+            consumer_store = StateStore(Path(tmp) / "consumer.db")
+            ledgers = [ReputationLedger(store.conn) for store in stores]
+            consumer_ledger = ReputationLedger(consumer_store.conn)
+            source = {manifest.release_id: LayerSource(manifest)}
+            providers = [
+                LayerNodeServer(
+                    settings,
+                    f"provider-{i}",
+                    source,
+                    ledger=ledger,
+                    credit_checkpoint_lookup=lookup,
+                )
+                for i, ledger in enumerate(ledgers)
+            ]
+            for provider in providers:
+                provider.start(port=0)
+            try:
+                client = RemoteLayerClient(
+                    settings,
+                    consumer_ledger,
+                    node_id=payer,
+                    observer_key=key,
+                    credit_checkpoint_publisher=payer_dht.publish_credit_checkpoint,
+                )
+                first = client.fetch_layer(
+                    providers[0].address,
+                    manifest.release_id,
+                    0,
+                    manifest.layers[0].sha256,
+                )
+                self.assertEqual(hashlib.sha256(first).hexdigest(), manifest.layers[0].sha256)
+                issued = consumer_ledger.credit_vouchers(payer, "issued")
+                self.assertEqual(len(issued), 1)
+                old_voucher = issued[0].to_dict()
+
+                second = client.fetch_layer(
+                    providers[1].address,
+                    manifest.release_id,
+                    1,
+                    manifest.layers[1].sha256,
+                )
+                self.assertEqual(hashlib.sha256(second).hexdigest(), manifest.layers[1].sha256)
+                issued = consumer_ledger.credit_vouchers(payer, "issued")
+                self.assertEqual(len(issued), 2)
+                self.assertEqual(issued[-1].seq, 2)
+
+                # Третий узел не видел этот ваучер локально, но чекпоинт уже
+                # указывает на seq=2, поэтому старый ваучер не проходит.
+                stale = make_credit_voucher(
+                    settings.mesh_secret,
+                    payer,
+                    providers[2].address,
+                    1.0,
+                    200.0,
+                    1,
+                    release_id=manifest.release_id,
+                    layer_index=0,
+                    signing_key=key.signing_key,
+                    pubkey=key.public_hex,
+                    nonce="stale-for-third",
+                )
+                self.assertFalse(
+                    providers[2]._voucher_allowed(
+                        stale.to_dict(), manifest.release_id, 0
+                    )
+                )
+                fresh = make_credit_voucher(
+                    settings.mesh_secret,
+                    payer,
+                    providers[2].address,
+                    1.0,
+                    200.0,
+                    3,
+                    release_id=manifest.release_id,
+                    layer_index=1,
+                    signing_key=key.signing_key,
+                    pubkey=key.public_hex,
+                )
+                self.assertTrue(
+                    payer_dht.publish_credit_checkpoint(fresh.to_dict(), 199.0)
+                )
+                self.assertTrue(
+                    providers[2]._voucher_allowed(
+                        fresh.to_dict(), manifest.release_id, 1
+                    )
+                )
+            finally:
+                for provider in providers:
+                    provider.stop()
+                for store in stores:
+                    store.close()
+                consumer_store.close()
+
+    def test_r33_provider_spend_receipt_and_conflict(self) -> None:
+        from torr_ai.trust.credits import (
+            make_credit_spend_receipt,
+            make_credit_voucher,
+            verify_credit_spend_receipt,
+        )
+        from torr_ai.trust.observer_key import ObserverKey, node_id_for_pubkey
+        from torr_ai.trust.reputation import ReputationLedger
+
+        with tempfile.TemporaryDirectory() as tmp:
+            payer_key = ObserverKey(Path(tmp) / "payer.key")
+            provider_a = ObserverKey(Path(tmp) / "provider-a.key")
+            provider_b = ObserverKey(Path(tmp) / "provider-b.key")
+            payer = node_id_for_pubkey(payer_key.public_hex)
+            voucher = make_credit_voucher(
+                self.SECRET,
+                payer,
+                "provider:6883",
+                5.0,
+                200.0,
+                1,
+                release_id="rel",
+                layer_index=0,
+                signing_key=payer_key.signing_key,
+                pubkey=payer_key.public_hex,
+            )
+            receipt = make_credit_spend_receipt(
+                self.SECRET, voucher, provider_a.signing_key
+            )
+            checked = verify_credit_spend_receipt(
+                receipt.to_dict(),
+                self.SECRET,
+                expected_payer=payer,
+                expected_voucher_sig=voucher.sig,
+            )
+            self.assertIsNotNone(checked)
+            self.assertEqual(checked.provider, node_id_for_pubkey(provider_a.public_hex))
+            self.assertEqual(
+                checked.voucher_sha256,
+                hashlib.sha256(voucher.sig.encode("utf-8")).hexdigest(),
+            )
+            tampered = receipt.to_dict()
+            tampered["amount_cap"] = 99.0
+            self.assertIsNone(
+                verify_credit_spend_receipt(
+                    tampered,
+                    self.SECRET,
+                    expected_payer=payer,
+                    expected_voucher_sig=voucher.sig,
+                )
+            )
+
+            store = StateStore(Path(tmp) / "state.db")
+            ledger = ReputationLedger(store.conn)
+            self.assertIsNotNone(
+                ledger.record_credit_spend_receipt(
+                    receipt,
+                    self.SECRET,
+                    expected_payer=payer,
+                    expected_voucher_sig=voucher.sig,
+                )
+            )
+            self.assertFalse(ledger.credit_receipt_conflict(payer, 1))
+            rival = make_credit_spend_receipt(
+                self.SECRET, voucher, provider_b.signing_key
+            )
+            self.assertIsNotNone(
+                ledger.record_credit_spend_receipt(
+                    rival,
+                    self.SECRET,
+                    expected_payer=payer,
+                    expected_voucher_sig=voucher.sig,
+                )
+            )
+            self.assertTrue(ledger.credit_receipt_conflict(payer, 1))
+            self.assertFalse(
+                ledger.accept_credit_voucher(
+                    voucher.to_dict(),
+                    self.SECRET,
+                    payee_identities=("provider:6883",),
+                )
+            )
+            self.assertEqual(len(ledger.credit_spend_receipts(payer, 1)), 2)
+            store.close()
+
+    def test_r33_layer_transfer_returns_signed_spend_receipt(self) -> None:
+        from torr_ai.inference.node import LayerNodeServer, LayerSource, RemoteLayerClient, layer_sha256
+        from torr_ai.trust.observer_key import ObserverKey, node_id_for_pubkey
+        from torr_ai.trust.reputation import ReputationLedger
+
+        with tempfile.TemporaryDirectory() as tmp:
+            signer = Signer(Path(tmp) / "key.key")
+            manifest = small_manifest(signer)
+            for layer in manifest.layers:
+                layer.sha256 = layer_sha256(manifest.release_id, layer)
+            sign_manifest(manifest, signer)
+            provider_key = ObserverKey(Path(tmp) / "provider.key")
+            provider_id = node_id_for_pubkey(provider_key.public_hex)
+            payer_key = ObserverKey(Path(tmp) / "payer.key")
+            payer = node_id_for_pubkey(payer_key.public_hex)
+            settings = Settings(
+                mesh_secret=self.SECRET,
+                layer_node_tls=False,
+                enable_credits=True,
+                credit_spend_receipts_enabled=True,
+                sybil_guard_enabled=False,
+            )
+            provider_store = StateStore(Path(tmp) / "provider.db")
+            consumer_store = StateStore(Path(tmp) / "consumer.db")
+            provider_ledger = ReputationLedger(provider_store.conn)
+            consumer_ledger = ReputationLedger(consumer_store.conn)
+            provider = LayerNodeServer(
+                settings,
+                provider_id,
+                {manifest.release_id: LayerSource(manifest)},
+                ledger=provider_ledger,
+                observer_key=provider_key,
+            )
+            provider.start(port=0)
+            try:
+                client = RemoteLayerClient(
+                    settings, consumer_ledger, node_id=payer, observer_key=payer_key
+                )
+                data = client.fetch_layer(
+                    provider.address,
+                    manifest.release_id,
+                    0,
+                    manifest.layers[0].sha256,
+                )
+                self.assertEqual(hashlib.sha256(data).hexdigest(), manifest.layers[0].sha256)
+                issued = consumer_ledger.credit_vouchers(payer, "issued")
+                self.assertEqual(len(issued), 1)
+                client_receipts = consumer_ledger.credit_spend_receipts(payer)
+                provider_receipts = provider_ledger.credit_spend_receipts(payer)
+                self.assertEqual(len(client_receipts), 1)
+                self.assertEqual(len(provider_receipts), 1)
+                self.assertEqual(client_receipts[0].sig, provider_receipts[0].sig)
+                self.assertEqual(client_receipts[0].provider, provider_id)
+                self.assertEqual(client_receipts[0].payer_seq, issued[0].seq)
+                self.assertEqual(
+                    client_receipts[0].voucher_sha256,
+                    hashlib.sha256(issued[0].sig.encode("utf-8")).hexdigest(),
+                )
+            finally:
+                provider.stop()
+                provider_store.close()
+                consumer_store.close()
+
+    def test_voter_requirement_and_minimum_service(self) -> None:
+        from torr_ai.trust.reputation import (
+            AttestationTrust,
+            ReputationLedger,
+            make_attestation,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = StateStore(Path(tmp) / "state.db")
+            ledger = ReputationLedger(store.conn)
+            ledger.set_trust(AttestationTrust(mode="secret", require_voter=True))
+            item = make_attestation(
+                self.SECRET, "obs-1", "peer:6883", successes=1000
+            ).to_dict()
+            ledger.import_attestation(item, self.SECRET)
+            self.assertEqual(ledger.reputation("peer:6883", self.SECRET), 3)
+
+            self.assertFalse(
+                ledger.mark_voter(
+                    "obs-1", "abc", "peer:6883", min_service_mb=1.0
+                )
+            )
+            ledger.record_success(
+                "peer:6883",
+                bytes_count=2 * 1024 * 1024,
+                settings=Settings(credit_per_mb=1.0),
+            )
+            self.assertTrue(
+                ledger.mark_voter(
+                    "obs-1", "abc", "peer:6883", min_service_mb=1.0
+                )
+            )
+            self.assertGreater(ledger.reputation("peer:6883", self.SECRET), 3)
+            self.assertIsNone(
+                ledger.verified_voters(now=time.time() + 7200).get("obs-1")
+            )
+            store.close()
+
+    def test_quorum_requires_agreeing_majority(self) -> None:
+        from torr_ai.trust.reputation import (
+            AttestationTrust,
+            ReputationLedger,
+            make_attestation,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = StateStore(Path(tmp) / "state.db")
+            ledger = ReputationLedger(store.conn)
+            ledger.set_trust(AttestationTrust(mode="secret", quorum=2))
+            ledger.import_attestation(
+                make_attestation(
+                    self.SECRET, "obs-1", "peer:6883", successes=1000
+                ).to_dict(),
+                self.SECRET,
+            )
+            self.assertEqual(ledger.reputation("peer:6883", self.SECRET), 3)
+
+            ledger.import_attestation(
+                make_attestation(
+                    self.SECRET, "obs-2", "peer:6883", successes=1000
+                ).to_dict(),
+                self.SECRET,
+            )
+            self.assertGreater(ledger.reputation("peer:6883", self.SECRET), 3)
+
+            ledger.set_trust(AttestationTrust(mode="secret", quorum=3))
+            self.assertEqual(ledger.reputation("peer:6883", self.SECRET), 3)
+
+            ledger.import_attestation(
+                make_attestation(
+                    self.SECRET, "obs-3", "peer:6883", failures=1000
+                ).to_dict(),
+                self.SECRET,
+            )
+            ledger.set_trust(AttestationTrust(mode="secret", quorum=2))
+            self.assertGreater(ledger.reputation("peer:6883", self.SECRET), 3)
+            store.close()
+
+    def test_ledger_honours_trust_policy(self) -> None:
+        from torr_ai.trust.reputation import AttestationTrust, ReputationLedger, make_attestation
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = StateStore(Path(tmp) / "state.db")
+            ledger = ReputationLedger(store.conn)
+            item = make_attestation(
+                self.SECRET, "observer-A", "peer:6883", successes=1000
+            ).to_dict()
+
+            ledger.set_trust(AttestationTrust(mode="pinned"))
+            self.assertFalse(ledger.import_attestation(item, self.SECRET))
+            self.assertEqual(ledger.reputation("peer:6883", self.SECRET), 3)
+
+            ledger.set_trust(AttestationTrust(mode="pinned", trusted_observers=("observer-A",)))
+            self.assertTrue(ledger.import_attestation(item, self.SECRET))
+            self.assertGreater(ledger.reputation("peer:6883", self.SECRET), 3)
+
+            ledger.set_trust(AttestationTrust(mode="secret", blocked_observers=("observer-A",)))
+            self.assertEqual(ledger.reputation("peer:6883", self.SECRET), 3)
+            store.close()
+
+    def test_ledger_imports_latest_but_bounds_influence(self) -> None:
+        from torr_ai.trust.reputation import ReputationLedger, make_attestation
+
+        with tempfile.TemporaryDirectory() as tmp:
+            source_store = StateStore(Path(tmp) / "source.db")
+            target_store = StateStore(Path(tmp) / "target.db")
+            source = ReputationLedger(source_store.conn)
+            target = ReputationLedger(target_store.conn)
+            settings = Settings(credit_per_mb=1.0)
+            source.record_success(
+                "peer:6883",
+                node_id="peer-A",
+                bytes_count=20 * 1024 * 1024,
+                served=True,
+                settings=settings,
+            )
+            attestation = source.attestation_for("peer:6883", self.SECRET, "observer-A")
+            self.assertIsNotNone(attestation)
+            self.assertTrue(
+                target.import_attestation(attestation.to_dict(), self.SECRET)
+            )
+            self.assertEqual(len(target.attestations("peer:6883")), 1)
+            self.assertGreater(
+                target.reputation("peer:6883", self.SECRET),
+                target.reputation("peer:6883"),
+            )
+
+            forged = attestation.to_dict()
+            forged["sig"] = ""
+            self.assertFalse(target.import_attestation(forged, self.SECRET))
+            older = make_attestation(
+                self.SECRET,
+                "observer-A",
+                "peer:6883",
+                successes=1,
+                ts=attestation.ts - 10,
+            )
+            self.assertFalse(target.import_attestation(older.to_dict(), self.SECRET))
+
+            for observer in ("obs-1", "obs-2", "obs-3", "obs-4"):
+                target.import_attestation(
+                    make_attestation(
+                        self.SECRET, observer, "peer:6883", successes=1000
+                    ).to_dict(),
+                    self.SECRET,
+                )
+            self.assertLessEqual(target.reputation("peer:6883", self.SECRET), 6)
+            source_store.close()
+            target_store.close()
+
+    def test_gossip_endpoint_roundtrip(self) -> None:
+        from torr_ai.inference.node import LayerNodeServer, RemoteLayerClient
+        from torr_ai.trust.reputation import ReputationLedger
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Settings(
+                mesh_secret=self.SECRET,
+                layer_node_tls=False,
+                credit_per_mb=1.0,
+                attestation_trust_mode="pinned",
+                trusted_observers=["observer-A"],
+            )
+            source_store = StateStore(Path(tmp) / "source.db")
+            target_store = StateStore(Path(tmp) / "target.db")
+            source = ReputationLedger(source_store.conn)
+            target = ReputationLedger(target_store.conn)
+            source.record_success(
+                "peer:6883",
+                node_id="peer-A",
+                bytes_count=4 * 1024 * 1024,
+                served=True,
+                settings=settings,
+            )
+            node = LayerNodeServer(settings, "observer-A", ledger=source)
+            node.start(port=0)
+            try:
+                client = RemoteLayerClient(
+                    settings,
+                    target,
+                    node_id="client-B",
+                    local_address="127.0.0.1:9999",
+                )
+                accepted = client.fetch_attestations(node.address, "peer:6883")
+                self.assertEqual(accepted, 1)
+                self.assertGreater(
+                    target.reputation("peer:6883", self.SECRET),
+                    target.reputation("peer:6883"),
+                )
+
+                untrusted = RemoteLayerClient(
+                    Settings(mesh_secret=self.SECRET, layer_node_tls=False),
+                    target,
+                    node_id="client-C",
+                    local_address="127.0.0.1:9998",
+                )
+                self.assertEqual(
+                    untrusted.fetch_attestations(node.address, "peer:6883"), 0
+                )
+            finally:
+                node.stop()
+                source_store.close()
+                target_store.close()
+
+
+class DiscoveryTests(unittest.TestCase):
+    def test_signed_advertisement_and_forgery(self) -> None:
+        from torr_ai.swarm.discovery import LayerDiscovery
+        from torr_ai.inference.node import hmac_hex
+
+        settings = Settings(mesh_secret="lan-secret")
+        sender = LayerDiscovery(settings, node_id="sender")
+        receiver = LayerDiscovery(settings, node_id="receiver")
+        payload = sender._advertisement("hf/model", [0, 1, 2], 6883)
+        raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        info = receiver.announce(raw)
+        self.assertIsNotNone(info)
+        self.assertEqual(info.layers, {0, 1, 2})
+        self.assertTrue(receiver.is_alive(info.address))
+        self.assertEqual(len(receiver.peers("hf/model")), 1)
+        payload["sig"] = hmac_hex("wrong-secret", json.dumps({k: v for k, v in payload.items() if k != "sig"}, sort_keys=True, separators=(",", ":")).encode())
+        forged = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self.assertIsNone(receiver.announce(forged))
+
+    def test_ed25519_signed_advertisement_and_tampering(self) -> None:
+        from torr_ai.inference.node import hmac_hex
+        from torr_ai.swarm.discovery import LayerDiscovery, _canonical
+        from torr_ai.trust.observer_key import ObserverKey
+
+        with tempfile.TemporaryDirectory() as tmp:
+            key = ObserverKey(Path(tmp) / "node.key")
+            settings = Settings(mesh_secret="lan-secret")
+            sender = LayerDiscovery(settings, node_id="sender", observer_key=key)
+            receiver = LayerDiscovery(settings, node_id="receiver")
+            payload = sender._advertisement("hf/model", [0, 1], 6883)
+            self.assertTrue(payload.get("node_sig"))
+            self.assertEqual(payload["pubkey"], key.public_hex)
+            info = receiver.announce(_canonical(payload))
+            self.assertIsNotNone(info)
+            self.assertEqual(info.pubkey, key.public_hex)
+            self.assertEqual(info.layers, {0, 1})
+
+            # Подмена независимой подписи при корректном HMAC не проходит.
+            payload["node_sig"] = "A" * 88
+            unsigned = {k: v for k, v in payload.items() if k != "sig"}
+            payload["sig"] = hmac_hex(settings.mesh_secret, _canonical(unsigned))
+            self.assertIsNone(receiver.announce(_canonical(payload)))
+
+    def test_signed_ads_policy_and_pinned_keys(self) -> None:
+        from torr_ai.inference.node import hmac_hex
+        from torr_ai.swarm.discovery import LayerDiscovery, _canonical
+        from torr_ai.trust.observer_key import ObserverKey
+
+        with tempfile.TemporaryDirectory() as tmp:
+            key = ObserverKey(Path(tmp) / "node.key")
+            settings = Settings(mesh_secret="lan-secret", require_signed_node_ads=True)
+            sender = LayerDiscovery(settings, node_id="sender", observer_key=key)
+            legacy = LayerDiscovery(settings, node_id="legacy")
+            signed = sender._advertisement("hf/model", [0], 6883)
+            unsigned = legacy._advertisement("hf/model", [0], 6883)
+
+            # Без независимой подписи объявление отвергается при включённом R25.
+            legacy_receiver = LayerDiscovery(settings, node_id="receiver")
+            self.assertIsNone(legacy_receiver.announce(_canonical(unsigned)))
+
+            # Подпись без политики закрепления тоже не принимается (fail-closed).
+            bare_receiver = LayerDiscovery(settings, node_id="receiver")
+            self.assertIsNone(bare_receiver.announce(_canonical(signed)))
+
+            pinned = LayerDiscovery(settings, node_id="receiver")
+            pinned.set_pubkey_checker(
+                lambda node_id, pubkey: node_id == "sender" and pubkey == key.public_hex
+            )
+            info = pinned.announce(_canonical(signed))
+            self.assertIsNotNone(info)
+            self.assertEqual(info.pubkey, key.public_hex)
+
+            unpinned = LayerDiscovery(settings, node_id="receiver")
+            unpinned.set_pubkey_checker(lambda node_id, pubkey: False)
+            self.assertIsNone(unpinned.announce(_canonical(signed)))
+
+            # При выключенном R25 старые HMAC-объявления остаются совместимыми.
+            loose = LayerDiscovery(
+                Settings(mesh_secret="lan-secret"), node_id="receiver"
+            )
+            self.assertIsNotNone(loose.announce(_canonical(unsigned)))
+
+    def test_self_certified_node_id(self) -> None:
+        from torr_ai.inference.node import hmac_hex
+        from torr_ai.swarm.discovery import LayerDiscovery, _canonical
+        from torr_ai.trust.observer_key import ObserverKey, node_id_for_pubkey
+
+        with tempfile.TemporaryDirectory() as tmp:
+            key = ObserverKey(Path(tmp) / "node.key")
+            expected = node_id_for_pubkey(key.public_hex)
+            self.assertTrue(expected.startswith("n-"))
+            settings = Settings(
+                mesh_secret="lan-secret", require_self_certified_node_ids=True
+            )
+            sender = LayerDiscovery(settings, observer_key=key)
+            self.assertEqual(sender.node_id, expected)
+            receiver = LayerDiscovery(settings, node_id="receiver")
+            signed = sender._advertisement("hf/model", [0], 6883)
+            info = receiver.announce(_canonical(signed))
+            self.assertIsNotNone(info)
+            self.assertEqual(info.node_id, expected)
+            self.assertEqual(info.pubkey, key.public_hex)
+
+            # Подпись корректна, но node_id не выводится из ключа — отказ R26.
+            forged = {
+                k: v
+                for k, v in signed.items()
+                if k not in ("sig", "node_sig")
+            }
+            forged["node_id"] = "spoofed-node"
+            forged["node_sig"] = key.sign(_canonical(forged))
+            forged["sig"] = hmac_hex(settings.mesh_secret, _canonical(forged))
+            self.assertIsNone(receiver.announce(_canonical(forged)))
+
+            # Старое HMAC-объявление без Ed25519-подписи тоже не проходит.
+            legacy = LayerDiscovery(settings, node_id="legacy")._advertisement(
+                "hf/model", [0], 6883
+            )
+            self.assertIsNone(receiver.announce(_canonical(legacy)))
+
+            # При включённом R25 пин checker сохраняет приоритет над R26.
+            strict = LayerDiscovery(
+                Settings(
+                    mesh_secret="lan-secret",
+                    require_signed_node_ads=True,
+                    require_self_certified_node_ids=True,
+                ),
+                node_id="receiver",
+            )
+            strict.set_pubkey_checker(lambda node_id, pubkey: False)
+            self.assertIsNone(strict.announce(_canonical(signed)))
+
+    def test_dht_directory_binds_node_id_to_pubkey(self) -> None:
+        from torr_ai.core.events import EventBus
+        from torr_ai.swarm.dht import (
+            DhtLayerDiscovery,
+            FakeDhtSession,
+            build_directory,
+            derive_dht_keys,
+            directory_salt,
+            verify_directory,
+        )
+        from torr_ai.swarm.discovery import LayerDiscovery
+        from torr_ai.trust.observer_key import ObserverKey, node_id_for_pubkey
+
+        with tempfile.TemporaryDirectory() as tmp:
+            key = ObserverKey(Path(tmp) / "node.key")
+            settings = Settings(
+                mesh_secret="dht-id-secret", require_self_certified_node_ids=True
+            )
+            bus = EventBus()
+            session = FakeDhtSession()
+            release = "hf/id-model"
+            sender = DhtLayerDiscovery(
+                settings,
+                LayerDiscovery(settings, observer_key=key, external_host="198.51.100.31"),
+                bus,
+                session=session,
+            )
+            sender.publish(release, [0], 6883, tls=False, immediate=True)
+
+            group_keys = derive_dht_keys(settings.mesh_secret)
+            salt = directory_salt(release)
+            item = session.get(group_keys, salt)
+            self.assertIsNotNone(item)
+            entries = verify_directory(
+                settings.mesh_secret,
+                group_keys,
+                salt,
+                item,
+                require_self_certified=True,
+            )
+            self.assertEqual(len(entries), 1)
+            self.assertEqual(entries[0]["node_id"], node_id_for_pubkey(key.public_hex))
+            self.assertEqual(entries[0]["pubkey"], key.public_hex)
+
+            reader = DhtLayerDiscovery(
+                settings, LayerDiscovery(settings, node_id="reader"), bus, session=session
+            )
+            self.assertEqual(len(reader.lookup(release)), 1)
+
+            # Даже со знанием mesh_secret подмена ключа в каталоге не проходит.
+            other = ObserverKey(Path(tmp) / "evil.key")
+            forged = build_directory(
+                settings.mesh_secret,
+                release,
+                [
+                    {
+                        "node_id": node_id_for_pubkey(key.public_hex),
+                        "layers": [0],
+                        "ts": int(time.time()),
+                        "ver": 10**12,
+                        "pubkey": other.public_hex,
+                    }
+                ],
+                version=10**12 + 1,
+                require_self_certified=False,
+            )
+            session.put(group_keys, salt, forged)
+            # Читатель без локального кэша не видит подменённый каталог.
+            fresh_reader = DhtLayerDiscovery(
+                settings,
+                LayerDiscovery(settings, node_id="fresh-reader"),
+                bus,
+                session=session,
+            )
+            self.assertEqual(fresh_reader.lookup(release), [])
+            # Кэшированный узел восстанавливается из шарда, но не с подменённым ключом.
+            recovered = reader.lookup(release)
+            self.assertEqual(len(recovered), 1)
+            self.assertEqual(recovered[0].pubkey, key.public_hex)
+
+    def test_directory_merge_rejects_conflicting_key(self) -> None:
+        from torr_ai.swarm.dht import merge_directory_entries
+        from torr_ai.trust.observer_key import ObserverKey, node_id_for_pubkey
+
+        with tempfile.TemporaryDirectory() as tmp:
+            key = ObserverKey(Path(tmp) / "node.key")
+            other = ObserverKey(Path(tmp) / "other.key")
+            now = int(time.time())
+            node_id = node_id_for_pubkey(key.public_hex)
+            good = {
+                "node_id": node_id,
+                "layers": [0],
+                "ts": now,
+                "ver": 1,
+                "pubkey": key.public_hex,
+            }
+            bad = {
+                "node_id": node_id,
+                "layers": [1],
+                "ts": now,
+                "ver": 2,
+                "pubkey": other.public_hex,
+            }
+            self.assertEqual(
+                merge_directory_entries([good], [bad], require_self_certified=True),
+                [good],
+            )
+            # Без R26 остаётся старое поведение: побеждает свежая версия.
+            self.assertEqual(merge_directory_entries([good], [bad]), [bad])
+
+    def test_directory_slots_survive_root_overwrite(self) -> None:
+        from torr_ai.core.events import EventBus
+        from torr_ai.swarm.dht import (
+            DhtLayerDiscovery,
+            FakeDhtSession,
+            build_directory,
+            derive_dht_keys,
+            directory_slot_for,
+            directory_salt,
+        )
+        from torr_ai.swarm.discovery import LayerDiscovery
+
+        settings = Settings(
+            mesh_secret="slots-secret", directory_slots_enabled=True
+        )
+        bus = EventBus()
+        session = FakeDhtSession()
+        release = "hf/slots-model"
+        ids = ["alice", "bob"]
+        while directory_slot_for(ids[1]) == directory_slot_for(ids[0]):
+            ids[1] += "-x"
+        for position, node_id in enumerate(ids):
+            publisher = DhtLayerDiscovery(
+                settings,
+                LayerDiscovery(
+                    settings,
+                    node_id=node_id,
+                    external_host=f"198.51.100.{position + 1}",
+                ),
+                bus,
+                session=session,
+            )
+            publisher.publish(
+                release, [position], 6880 + position, tls=False, immediate=True
+            )
+
+        group_keys = derive_dht_keys(settings.mesh_secret)
+        empty_index = build_directory(
+            settings.mesh_secret, release, [], version=10**12
+        )
+        session.put(group_keys, directory_salt(release), empty_index)
+
+        reader = DhtLayerDiscovery(
+            settings,
+            LayerDiscovery(settings, node_id="reader"),
+            bus,
+            session=session,
+        )
+        nodes = reader.lookup(release)
+        self.assertEqual({node.node_id for node in nodes}, set(ids))
+
+        # Без R28 тот же перетёртый индекс не восстанавливается.
+        legacy_settings = Settings(
+            mesh_secret="slots-secret", directory_slots_enabled=False
+        )
+        legacy_reader = DhtLayerDiscovery(
+            legacy_settings,
+            LayerDiscovery(legacy_settings, node_id="legacy-reader"),
+            bus,
+            session=session,
+        )
+        self.assertEqual(legacy_reader.lookup(release), [])
+
+    def test_dht_publish_and_lookup(self) -> None:
+        from torr_ai.core.events import EventBus
+        from torr_ai.swarm.dht import (
+            DhtLayerDiscovery,
+            FakeDhtSession,
+            dht_salt,
+        )
+        from torr_ai.swarm.discovery import LayerDiscovery
+
+        settings = Settings(mesh_secret="dht-secret", layer_node_host="203.0.113.7")
+        discovery = LayerDiscovery(settings, node_id="sender", external_host="203.0.113.7")
+        receiver = LayerDiscovery(settings, node_id="receiver")
+        bus = EventBus()
+        session = FakeDhtSession()
+        sender = DhtLayerDiscovery(settings, discovery, bus, session=session)
+        reader = DhtLayerDiscovery(settings, receiver, bus, session=session)
+        sender.publish("hf/dht-model", [3, 5], 6883, immediate=True)
+
+        item = session.get(sender.keys, dht_salt("hf/dht-model"))
+        self.assertIsNotNone(item)
+        nodes = reader.lookup("hf/dht-model")
+        self.assertEqual(len(nodes), 1)
+        self.assertEqual(nodes[0].source, "dht")
+        self.assertEqual(nodes[0].ttl, 300.0)
+        self.assertEqual(nodes[0].layers, {3, 5})
+        self.assertIn("203.0.113.7", nodes[0].address)
+        self.assertTrue(nodes[0].address.startswith("https://"))
+
+    def test_dht_rejects_forged_and_wrong_secret(self) -> None:
+        from torr_ai.core.events import EventBus
+        from torr_ai.swarm.dht import (
+            DhtLayerDiscovery,
+            FakeDhtSession,
+            SignedDhtItem,
+            derive_dht_keys,
+            dht_salt,
+            verify_signed_item,
+        )
+        from torr_ai.swarm.discovery import LayerDiscovery
+
+        settings = Settings(mesh_secret="dht-secret", layer_node_host="203.0.113.9")
+        discovery = LayerDiscovery(settings, node_id="sender", external_host="203.0.113.9")
+        receiver = LayerDiscovery(settings, node_id="receiver")
+        bus = EventBus()
+        session = FakeDhtSession()
+        sender = DhtLayerDiscovery(settings, discovery, bus, session=session)
+        sender.publish("hf/forged", [1], 6883, immediate=True)
+        salt = dht_salt("hf/forged")
+        good = session.get(sender.keys, salt)
+        self.assertIsNotNone(good)
+        self.assertTrue(verify_signed_item(sender.keys, salt, good))
+
+        forged = SignedDhtItem(b"bad-value", good.seq, good.signature)
+        self.assertFalse(verify_signed_item(sender.keys, salt, forged))
+        reader = DhtLayerDiscovery(settings, receiver, bus, session=session)
+
+        class ForgedSession(FakeDhtSession):
+            def get(self, keys, salt_value, timeout=12.0):
+                return forged
+
+        forged_reader = DhtLayerDiscovery(
+            settings, receiver, bus, session=ForgedSession()
+        )
+        self.assertEqual(forged_reader.lookup("hf/forged"), [])
+
+        other = Settings(mesh_secret="another-secret")
+        other_reader = DhtLayerDiscovery(
+            other,
+            LayerDiscovery(other, node_id="other"),
+            bus,
+            session=session,
+        )
+        self.assertEqual(other_reader.lookup("hf/forged"), [])
+        self.assertIsNotNone(reader.lookup("hf/forged"))
+
+    def test_dht_directory_supports_multiple_nodes_and_layers(self) -> None:
+        from torr_ai.core.events import EventBus
+        from torr_ai.swarm.dht import (
+            DhtLayerDiscovery,
+            FakeDhtSession,
+            build_directory,
+            derive_dht_keys,
+            dht_salt,
+            directory_salt,
+            verify_signed_item,
+        )
+        from torr_ai.swarm.discovery import LayerDiscovery
+
+        settings = Settings(mesh_secret="dht-dir-secret")
+        bus = EventBus()
+        session = FakeDhtSession()
+        alice = DhtLayerDiscovery(
+            settings,
+            LayerDiscovery(settings, node_id="alice", external_host="198.51.100.1"),
+            bus,
+            session=session,
+        )
+        bob = DhtLayerDiscovery(
+            settings,
+            LayerDiscovery(settings, node_id="bob", external_host="198.51.100.2"),
+            bus,
+            session=session,
+        )
+        alice.publish("hf/dir-model", [0, 1], 6883, immediate=True)
+        bob.publish("hf/dir-model", [1, 2], 6884, immediate=True)
+        reader = DhtLayerDiscovery(
+            settings,
+            LayerDiscovery(settings, node_id="reader"),
+            bus,
+            session=session,
+        )
+
+        all_nodes = reader.lookup("hf/dir-model")
+        self.assertEqual(len(all_nodes), 2)
+        self.assertEqual(
+            {tuple(sorted(node.layers)) for node in all_nodes},
+            {(0, 1), (1, 2)},
+        )
+        self.assertEqual(len(reader.lookup("hf/dir-model", 0)), 1)
+        self.assertEqual(len(reader.lookup("hf/dir-model", 2)), 1)
+        self.assertEqual(reader.lookup("hf/dir-model", 9), [])
+
+        group_keys = derive_dht_keys(settings.mesh_secret)
+        catalog_salt = directory_salt("hf/dir-model")
+        self.assertNotEqual(catalog_salt, dht_salt("hf/dir-model"))
+        directory = session.get(group_keys, catalog_salt)
+        self.assertIsNotNone(directory)
+        self.assertTrue(verify_signed_item(group_keys, catalog_salt, directory))
+        payload = json.loads(directory.value)
+        self.assertEqual(payload["v"], 2)
+        self.assertGreater(payload["ver"], 0)
+        self.assertIsNotNone(session.get(bob.node_keys, catalog_salt))
+        self.assertIsNotNone(session.get(group_keys, dht_salt("hf/dir-model")))
+
+        forged = build_directory(
+            "wrong-secret",
+            "hf/dir-model",
+            [{"node_id": "evil", "layers": [0], "ts": int(time.time())}],
+        )
+        session.put(group_keys, catalog_salt, forged)
+        self.assertEqual(reader.lookup("hf/dir-model"), [])
+
+    def test_directory_merge_prefers_newer_version(self) -> None:
+        from torr_ai.swarm.dht import merge_directory_entries
+
+        now = int(time.time())
+        old = {"node_id": "x", "layers": [0], "ts": now - 10, "ver": 1}
+        new = {"node_id": "x", "layers": [1], "ts": now, "ver": 2}
+        stale = {"node_id": "y", "layers": [2], "ts": now - 400, "ver": 99}
+        self.assertEqual(merge_directory_entries([old, stale], [new]), [new])
+
+    def test_dht_directory_recovers_node_from_shard(self) -> None:
+        from torr_ai.core.events import EventBus
+        from torr_ai.swarm.dht import (
+            DhtLayerDiscovery,
+            FakeDhtSession,
+            derive_dht_keys,
+            directory_salt,
+        )
+        from torr_ai.swarm.discovery import LayerDiscovery
+
+        settings = Settings(mesh_secret="shard-secret")
+        bus = EventBus()
+        session = FakeDhtSession()
+        release = "hf/shard-model"
+
+        alice = DhtLayerDiscovery(
+            settings,
+            LayerDiscovery(settings, node_id="alice", external_host="198.51.100.21"),
+            bus,
+            session=session,
+        )
+        bob = DhtLayerDiscovery(
+            settings,
+            LayerDiscovery(settings, node_id="bob", external_host="198.51.100.22"),
+            bus,
+            session=session,
+        )
+        alice.publish(release, [0], 6883, immediate=True)
+        stale_index = session.get(
+            derive_dht_keys(settings.mesh_secret), directory_salt(release)
+        )
+        bob.publish(release, [1], 6884, immediate=True)
+        # Проигравшая параллельная запись вернула индекс к состоянию «только alice».
+        self.assertIsNotNone(stale_index)
+        session.put(
+            derive_dht_keys(settings.mesh_secret),
+            directory_salt(release),
+            stale_index.value,
+        )
+
+        reader_discovery = LayerDiscovery(settings, node_id="reader")
+        reader_discovery.announce(bob.discovery.advertisement_bytes(release, [1], 6884))
+        reader = DhtLayerDiscovery(settings, reader_discovery, bus, session=session)
+        self.assertEqual(
+            {node.node_id for node in reader.lookup(release)}, {"alice", "bob"}
+        )
+
+    def test_dht_fallback_when_session_unavailable(self) -> None:
+        from unittest import mock
+
+        from torr_ai.core.events import EventBus
+        from torr_ai.swarm import dht as dht_module
+        from torr_ai.swarm.dht import DhtLayerDiscovery
+        from torr_ai.swarm.discovery import LayerDiscovery
+
+        settings = Settings(mesh_secret="offline")
+        bus = EventBus()
+        discovery = LayerDiscovery(settings, node_id="offline-node")
+        service = DhtLayerDiscovery(settings, discovery, bus)
+        with mock.patch.object(
+            dht_module, "LibtorrentDhtSession", side_effect=RuntimeError("нет сети")
+        ):
+            self.assertIsNone(service._ensure_session())
+            service.publish("hf/offline", [0], 6883)
+            self.assertEqual(service.lookup("hf/offline"), [])
+        service.stop()
+
+
+def bep19_torrent_bytes(urls: list[str], path: str = "tiny.gguf", size: int = 256, piece_size: int = 64) -> bytes:
+    """Детерминированный .torrent с BEP19 url-list для тестов."""
+    from torr_ai.swarm.bep19 import encode_bencode
+
+    piece_count = max(1, (size + piece_size - 1) // piece_size)
+    digest = hashlib.sha1(b"TorrAi BEP19 fixture").digest()
+    info = {
+        b"name": b"bep19",
+        b"piece length": piece_size,
+        b"pieces": digest * piece_count,
+        b"length": size,
+    }
+    if path:
+        info[b"files"] = [{b"length": size, b"path": [part.encode("utf-8") for part in path.split("/")]}]
+        info.pop(b"length")
+    root = {
+        b"info": info,
+        b"url-list": [url.encode("utf-8") for url in urls],
+        b"comment": b"TorrAi BEP19 test",
+    }
+    return encode_bencode(root)
+
+
+class Bep19Tests(unittest.TestCase):
+    def test_torrent_summary_reads_bep19_url_list(self) -> None:
+        from torr_ai.swarm.bep19 import decode_bencode, encode_bencode, torrent_summary
+
+        data = bep19_torrent_bytes(
+            ["http://example/tiny.gguf", "http://mirror/base"], size=256, piece_size=64
+        )
+        summary = torrent_summary(data)
+        self.assertEqual(summary.total_size, 256)
+        self.assertEqual(summary.piece_size, 64)
+        self.assertEqual(summary.files[0].path, "tiny.gguf")
+        self.assertEqual(
+            summary.webseeds, ["http://example/tiny.gguf", "http://mirror/base"]
+        )
+        root = decode_bencode(data)
+        self.assertEqual(
+            summary.infohash,
+            hashlib.sha1(encode_bencode(root[b"info"])).hexdigest(),
+        )
+
+    def test_libtorrent_backend_exposes_bep19_and_manifest_seeds(self) -> None:
+        from torr_ai.swarm.backend import LibtorrentSwarm
+
+        with tempfile.TemporaryDirectory() as tmp:
+            torrent_path = Path(tmp) / "bep19.torrent"
+            torrent_path.write_bytes(
+                bep19_torrent_bytes(["http://example/tiny.gguf"], size=256, piece_size=64)
+            )
+            manifest = Manifest(
+                release_id="hf/bep19",
+                name="BEP19",
+                total_size=256,
+                piece_size=64,
+                files=[FileInfo("tiny.gguf", 256, 5, 0, 3)],
+                webseeds=["http://example/extra.bin"],
+            )
+            entry = TorrentEntry(manifest=manifest, path=tmp)
+            backend = LibtorrentSwarm(
+                Settings(listen_port=0, max_peers=5, use_real_libtorrent=True)
+            )
+            try:
+                backend.add(entry, str(torrent_path))
+                backend.add_web_seeds(entry.id, ["http://example/extra.bin"])
+                handle = backend._handles[entry.id]
+                seeds = set(handle.url_seeds())
+                self.assertIn("http://example/tiny.gguf", seeds)
+                self.assertIn("http://example/extra.bin", seeds)
+            finally:
+                backend.shutdown()
+
+
+class WebSeedTests(unittest.TestCase):
+    RELEASE = "hf/webseed"
+
+    @classmethod
+    def _layer_bytes(cls, layer: LayerInfo) -> bytes:
+        digest = hashlib.sha256(
+            f"{cls.RELEASE}:{layer.index}:{layer.name}".encode("utf-8")
+        ).digest()
+        return (digest * ((layer.size // len(digest)) + 1))[: layer.size]
+
+    @classmethod
+    def _fixture(cls):
+        from torr_ai.storage.cache import build_synthetic_layer_map
+
+        piece_size = 64
+        layers = build_synthetic_layer_map(4 * piece_size, piece_size, 4)
+        parts = []
+        for layer in layers:
+            data = cls._layer_bytes(layer)
+            layer.sha256 = hashlib.sha256(data).hexdigest()
+            parts.append(data)
+        payload = b"".join(parts)
+        manifest = Manifest(
+            release_id=cls.RELEASE,
+            name="Web-seed тест",
+            total_size=len(payload),
+            piece_size=piece_size,
+            files=[FileInfo("tiny.gguf", len(payload), 5, 0, len(layers) - 1)],
+            layers=layers,
+        )
+        return manifest, payload
+
+    @staticmethod
+    def _start_server(payload: bytes, manifest: Manifest):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, fmt: str, *args) -> None:
+                pass
+
+            def do_GET(self) -> None:
+                if self.path.startswith("/layers/"):
+                    try:
+                        index = int(self.path.rsplit("/", 1)[-1].split(".")[0])
+                        body = WebSeedTests._layer_bytes(manifest.layers[index])
+                    except (ValueError, IndexError):
+                        self.send_error(404)
+                        return
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if self.path != "/tiny.gguf":
+                    self.send_error(404)
+                    return
+                range_header = self.headers.get("Range", "")
+                if range_header.startswith("bytes="):
+                    start_text, end_text = range_header[6:].split("-", 1)
+                    start = int(start_text)
+                    end = int(end_text) if end_text else len(payload) - 1
+                    body = payload[start : end + 1]
+                    self.send_response(206)
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{len(payload)}")
+                else:
+                    body = payload
+                    self.send_response(200)
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        return server, thread
+
+    def test_webseed_range_and_template_with_hash_check(self) -> None:
+        from torr_ai.swarm.webseed import WebSeedClient
+
+        manifest, payload = self._fixture()
+        entry = TorrentEntry(manifest=manifest)
+        server, thread = self._start_server(payload, manifest)
+        try:
+            base = f"http://127.0.0.1:{server.server_address[1]}"
+            client = WebSeedClient(Settings(webseed_urls=[base]))
+            self.assertEqual(
+                client.fetch_layer(entry, 1, manifest.layers[1].sha256),
+                self._layer_bytes(manifest.layers[1]),
+            )
+            self.assertIsNone(client.fetch_layer(entry, 1, "0" * 64))
+
+            client = WebSeedClient(Settings(webseed_urls=[base + "/layers/{index}.bin"]))
+            self.assertEqual(
+                client.fetch_layer(entry, 2, manifest.layers[2].sha256),
+                self._layer_bytes(manifest.layers[2]),
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2.0)
+
+    def test_webseed_client_uses_bep19_file_url(self) -> None:
+        from torr_ai.swarm.webseed import WebSeedClient
+
+        manifest, payload = self._fixture()
+        server, thread = self._start_server(payload, manifest)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                torrent_path = Path(tmp) / "webseed.torrent"
+                torrent_path.write_bytes(
+                    bep19_torrent_bytes(
+                        [f"http://127.0.0.1:{server.server_address[1]}/tiny.gguf"],
+                        size=len(payload),
+                        piece_size=manifest.piece_size,
+                    )
+                )
+                entry = TorrentEntry(manifest=manifest)
+                client = WebSeedClient(
+                    Settings(webseed_urls=[]),
+                    torrent_path=lambda _release_id: torrent_path,
+                )
+                self.assertEqual(
+                    client.urls(manifest, entry),
+                    [f"http://127.0.0.1:{server.server_address[1]}/tiny.gguf"],
+                )
+                self.assertEqual(
+                    client.fetch_layer(entry, 2, manifest.layers[2].sha256),
+                    self._layer_bytes(manifest.layers[2]),
+                )
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2.0)
+
+    def test_service_saves_bep19_torrent_and_downloads(self) -> None:
+        from torr_ai.app.settings_store import SettingsStore
+
+        manifest, payload = self._fixture()
+        server, thread = self._start_server(payload, manifest)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                config = Settings(
+                    data_dir=tmp,
+                    use_real_libtorrent=False,
+                    webseed_urls=[],
+                    webseeds_enabled=True,
+                )
+                SettingsStore(Path(tmp) / "settings.json").save(config)
+                service = ApplicationService(data_dir=tmp)
+                try:
+                    data = bep19_torrent_bytes(
+                        [f"http://127.0.0.1:{server.server_address[1]}/tiny.gguf"],
+                        size=len(payload),
+                        piece_size=manifest.piece_size,
+                    )
+                    signed = sign_manifest(manifest, service.signer)
+                    entry = service.add_torrent(signed, torrent_bytes=data)
+                    self.assertTrue(service.storage.torrent_path(entry.id).exists())
+                    self.assertIn(
+                        f"http://127.0.0.1:{server.server_address[1]}/tiny.gguf",
+                        service.webseeds.urls(signed, entry),
+                    )
+                    self.assertEqual(service.download_from_webseeds(entry, max_layers=1), [0])
+                finally:
+                    service.store.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2.0)
+
+    def test_webseed_download_writes_to_cache(self) -> None:
+        manifest, payload = self._fixture()
+        server, thread = self._start_server(payload, manifest)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                service = ApplicationService(data_dir=tmp)
+                service.settings.webseed_urls = [
+                    f"http://127.0.0.1:{server.server_address[1]}"
+                ]
+                entry = service.add_torrent(sign_manifest(manifest, service.signer))
+                try:
+                    self.assertEqual(service.download_from_webseeds(entry, max_layers=1), [0])
+                    self.assertEqual(entry.pieces[0], PieceStatus.VERIFIED)
+                    target = Path(entry.path) / "tiny.gguf"
+                    self.assertEqual(
+                        target.read_bytes()[: manifest.piece_size],
+                        self._layer_bytes(manifest.layers[0]),
+                    )
+                finally:
+                    service.store.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2.0)
+
+
+class DhtLayerLoadTests(unittest.TestCase):
+    SECRET = "dht-load-secret"
+
+    def _setup(self):
+        from torr_ai.app.settings_store import SettingsStore
+        from torr_ai.core.events import EventBus
+        from torr_ai.inference.node import LayerNodeServer, LayerSource, layer_sha256
+        from torr_ai.swarm.dht import DhtLayerDiscovery, FakeDhtSession
+        from torr_ai.swarm.discovery import LayerDiscovery
+
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(lambda: shutil.rmtree(tmp, ignore_errors=True))
+        config = Settings(
+            data_dir=tmp,
+            mesh_secret=self.SECRET,
+            layer_node_dht=True,
+            layer_node_tls=False,
+            layer_node_enabled=False,
+            webseeds_enabled=False,
+            use_real_libtorrent=False,
+            discovery_enabled=False,
+            reputation_gossip_enabled=False,
+        )
+        SettingsStore(Path(tmp) / "settings.json").save(config)
+        service = ApplicationService(data_dir=tmp)
+        self.addCleanup(service.store.close)
+
+        manifest = small_manifest(service.signer)
+        manifest.files[0].piece_end = manifest.total_size // manifest.piece_size - 1
+        for layer in manifest.layers:
+            layer.sha256 = layer_sha256(manifest.release_id, layer)
+        sign_manifest(manifest, service.signer)
+
+        server = LayerNodeServer(
+            Settings(mesh_secret=self.SECRET, layer_node_tls=False, data_dir=tmp),
+            "alice",
+            {manifest.release_id: LayerSource(manifest)},
+        )
+        server.start(port=0)
+        self.addCleanup(server.stop)
+
+        session = FakeDhtSession()
+        self.addCleanup(session.stop)
+        publisher = DhtLayerDiscovery(
+            Settings(mesh_secret=self.SECRET, layer_node_tls=False),
+            LayerDiscovery(
+                Settings(mesh_secret=self.SECRET, layer_node_tls=False),
+                node_id="alice",
+                external_host="127.0.0.1",
+            ),
+            EventBus(),
+            session=session,
+        )
+        publisher.publish(
+            manifest.release_id,
+            [layer.index for layer in manifest.layers],
+            server.server.server_address[1],
+            tls=False,
+            immediate=True,
+        )
+        service.dht.set_session(session)
+        entry = service.add_torrent(manifest)
+        return service, manifest, entry
+
+    def test_critical_layers_loaded_first_from_dht(self) -> None:
+        from torr_ai.inference.node import synthetic_layer_bytes
+
+        service, manifest, entry = self._setup()
+        self.assertTrue(all(piece == PieceStatus.MISSING for piece in entry.pieces))
+        fetched = service.download_from_dht(entry, max_layers=2, refresh=True)
+        self.assertEqual(fetched, [0, 3])
+        self.assertEqual(entry.layers_ready, 2)
+        target = Path(entry.path) / "model.gguf"
+        data = target.read_bytes()
+        for index in fetched:
+            layer = manifest.layers[index]
+            offset = (layer.piece_start - manifest.files[0].piece_start) * manifest.piece_size
+            self.assertEqual(
+                data[offset : offset + len(synthetic_layer_bytes(manifest.release_id, layer))],
+                synthetic_layer_bytes(manifest.release_id, layer),
+            )
+
+    def test_dht_download_rejects_wrong_sha256(self) -> None:
+        service, manifest, entry = self._setup()
+        for layer in manifest.layers:
+            layer.sha256 = "0" * 64
+        self.assertEqual(service.download_from_dht(entry, max_layers=2, refresh=True), [])
+        self.assertEqual(entry.layers_ready, 0)
+
+
+class ApiTests(unittest.TestCase):
+    def test_openai_compatible_endpoint(self) -> None:
+        import urllib.request
+
+        from torr_ai.inference.api import ApiServer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            service = ApplicationService(data_dir=tmp)
+            service.settings.api_port = 0
+            service.settings.capability_mode = "all"
+            service.start()
+            server = ApiServer(service.settings, service.gateway, lambda: service.entries)
+            server.start()
+            port = server.server.server_address[1]
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/models", timeout=5) as response:
+                    payload = json.loads(response.read())
+                self.assertTrue(payload["data"])
+                self.assertTrue(payload["data"][0]["capabilities"]["text"])
+                self.assertIn("image", payload["data"][0]["input_modalities"] + payload["data"][0]["output_modalities"])
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/status", timeout=5) as response:
+                    status = json.loads(response.read())
+                self.assertIn("credits", status)
+                self.assertIn("require_signed_node_ads", status)
+                self.assertIn("require_self_certified_node_ids", status)
+                self.assertIn("directory_slots_enabled", status)
+                self.assertIn("attestation_require_service_receipt", status)
+                self.assertGreaterEqual(status["credits"], 0)
+                body = json.dumps({"model": service.entries[0].id, "messages": [{"role": "user", "content": "тест"}], "stream": False}).encode()
+                request = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/v1/chat/completions",
+                    data=body,
+                    headers={"Content-Type": "application/json"},
+                )
+                with urllib.request.urlopen(request, timeout=10) as response:
+                    completion = json.loads(response.read())
+                self.assertIn("choices", completion)
+                self.assertTrue(completion["choices"][0]["message"]["content"])
+
+                image_body = json.dumps({"model": service.entries[0].id, "prompt": "кот"}).encode()
+                image_request = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/v1/images/generations",
+                    data=image_body,
+                    headers={"Content-Type": "application/json"},
+                )
+                with urllib.request.urlopen(image_request, timeout=10) as response:
+                    image_payload = json.loads(response.read())
+                self.assertTrue(image_payload["data"])
+                self.assertTrue(base64.b64decode(image_payload["data"][0]["b64_json"]).startswith(b"\x89PNG"))
+
+                speech_body = json.dumps({"model": service.entries[0].id, "input": "привет"}).encode()
+                speech_request = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/v1/audio/speech",
+                    data=speech_body,
+                    headers={"Content-Type": "application/json"},
+                )
+                with urllib.request.urlopen(speech_request, timeout=10) as response:
+                    audio_payload = response.read()
+                self.assertTrue(audio_payload.startswith(b"RIFF"))
+            finally:
+                server.stop()
+                service.shutdown()
+
+
+class AutoConfigTests(unittest.TestCase):
+    def test_auto_profile_applies_safe_defaults(self) -> None:
+        from torr_ai.core.autoconfig import apply_auto_settings
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Settings(data_dir=tmp)
+            summary = apply_auto_settings(
+                settings,
+                quota_gb=42,
+                speed="moderate",
+                resources="low",
+                mode="demo",
+                remote=False,
+                api=False,
+            )
+            self.assertEqual(settings.quota_gb, 42)
+            self.assertEqual((settings.download_limit_kbps, settings.upload_limit_kbps), (2048, 1024))
+            self.assertEqual(settings.llama_server_args, "-c 2048 -ngl 0")
+            self.assertEqual(settings.unload_idle_minutes, 5)
+            self.assertEqual(settings.capability_mode, "auto")
+            self.assertFalse(settings.remote_nodes_allowed)
+            self.assertFalse(settings.api_enabled)
+            self.assertTrue(settings.simple_mode)
+            self.assertIn("ОЗУ", summary)
+
+    def test_settings_roundtrip_keeps_simple_mode(self) -> None:
+        from torr_ai.app.settings_store import SettingsStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = SettingsStore(Path(tmp) / "settings.json")
+            settings = store.load()
+            self.assertTrue(settings.simple_mode)
+            settings.speed_profile = "slow"
+            settings.resource_profile = "high"
+            settings.remote_nodes_allowed = False
+            store.save(settings)
+            loaded = store.load()
+            self.assertEqual(loaded.speed_profile, "slow")
+            self.assertEqual(loaded.resource_profile, "high")
+            self.assertFalse(loaded.remote_nodes_allowed)
+
+
+class ChatTests(unittest.TestCase):
+    def test_demo_stream_and_cancel(self) -> None:
+        settings = Settings(demo_tokens_per_sec=100)
+        cancel = threading.Event()
+        chunks = list(DemoAdapter().stream("привет?", ChatParams(), settings, cancel, []))
+        self.assertTrue(any(c.text for c in chunks))
+        self.assertTrue(chunks[-1].done)
+        self.assertIsNotNone(chunks[-1].stats)
+        self.assertGreater(chunks[-1].stats.tokens, 0)
+
+    def test_gateway_blocks_unverified(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            service = ApplicationService(data_dir=tmp)
+            store = StateStore(service.storage.state_db)
+            from torr_ai.inference.adapters import RuntimeManager
+            from torr_ai.inference.gateway import ChatGateway
+
+            gateway = ChatGateway(service.settings, store, RuntimeManager(service.settings))
+            session = gateway.new_session("test")
+            manifest = small_manifest(service.signer)
+            entry = TorrentEntry(manifest=manifest, pieces=[PieceStatus.MISSING] * 8)
+            output: list[str] = []
+            handle = gateway.stream(session, "тест", entry, [], lambda c: output.append(c.text))
+            deadline = time.time() + 2
+            while time.time() < deadline and not output:
+                time.sleep(0.02)
+            self.assertTrue(handle.cancel_event.is_set())
+            self.assertTrue(output)
+            self.assertIn("R13", output[0])
+            store.close()
+            service.shutdown()
+
+    def test_node_loss_cancels_generation(self) -> None:
+        from torr_ai.app.state import StateStore
+        from torr_ai.core.models import VerificationVerdict
+        from torr_ai.inference.adapters import RuntimeManager
+        from torr_ai.inference.gateway import ChatGateway
+
+        class FakeDiscovery:
+            def __init__(self) -> None:
+                self.alive = True
+
+            def is_alive(self, address: str) -> bool:
+                return self.alive
+
+        with tempfile.TemporaryDirectory() as tmp:
+            service = ApplicationService(data_dir=tmp)
+            settings = service.settings
+            settings.demo_tokens_per_sec = 4
+            store = StateStore(service.storage.state_db)
+            gateway = ChatGateway(settings, store, RuntimeManager(settings))
+            discovery = FakeDiscovery()
+            gateway.set_discovery(discovery)
+            signer = service.signer
+            manifest = small_manifest(signer)
+            entry = TorrentEntry(
+                manifest=manifest,
+                pieces=[PieceStatus.MISSING, PieceStatus.MISSING] + [PieceStatus.VERIFIED] * 6,
+                verification=VerificationVerdict("Verified", signer.public_hex[:12], True, True),
+            )
+            session = gateway.new_session(entry.id)
+            output: list[str] = []
+
+            def disable() -> None:
+                time.sleep(0.2)
+                discovery.alive = False
+
+            threading.Thread(target=disable, daemon=True).start()
+            handle = gateway.stream(
+                session,
+                "тест",
+                entry,
+                [PeerInfo("10.0.0.5:6881", layers=[0, 1, 2, 3], latency_ms=1.0)],
+                lambda chunk: output.append(chunk.text),
+            )
+            deadline = time.time() + 4
+            while time.time() < deadline and not handle.cancel_event.is_set():
+                time.sleep(0.05)
+            self.assertTrue(handle.cancel_event.is_set())
+            self.assertIn("R16", "".join(output))
+            store.close()
+            service.shutdown()
+
+    def test_state_roundtrip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = StateStore(Path(tmp) / "state.sqlite3")
+            session = store.create_session("Сессия", "x")
+            from torr_ai.core.models import ChatMessage
+
+            store.append_message(session.id, ChatMessage("user", "привет"))
+            store.append_message(session.id, ChatMessage("assistant", "здравствуй"))
+            loaded = store.session(session.id) if hasattr(store, "session") else gateway_session(store, session.id)
+            self.assertEqual(len(loaded.messages), 2)
+            self.assertEqual(loaded.messages[1].content, "здравствуй")
+            store.close()
+
+    def test_delete_session_removes_history(self) -> None:
+        from torr_ai.core.models import ChatMessage
+        from torr_ai.inference.adapters import RuntimeManager
+        from torr_ai.inference.gateway import ChatGateway
+
+        with tempfile.TemporaryDirectory() as tmp:
+            service = ApplicationService(data_dir=tmp)
+            store = StateStore(service.storage.state_db)
+            gateway = ChatGateway(service.settings, store, RuntimeManager(service.settings))
+            first = gateway.new_session("x")
+            second = gateway.new_session("y")
+            store.append_message(first.id, ChatMessage("user", "привет"))
+            self.assertEqual(len(gateway.sessions()), 2)
+            self.assertTrue(gateway.delete_session(first.id))
+            self.assertEqual([item.id for item in gateway.sessions()], [second.id])
+            self.assertEqual(store.load_messages(first.id), [])
+            self.assertFalse(gateway.delete_session(first.id))
+            store.close()
+            service.shutdown()
+
+    def test_delete_session_cancels_generation(self) -> None:
+        from torr_ai.inference.adapters import RuntimeManager
+        from torr_ai.inference.gateway import ChatGateway
+
+        with tempfile.TemporaryDirectory() as tmp:
+            service = ApplicationService(data_dir=tmp)
+            service.settings.demo_tokens_per_sec = 2
+            store = StateStore(service.storage.state_db)
+            gateway = ChatGateway(service.settings, store, RuntimeManager(service.settings))
+            session = gateway.new_session("x")
+            handle = gateway.stream(session, "тест", None, [], lambda chunk: None)
+            self.assertTrue(gateway.delete_session(session.id))
+            self.assertTrue(handle.cancel_event.is_set())
+            deadline = time.time() + 4
+            while time.time() < deadline and session.id in gateway._active:
+                time.sleep(0.05)
+            self.assertNotIn(session.id, gateway._active)
+            store.close()
+            service.shutdown()
+
+    def test_cancel_without_adapter_done_still_terminates(self) -> None:
+        from torr_ai.inference.adapters import GenerationChunk, RuntimeManager
+        from torr_ai.inference.gateway import ChatGateway
+
+        class SilentCancelAdapter:
+            def stream(self, prompt, params, settings, cancel, route, plan=None, attachments=None, task="chat", history=None):
+                cancel.wait(2)
+                return  # намеренно без финального chunk(done=True)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            service = ApplicationService(data_dir=tmp)
+            store = StateStore(service.storage.state_db)
+            gateway = ChatGateway(service.settings, store, RuntimeManager(service.settings))
+            gateway.adapter = SilentCancelAdapter()
+            session = gateway.new_session("x")
+            chunks: list[GenerationChunk] = []
+            handle = gateway.stream(session, "тест", None, [], chunks.append)
+            handle.cancel()
+            deadline = time.time() + 3
+            while time.time() < deadline and not any(item.done for item in chunks):
+                time.sleep(0.02)
+            self.assertEqual(sum(1 for item in chunks if item.done), 1)
+            store.close()
+            service.shutdown()
+
+
+def gateway_session(store: StateStore, session_id: str) -> ChatSession:
+    for item in store.list_sessions():
+        if item.id == session_id:
+            item.messages = store.load_messages(session_id)
+            return item
+    raise AssertionError("сессия не найдена")
+
+
+class MultimodalTests(unittest.TestCase):
+    def test_capability_detection(self) -> None:
+        from torr_ai.core.multimodal import detect_capabilities
+
+        vision = detect_capabilities("llava-1.5")
+        self.assertTrue(vision.vision)
+        self.assertFalse(vision.image_output)
+        image_gen = detect_capabilities("dall-e-3")
+        self.assertTrue(image_gen.image_output)
+        audio_in = detect_capabilities("whisper-large-v3")
+        self.assertTrue(audio_in.audio_input)
+        forced = detect_capabilities("llama3", override="multimodal")
+        self.assertTrue(forced.vision and forced.audio_input)
+        declared = detect_capabilities(
+            "unknown",
+            metadata={
+                "input_modalities": ["text", "image"],
+                "output_modalities": ["text", "audio"],
+            },
+        )
+        self.assertTrue(declared.vision and declared.audio_output)
+        self.assertEqual(declared.source, "metadata")
+
+    def test_fetch_openai_capabilities(self) -> None:
+        from torr_ai.core import multimodal
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return json.dumps(
+                    {
+                        "data": [
+                            {
+                                "id": "gpt-4o",
+                                "input_modalities": ["text", "image"],
+                                "output_modalities": ["text"],
+                            }
+                        ]
+                    }
+                ).encode("utf-8")
+
+        original = multimodal.urllib.request.urlopen
+        multimodal.urllib.request.urlopen = lambda url, timeout=None: FakeResponse()
+        try:
+            caps = multimodal.fetch_openai_capabilities("http://127.0.0.1:1/v1", "gpt-4o")
+        finally:
+            multimodal.urllib.request.urlopen = original
+        self.assertIsNotNone(caps)
+        self.assertTrue(caps.vision)
+        self.assertEqual(caps.source, "metadata")
+
+    def test_attachment_content_parts_and_parsing(self) -> None:
+        from torr_ai.core.multimodal import (
+            ChatAttachment,
+            MediaKind,
+            attachment_to_content_part,
+            parse_content_parts,
+        )
+
+        image = ChatAttachment(MediaKind.IMAGE, "cat.png", "image/png", data=b"png-bytes")
+        audio = ChatAttachment(MediaKind.AUDIO, "voice.wav", "audio/wav", data=b"wav-bytes")
+        image_part = attachment_to_content_part(image)
+        self.assertEqual(image_part["type"], "image_url")
+        self.assertTrue(image_part["image_url"]["url"].startswith("data:image/png;base64,"))
+        audio_part = attachment_to_content_part(audio)
+        self.assertEqual(audio_part["type"], "input_audio")
+        self.assertNotIn("data:", audio_part["input_audio"]["data"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            content = [
+                {"type": "text", "text": "опиши"},
+                image_part,
+                {
+                    "type": "input_audio",
+                    "input_audio": {"data": base64.b64encode(b"wav-bytes").decode(), "format": "wav"},
+                },
+            ]
+            text, parts = parse_content_parts(content, tmp)
+            self.assertEqual(text, "опиши")
+            self.assertEqual(len(parts), 2)
+            self.assertTrue(all(Path(item.path).exists() for item in parts))
+
+    def test_demo_media_generation(self) -> None:
+        from torr_ai.core.multimodal import MediaKind
+
+        settings = Settings(demo_tokens_per_sec=100)
+        image_chunks = list(
+            DemoAdapter().stream("кот", ChatParams(), settings, threading.Event(), [], task="image")
+        )
+        self.assertTrue(image_chunks[-1].media)
+        self.assertEqual(image_chunks[-1].media[0].kind, MediaKind.IMAGE)
+        self.assertTrue(image_chunks[-1].media[0].data.startswith(b"\x89PNG"))
+        audio_chunks = list(
+            DemoAdapter().stream("привет", ChatParams(), settings, threading.Event(), [], task="audio")
+        )
+        self.assertTrue(audio_chunks[-1].media[0].data.startswith(b"RIFF"))
+
+    def test_state_roundtrip_with_media(self) -> None:
+        from torr_ai.core.models import ChatMessage
+        from torr_ai.core.multimodal import ChatAttachment, MediaKind
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = StateStore(Path(tmp) / "state.sqlite3")
+            session = store.create_session("Мультимода", "x")
+            attachment = ChatAttachment(
+                MediaKind.IMAGE, "photo.png", "image/png", data=b"png", size=3
+            ).ensure_saved(Path(tmp) / "media")
+            media = ChatAttachment(
+                MediaKind.AUDIO, "answer.wav", "audio/wav", data=b"wav", size=3
+            ).ensure_saved(Path(tmp) / "media")
+            store.append_message(session.id, ChatMessage("user", "что это", attachments=[attachment]))
+            store.append_message(session.id, ChatMessage("assistant", "готово", media=[media]))
+            loaded = store.load_messages(session.id)
+            self.assertEqual(loaded[0].attachments[0].name, "photo.png")
+            self.assertEqual(loaded[1].media[0].name, "answer.wav")
+            self.assertEqual(loaded[0].attachments[0].read_bytes(), b"png")
+            store.close()
+
+    def test_gateway_persists_attachments_and_media(self) -> None:
+        from torr_ai.core.models import ChatMessage
+        from torr_ai.core.multimodal import ChatAttachment, MediaKind
+        from torr_ai.inference.adapters import RuntimeManager
+        from torr_ai.inference.gateway import ChatGateway, GenerationHandle
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Settings(data_dir=tmp)
+            store = StateStore(Path(tmp) / "state.sqlite3")
+            gateway = ChatGateway(settings, store, RuntimeManager(settings))
+            session = gateway.new_session("x")
+            attachment = ChatAttachment(MediaKind.IMAGE, "in.png", "image/png", data=b"in")
+            handle = GenerationHandle()
+            handle.media.append(ChatAttachment(MediaKind.AUDIO, "out.wav", "audio/wav", data=b"out"))
+            gateway.save_exchange(session, "посмотри", "ок", handle, [attachment])
+            loaded = store.load_messages(session.id)
+            self.assertEqual(len(loaded), 2)
+            self.assertEqual(loaded[0].attachments[0].name, "in.png")
+            self.assertEqual(loaded[1].media[0].name, "out.wav")
+            self.assertTrue(Path(loaded[0].attachments[0].path).exists())
+            self.assertTrue(Path(loaded[1].media[0].path).exists())
+            store.close()
+
+    def test_openai_request_includes_multimodal_parts(self) -> None:
+        from torr_ai.core.models import ChatMessage
+        from torr_ai.core.multimodal import ChatAttachment, MediaKind
+        from torr_ai.inference.adapters import OpenAICompatAdapter
+
+        captured: list[urllib.request.Request] = []
+
+        class FakeResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def __iter__(self):
+                return iter(
+                    [
+                        b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n',
+                        b"data: [DONE]\n\n",
+                    ]
+                )
+
+        def fake_urlopen(request, timeout=None):
+            captured.append(request)
+            return FakeResponse()
+
+        original = adapters_module.urllib.request.urlopen
+        adapters_module.urllib.request.urlopen = fake_urlopen
+        try:
+            adapter = OpenAICompatAdapter("http://127.0.0.1:11434/v1", "test-vl")
+            attachment = ChatAttachment(MediaKind.IMAGE, "cat.png", "image/png", data=b"png")
+            chunks = list(
+                adapter.stream(
+                    "что видно",
+                    ChatParams(),
+                    Settings(remote_layer_timeout_ms=100),
+                    threading.Event(),
+                    [],
+                    attachments=[attachment],
+                    history=[ChatMessage("user", "привет")],
+                )
+            )
+        finally:
+            adapters_module.urllib.request.urlopen = original
+        self.assertEqual(chunks[0].text, "ok")
+        body = json.loads(captured[0].data)
+        self.assertEqual(body["messages"][1]["content"], "привет")
+        last = body["messages"][-1]["content"]
+        self.assertIsInstance(last, list)
+        self.assertEqual(last[1]["type"], "image_url")
+
+
+class RuntimeTimeoutTests(unittest.TestCase):
+    def test_http_timeout_is_independent_from_layer_timeout(self) -> None:
+        from torr_ai.inference.adapters import OpenAICompatAdapter
+
+        adapter = OpenAICompatAdapter("http://127.0.0.1:11434/v1", "llama3")
+        self.assertEqual(adapter._timeout(Settings(runtime_request_timeout_ms=120_000)), 120.0)
+        legacy = Settings()
+        legacy.runtime_request_timeout_ms = 0
+        self.assertEqual(adapter._timeout(legacy), 33.0)
+
+    def test_self_api_loop_is_rejected_before_request(self) -> None:
+        from torr_ai.inference.adapters import OpenAICompatAdapter
+
+        settings = Settings(api_enabled=True, api_port=8080)
+        adapter = OpenAICompatAdapter("http://127.0.0.1:8080/v1", "llama3")
+        chunks = list(adapter.stream("привет", ChatParams(), settings, threading.Event(), []))
+        self.assertEqual(len(chunks), 1)
+        self.assertIn("зациклился", chunks[0].text)
+        self.assertTrue(chunks[0].done)
+        self.assertFalse(
+            OpenAICompatAdapter("http://127.0.0.1:11434/v1", "llama3")._is_own_api(settings)
+        )
+
+    def test_timeout_error_has_actionable_hint(self) -> None:
+        import torr_ai.inference.adapters as adapters_module
+        from torr_ai.inference.adapters import OpenAICompatAdapter
+
+        original = adapters_module.urllib.request.urlopen
+
+        def fake_urlopen(*args, **kwargs):
+            raise TimeoutError("timed out")
+
+        adapters_module.urllib.request.urlopen = fake_urlopen
+        try:
+            adapter = OpenAICompatAdapter("http://127.0.0.1:11434/v1", "llama3")
+            chunks = list(
+                adapter.stream(
+                    "привет",
+                    ChatParams(),
+                    Settings(runtime_request_timeout_ms=300_000),
+                    threading.Event(),
+                    [],
+                )
+            )
+        finally:
+            adapters_module.urllib.request.urlopen = original
+        self.assertIn("Таймаут рантайма", chunks[0].text)
+        self.assertIn("http://127.0.0.1:11434/v1/chat/completions", chunks[0].text)
+        self.assertIn("300 с", chunks[0].text)
+
+
+class DhtKeyRefreshTests(unittest.TestCase):
+    def test_refresh_keys_recomputes_dht_identity(self) -> None:
+        from torr_ai.core.events import EventBus
+        from torr_ai.swarm.dht import (
+            DhtLayerDiscovery,
+            derive_dht_keys,
+            derive_node_dht_keys,
+        )
+        from torr_ai.swarm.discovery import LayerDiscovery
+
+        settings = Settings(mesh_secret="before", layer_node_dht=False)
+        discovery = LayerDiscovery(settings, node_id="node-a", external_host="127.0.0.1")
+        dht = DhtLayerDiscovery(settings, discovery, EventBus())
+        original_keys = dht.keys
+        original_node_keys = dht.node_keys
+
+        settings.mesh_secret = "after"
+        discovery.node_id = "node-b"
+        dht.refresh_keys()
+
+        self.assertEqual(dht.keys, derive_dht_keys("after"))
+        self.assertEqual(dht.node_keys, derive_node_dht_keys("after", "node-b"))
+        self.assertNotEqual(dht.keys, original_keys)
+        self.assertNotEqual(dht.node_keys, original_node_keys)
+
+
+class BundlePackTests(unittest.TestCase):
+    """Пакер бандла «модель + код агента»."""
+
+    @staticmethod
+    def _service(tmp: str, **overrides):
+        from torr_ai.app.settings_store import SettingsStore
+
+        params = dict(
+            data_dir=tmp,
+            use_real_libtorrent=False,
+            layer_node_enabled=False,
+            layer_node_dht=False,
+            discovery_enabled=False,
+            reputation_gossip_enabled=False,
+            api_enabled=False,
+            webseeds_enabled=False,
+        )
+        params.update(overrides)
+        SettingsStore(Path(tmp) / "settings.json").save(Settings(**params))
+        return ApplicationService(data_dir=tmp)
+
+    def _sources(self, tmp: str) -> tuple[Path, Path]:
+        source = Path(tmp) / "bundle-src"
+        model = source / "model.gguf"
+        model.parent.mkdir(parents=True)
+        model.write_bytes(bytes(range(256)) * 10240)
+        agent = source / "agent-code"
+        agent.mkdir()
+        (agent / "agent.py").write_text("print('agent')\n", encoding="utf-8")
+        (agent / "config.json").write_text('{"name": "demo"}\n', encoding="utf-8")
+        (agent / ".env").write_text("SECRET=1\n", encoding="utf-8")
+        cache = agent / "__pycache__"
+        cache.mkdir()
+        (cache / "agent.cpython-311.pyc").write_bytes(b"junk")
+        return model, agent
+
+    def test_bundle_pack_signs_verifies_and_publishes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            model, agent = self._sources(tmp)
+            service = self._service(tmp)
+            try:
+                entry = service.pack_bundle(
+                    release_id="local/bundle-test",
+                    name="Bundle Test",
+                    model_path=model,
+                    agent_path=agent,
+                    piece_mb=1,
+                    layers=4,
+                )
+                manifest = entry.manifest
+                self.assertEqual(manifest.kind, "bundle")
+                self.assertEqual([item.kind for item in manifest.components], ["model", "agent"])
+                paths = {info.path for info in manifest.files}
+                self.assertIn("model/model.gguf", paths)
+                self.assertIn("agent/agent.py", paths)
+                self.assertIn("agent/config.json", paths)
+                self.assertNotIn("agent/.env", paths)
+                self.assertNotIn("agent/__pycache__/agent.cpython-311.pyc", paths)
+                self.assertTrue(manifest.piece_hashes)
+                self.assertTrue(all(layer.sha256 for layer in manifest.layers))
+                self.assertTrue(entry.verification.ok, entry.verification.reasons)
+                ok, errors = service.verify_pieces(entry.id)
+                self.assertTrue(ok, errors)
+                torrent_file = service.storage.torrent_path(entry.id)
+                self.assertTrue(torrent_file.exists(), torrent_file)
+                from torr_ai.swarm.bep19 import torrent_summary
+
+                summary = torrent_summary(torrent_file.read_bytes())
+                self.assertEqual(summary.infohash, manifest.infohash)
+                self.assertEqual(summary.total_size, manifest.total_size)
+                self.assertEqual(summary.piece_size, manifest.piece_size)
+                self.assertEqual(
+                    [item.path for item in summary.files],
+                    [item.path for item in manifest.files],
+                )
+                self.assertEqual(
+                    len(summary.piece_hashes), len(manifest.piece_hashes)
+                )
+                self.assertTrue(service.seed_from_cache(entry.id))
+                published = service.publish_release(entry.id)
+                self.assertEqual(published.kind, "bundle")
+                self.assertEqual(
+                    published.components[0].sha256, manifest.components[0].sha256
+                )
+                self.assertTrue(service.verify(published).ok)
+                roundtrip = Manifest.from_dict(published.to_dict())
+                self.assertEqual(roundtrip.components[1].kind, "agent")
+                self.assertTrue(service.signer.verify(roundtrip, roundtrip.signature))
+            finally:
+                service.store.close()
+
+    def test_tampered_bundle_component_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            model, agent = self._sources(tmp)
+            service = self._service(tmp)
+            try:
+                entry = service.pack_bundle(
+                    release_id="local/bundle-tamper",
+                    name="Bundle Tamper",
+                    model_path=model,
+                    agent_path=agent,
+                    piece_mb=1,
+                    layers=4,
+                )
+                tampered = Manifest.from_dict(entry.manifest.to_dict())
+                tampered.components[1].sha256 = "0" * 64
+                sign_manifest(tampered, service.signer)
+                verdict = service.verify(tampered)
+                self.assertFalse(verdict.ok)
+                self.assertTrue(
+                    any("компонента" in reason for reason in verdict.reasons),
+                    verdict.reasons,
+                )
+            finally:
+                service.store.close()
+
+    def test_plain_model_manifest_stays_backwards_compatible(self) -> None:
+        manifest = Manifest(release_id="legacy/model", name="legacy")
+        data = manifest.to_dict(with_signature=False)
+        self.assertNotIn("kind", data)
+        self.assertNotIn("components", data)
+
+
+class IntegrityFixesTests(unittest.TestCase):
+    """Фиксы R1/R5/R6 перед упаковкой модели и кода агента."""
+
+    @staticmethod
+    def _service(tmp: str, **overrides):
+        from torr_ai.app.settings_store import SettingsStore
+
+        params = dict(
+            data_dir=tmp,
+            use_real_libtorrent=False,
+            layer_node_enabled=False,
+            layer_node_dht=False,
+            discovery_enabled=False,
+            reputation_gossip_enabled=False,
+            api_enabled=False,
+            webseeds_enabled=False,
+        )
+        params.update(overrides)
+        config = Settings(**params)
+        SettingsStore(Path(tmp) / "settings.json").save(config)
+        return ApplicationService(data_dir=tmp)
+
+    def test_piece_ranges_are_inclusive_and_clamped(self) -> None:
+        self.assertEqual(list(piece_indices(2, 5, 4)), [2, 3])
+        self.assertEqual(list(piece_indices(0, 3, 8)), [0, 1, 2, 3])
+        layers = build_synthetic_layer_map(10, 4, 3)
+        self.assertEqual([layer.size for layer in layers], [4, 4, 2])
+
+    def test_gguf_layer_does_not_capture_next_piece(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "tiny.gguf"
+            header = bytearray(b"GGUF" + struct.pack("<I", 3) + struct.pack("<QQ", 2, 0))
+            for name, offset in (("tok_embeddings.weight", 0), ("blk.0.attn.weight", 64)):
+                encoded = name.encode()
+                header += (
+                    struct.pack("<Q", len(encoded))
+                    + encoded
+                    + struct.pack("<I", 1)
+                    + struct.pack("<Q", 4)
+                    + struct.pack("<I", 2)
+                    + struct.pack("<Q", offset)
+                )
+            data_offset = (len(header) + 31) & ~31
+            payload = bytearray(data_offset + 128)
+            payload[: len(header)] = header
+            path.write_bytes(payload)
+            layers = parse_gguf_layers(path, 32)
+            self.assertEqual((layers[0].piece_start, layers[0].piece_end), (4, 5))
+            self.assertEqual((layers[1].piece_start, layers[1].piece_end), (6, 7))
+
+    def test_manifest_paths_cannot_escape_release_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for value in ("../outside", "/etc/passwd", "C:\\Windows\\x", "a/../../b"):
+                self.assertFalse(is_safe_relative(value))
+                with self.assertRaises(UnsafePathError):
+                    safe_relative_path(tmp, value)
+            target = safe_relative_path(tmp, "sub/model.gguf")
+            self.assertEqual(target.parent.name, "sub")
+
+    def test_file_sha256_from_manifest_is_verified(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "model.gguf"
+            path.write_bytes(b"weights")
+            expected = hash_file(path)
+            manifest = Manifest(
+                release_id="integrity/file-sha",
+                name="test",
+                total_size=7,
+                files=[FileInfo("model.gguf", 7, sha256=expected)],
+            )
+            verdict = VerificationVerdict("Verified", origin=True)
+            self.assertTrue(verify_release(tmp, manifest, verdict).ok)
+            wrong = Manifest(
+                release_id="integrity/file-sha",
+                name="test",
+                total_size=7,
+                files=[FileInfo("model.gguf", 7, sha256="0" * 64)],
+            )
+            self.assertFalse(verify_release(tmp, wrong, VerificationVerdict("Verified", origin=True)).ok)
+
+    def test_verify_pieces_detects_corruption_but_allows_missing_data(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            first, second = b"abcd", b"EFGH"
+            path = Path(tmp) / "model.bin"
+            manifest = Manifest(
+                release_id="integrity/pieces",
+                name="test",
+                total_size=8,
+                piece_size=4,
+                files=[FileInfo("model.bin", 8, 5, 0, 1)],
+                piece_hashes=[hashlib.sha256(first).hexdigest(), hashlib.sha256(second).hexdigest()],
+            )
+            path.write_bytes(first)
+            ok, errors = verify_pieces(tmp, manifest)
+            self.assertTrue(ok, errors)  # второй кусок ещё не докачан
+            path.write_bytes(first + b"XXXX")
+            ok, errors = verify_pieces(tmp, manifest)
+            self.assertFalse(ok)
+            self.assertIn("кусок 1", errors[0])
+
+    def test_seeding_and_publication_are_gated(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            service = self._service(tmp)
+            try:
+                manifest = small_manifest(service.signer)
+                entry = service.add_torrent(manifest)
+                with self.assertRaises(RuntimeError) as partial:
+                    service.seed_from_cache(entry.id)
+                self.assertIn("R6", str(partial.exception))
+                entry.progress = 1.0
+                for i in range(len(entry.pieces)):
+                    entry.pieces[i] = PieceStatus.VERIFIED
+                self.assertTrue(service.seed_from_cache(entry.id))
+                published = service.publish_release(entry.id)
+                self.assertTrue(published.files[0].sha256)
+                self.assertTrue(all(layer.sha256 for layer in published.layers))
+                self.assertTrue(service.verify(published).ok)
+                gated = small_manifest(service.signer)
+                gated.license = "NC-1.0"
+                sign_manifest(gated, service.signer)
+                gated_entry = service.add_torrent(gated)
+                gated_entry.progress = 1.0
+                with self.assertRaises(RuntimeError) as denied:
+                    service.publish_release(gated_entry.id)
+                self.assertIn("R12", str(denied.exception))
+            finally:
+                service.store.close()
+
+    def test_network_layer_download_requires_signed_hash(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            service = self._service(tmp, webseeds_enabled=True)
+            try:
+                service.settings.webseed_urls = ["http://127.0.0.1:1"]
+                entry = service.add_torrent(small_manifest(service.signer))
+                self.assertTrue(all(not layer.sha256 for layer in entry.manifest.layers))
+                self.assertEqual(service.download_from_webseeds(entry, max_layers=1), [])
+                with self.assertRaises(RuntimeError):
+                    service.fetch_layer(entry, 0)
+            finally:
+                service.store.close()
+
+
+class StorageQuotaTests(unittest.TestCase):
+    """Квоты HDD/SSD, лимит на релиз и учёт уже занятого места."""
+
+    def test_hdd_ssd_quotas_select_storage_root(self) -> None:
+        from torr_ai.storage.cache import storage_root
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "base"
+            hdd = Path(tmp) / "hdd"
+            ssd = Path(tmp) / "ssd"
+            settings = Settings(
+                data_dir=str(base),
+                storage_tier="hdd",
+                data_dir_hdd=str(hdd),
+                quota_hdd_gb=1.0,
+                data_dir_ssd=str(ssd),
+                quota_ssd_gb=2.0,
+                quota_gb=100.0,
+            )
+
+            self.assertEqual(storage_root(settings), hdd)
+            self.assertTrue(quota_ok(settings, 1024**3, 10**12)[0])
+            self.assertFalse(quota_ok(settings, 1024**3 + 1, 10**12)[0])
+
+            settings.storage_tier = "ssd"
+            self.assertEqual(storage_root(settings), ssd)
+            self.assertTrue(quota_ok(settings, 2 * 1024**3, 10**12)[0])
+            self.assertFalse(quota_ok(settings, 2 * 1024**3 + 1, 10**12)[0])
+
+            # 0 у выбранного tier = общая квота quota_gb.
+            settings.quota_ssd_gb = 0.0
+            self.assertTrue(quota_ok(settings, 50 * 1024**3, 10**12)[0])
+
+            settings.storage_tier = "auto"
+            self.assertEqual(storage_root(settings), base)
+
+    def test_per_model_limit_and_used_space(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Settings(
+                data_dir=tmp,
+                quota_gb=200 / 1024**3,  # ровно 200 байт для проверки used_bytes
+                per_model_quota_gb=1.0,
+            )
+            manager = StorageManager(settings)
+            other = manager.release_dir("other")
+            other.mkdir(parents=True)
+            (other / "model.bin").write_bytes(b"x" * 100)
+            current = manager.release_dir("current")
+            current.mkdir(parents=True)
+            (current / "model.bin").write_bytes(b"y" * 25)
+
+            self.assertEqual(manager.used_bytes(), 125)
+            self.assertEqual(manager.used_bytes("current"), 100)
+
+            ok, reason = quota_ok(settings, 2 * 1024**3, 10**12)
+            self.assertFalse(ok)
+            self.assertIn("одну модель", reason)
+
+            settings.per_model_quota_gb = 0.0
+            self.assertTrue(quota_ok(settings, 100, 10**12, used_bytes=100)[0])
+            self.assertFalse(quota_ok(settings, 101, 10**12, used_bytes=100)[0])
+
+            self.assertTrue(manager.quota_ok(75)[0])
+            ok, reason = manager.quota_ok(76)
+            self.assertFalse(ok)
+            self.assertIn("исчерпана", reason)
+
+
+class GpuArgumentTests(unittest.TestCase):
+    """GPU/VRAM: авто-подбор слоёв и замена управляемых аргументов."""
+
+    def test_explicit_gpu_override_replaces_managed_flags(self) -> None:
+        from torr_ai.core.autoconfig import llama_server_args
+
+        settings = Settings(
+            gpu_device=1,
+            gpu_layers=40,
+            tensor_split="0.5,0.5",
+            vram_budget_gb=12.0,
+        )
+        args = llama_server_args(
+            settings, context=8192, ngl=99, base="-c 4096 -ngl 99 --threads 8"
+        )
+        self.assertIn("-c 8192", args)
+        self.assertIn("-ngl 40", args)
+        self.assertIn("--main-gpu 1", args)
+        self.assertIn("--tensor-split 0.5,0.5", args)
+        self.assertIn("--threads 8", args)
+        self.assertNotIn("4096", args)
+        self.assertEqual(args.count("-ngl"), 1)
+
+    def test_existing_values_are_kept_without_explicit_override(self) -> None:
+        from torr_ai.core.autoconfig import llama_server_args
+
+        settings = Settings(gpu_device=-1, gpu_layers=-1)
+        args = llama_server_args(settings, base="-c 4096 -ngl 12 --threads 8")
+        self.assertIn("-c 4096", args)
+        self.assertIn("-ngl 12", args)
+        self.assertIn("--threads 8", args)
+        self.assertNotIn("--main-gpu", args)
+
+    def test_recommended_uses_detected_vram_and_budget(self) -> None:
+        from torr_ai.core.autoconfig import recommended
+
+        fake_gpu = [{"index": 0, "name": "Fake GPU", "vram_gb": 7.0}]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch(
+            "torr_ai.core.autoconfig.detect_gpus", return_value=fake_gpu
+        ), mock.patch(
+            "torr_ai.core.autoconfig.system_ram_gb", return_value=32.0
+        ), mock.patch(
+            "torr_ai.core.autoconfig.free_disk_gb", return_value=100.0
+        ):
+            profile = recommended(Settings(data_dir=tmp))
+            self.assertEqual(profile["gpu_name"], "Fake GPU")
+            self.assertEqual(profile["ngl"], 24)  # 7 ГБ VRAM → 24 слоя
+
+            budget = recommended(Settings(data_dir=tmp, vram_budget_gb=5.0))
+            self.assertEqual(budget["ngl"], 16)  # явный бюджет 5 ГБ
+
+
+def _agent_zip(entries: dict[str, bytes]) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name, data in entries.items():
+            archive.writestr(name, data)
+    return buffer.getvalue()
+
+
+def _serve_payload(payload: bytes, path: str = "/agent.zip"):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args) -> None:
+            pass
+
+        def do_GET(self) -> None:
+            if self.path.split("?", 1)[0] != path:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, thread
+
+
+def _stop_payload_server(server, thread) -> None:
+    server.shutdown()
+    server.server_close()
+    thread.join(timeout=2.0)
+
+
+class AgentFetchTests(unittest.TestCase):
+    """Агент по URL: http(s), обязательный SHA-256 и безопасная распаковка."""
+
+    @staticmethod
+    def _service(tmp: str):
+        from torr_ai.app.settings_store import SettingsStore
+
+        params = dict(
+            data_dir=tmp,
+            use_real_libtorrent=False,
+            layer_node_enabled=False,
+            layer_node_dht=False,
+            discovery_enabled=False,
+            reputation_gossip_enabled=False,
+            api_enabled=False,
+            webseeds_enabled=False,
+        )
+        SettingsStore(Path(tmp) / "settings.json").save(Settings(**params))
+        return ApplicationService(data_dir=tmp)
+
+    def test_fetch_verified_archive(self) -> None:
+        from torr_ai.pack.fetch import fetch_agent_archive
+
+        payload = _agent_zip(
+            {
+                "agent/agent.py": b"print('remote agent')\n",
+                "agent/config.json": b'{"name": "remote"}\n',
+            }
+        )
+        digest = hashlib.sha256(payload).hexdigest()
+        server, thread = _serve_payload(payload)
+        url = f"http://127.0.0.1:{server.server_address[1]}/agent.zip"
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                dest = Path(tmp) / "agent-cache"
+                result = fetch_agent_archive(url, digest, dest)
+                self.assertEqual(result.sha256, digest)
+                self.assertEqual(result.url, url)
+                self.assertTrue((result.path / "agent.py").is_file())
+                self.assertEqual(
+                    (result.path / "agent.py").read_bytes(),
+                    b"print('remote agent')\n",
+                )
+        finally:
+            _stop_payload_server(server, thread)
+
+    def test_wrong_sha_and_unsafe_paths_are_rejected(self) -> None:
+        from torr_ai.pack.fetch import download_file, fetch_agent_archive
+
+        payload = _agent_zip({"agent/agent.py": b"print('x')\n"})
+        digest = hashlib.sha256(payload).hexdigest()
+        server, thread = _serve_payload(payload)
+        url = f"http://127.0.0.1:{server.server_address[1]}/agent.zip"
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                dest = Path(tmp) / "agent-cache"
+                with self.assertRaises(ValueError):
+                    fetch_agent_archive(url, "0" * 64, dest)
+                self.assertFalse(dest.exists())
+
+                with self.assertRaises(ValueError):
+                    download_file("file:///etc/passwd", Path(tmp) / "x")
+
+            evil = _agent_zip({"../evil.txt": b"pwned"})
+            evil_digest = hashlib.sha256(evil).hexdigest()
+            evil_server, evil_thread = _serve_payload(evil, path="/evil.zip")
+            evil_url = (
+                f"http://127.0.0.1:{evil_server.server_address[1]}/evil.zip"
+            )
+            try:
+                with tempfile.TemporaryDirectory() as tmp:
+                    with self.assertRaises(ValueError):
+                        fetch_agent_archive(evil_url, evil_digest, Path(tmp) / "evil")
+                    self.assertFalse((Path(tmp) / "evil.txt").exists())
+                    self.assertFalse((Path(tmp) / "evil").exists())
+            finally:
+                _stop_payload_server(evil_server, evil_thread)
+        finally:
+            _stop_payload_server(server, thread)
+
+    def test_bundle_records_agent_url_provenance(self) -> None:
+        payload = _agent_zip(
+            {
+                "agent/agent.py": b"print('bundled remote agent')\n",
+                "agent/config.json": b"{}\n",
+            }
+        )
+        digest = hashlib.sha256(payload).hexdigest()
+        server, thread = _serve_payload(payload)
+        url = f"http://127.0.0.1:{server.server_address[1]}/agent.zip"
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                model = Path(tmp) / "model.gguf"
+                model.write_bytes(bytes(range(256)) * 4096)
+                service = self._service(tmp)
+                try:
+                    entry = service.pack_bundle(
+                        release_id="local/bundle-agent-url",
+                        name="Bundle Agent URL",
+                        model_path=model,
+                        agent_path="",
+                        agent_url=url,
+                        agent_sha256=digest,
+                        piece_mb=1,
+                        layers=4,
+                    )
+                    manifest = entry.manifest
+                    agent = manifest.components[1]
+                    self.assertEqual(agent.kind, "agent")
+                    self.assertEqual(agent.source_url, url)
+                    self.assertEqual(agent.archive_sha256, digest)
+                    paths = {info.path for info in manifest.files}
+                    self.assertTrue(
+                        any(path.endswith("agent/agent.py") for path in paths), paths
+                    )
+                    self.assertTrue(entry.verification.ok, entry.verification.reasons)
+                    cache = (
+                        Path(service.storage.root)
+                        / "state"
+                        / "agent_cache"
+                        / digest[:16]
+                    )
+                    self.assertTrue(cache.is_dir(), cache)
+                finally:
+                    service.store.close()
+        finally:
+            _stop_payload_server(server, thread)
+
+
+class DownloadQueueTests(unittest.TestCase):
+    """Очередь загрузок: лимит активных, приоритет и раздельная пауза."""
+
+    @staticmethod
+    def _entry(release_id: str, priority: int, added_at: float) -> TorrentEntry:
+        manifest = Manifest(
+            release_id=release_id,
+            name=release_id,
+            total_size=1024 * 1024,
+            piece_size=1024 * 1024,
+            files=[FileInfo("model.gguf", 1024 * 1024)],
+        )
+        return TorrentEntry(
+            manifest=manifest, priority=priority, added_at=added_at
+        )
+
+    def test_queue_limits_and_manual_priority(self) -> None:
+        from torr_ai.core.events import EventBus
+        from torr_ai.swarm.service import SwarmService
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Settings(
+                data_dir=tmp,
+                use_real_libtorrent=False,
+                max_active_downloads=1,
+                download_queue_enabled=True,
+            )
+            swarm = SwarmService(settings, StorageManager(settings), EventBus())
+            try:
+                low = self._entry("queue/low", priority=1, added_at=1.0)
+                high = self._entry("queue/high", priority=9, added_at=2.0)
+                swarm.add(low)
+                self.assertNotEqual(low.status, ModelStatus.QUEUED)
+                swarm.add(high)
+                self.assertEqual(low.status, ModelStatus.QUEUED)
+                self.assertNotEqual(high.status, ModelStatus.QUEUED)
+
+                # Ручной приоритет сразу перестраивает очередь.
+                swarm.set_entry_priority(low.id, 9)
+                self.assertNotEqual(low.status, ModelStatus.QUEUED)
+                self.assertEqual(high.status, ModelStatus.QUEUED)
+
+                # При равном приоритете работает FIFO (low добавлен раньше).
+                swarm.set_entry_priority(high.id, 9)
+                self.assertNotEqual(low.status, ModelStatus.QUEUED)
+                self.assertEqual(high.status, ModelStatus.QUEUED)
+
+                swarm.set_entry_priority(low.id, 1)
+                self.assertEqual(low.status, ModelStatus.QUEUED)
+                self.assertNotEqual(high.status, ModelStatus.QUEUED)
+
+                # Пауза пользователя не снимается фоновым rebalance.
+                swarm.pause(high.id)
+                self.assertEqual(high.status, ModelStatus.PAUSED)
+                swarm.set_entry_priority(high.id, 9)
+                self.assertEqual(high.status, ModelStatus.PAUSED)
+            finally:
+                swarm.shutdown()
+
+    def test_queue_can_be_disabled_or_unlimited(self) -> None:
+        from torr_ai.core.events import EventBus
+        from torr_ai.swarm.service import SwarmService
+
+        for overrides in (
+            {"download_queue_enabled": False},
+            {"max_active_downloads": 0},
+        ):
+            with tempfile.TemporaryDirectory() as tmp:
+                settings = Settings(
+                    data_dir=tmp,
+                    use_real_libtorrent=False,
+                    **overrides,
+                )
+                swarm = SwarmService(settings, StorageManager(settings), EventBus())
+                try:
+                    first = self._entry("queue/a", priority=1, added_at=1.0)
+                    second = self._entry("queue/b", priority=9, added_at=2.0)
+                    swarm.add(first)
+                    swarm.add(second)
+                    self.assertNotEqual(first.status, ModelStatus.QUEUED)
+                    self.assertNotEqual(second.status, ModelStatus.QUEUED)
+                finally:
+                    swarm.shutdown()
+
+    def test_priority_is_saved_and_loaded(self) -> None:
+        from torr_ai.app.state import StateStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = StateStore(Path(tmp) / "state.sqlite3")
+            try:
+                entry = self._entry("queue/persisted", priority=5, added_at=1.0)
+                store.save_torrent(entry)
+                store.set_torrent_priority(entry.id, 9)
+                self.assertEqual(
+                    store.load_torrent_priorities(), {entry.id: 9}
+                )
+            finally:
+                store.close()
+
+
+class IncompleteHelpTests(unittest.TestCase):
+    """Окно помощи докачке: список незавершённых релизов и догрузка слоёв."""
+
+    @staticmethod
+    def _manifest(service: ApplicationService, release_id: str = "local/incomplete") -> Manifest:
+        manifest = Manifest(
+            release_id=release_id,
+            name="Недокачанная модель",
+            total_size=4 * 1024 * 1024,
+            piece_size=1024 * 1024,
+            files=[FileInfo("model.gguf", 4 * 1024 * 1024, piece_end=3)],
+            layers=build_synthetic_layer_map(4 * 1024 * 1024, 1024 * 1024, 4),
+        )
+        return sign_manifest(manifest, service.signer)
+
+    def test_incomplete_entries_and_heal(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            service = ApplicationService(data_dir=tmp)
+            try:
+                low = service.add_torrent(
+                    self._manifest(service, "local/incomplete-low"), priority=1
+                )
+                high = service.add_torrent(
+                    self._manifest(service, "local/incomplete-high"), priority=9
+                )
+                self.assertEqual(
+                    [entry.id for entry in service.incomplete_entries()],
+                    [high.id, low.id],
+                )
+
+                fetched_calls: list[tuple[str, int]] = []
+
+                def fake_web(entry, max_layers=4):
+                    fetched_calls.append(("web", max_layers))
+                    entry.pieces[0] = PieceStatus.VERIFIED
+                    entry.downloaded = entry.manifest.piece_size
+                    entry.progress = 0.25
+                    return [0]
+
+                def fake_dht(entry, max_layers=8, *, refresh=False):
+                    fetched_calls.append(("dht", max_layers))
+                    entry.pieces[1] = PieceStatus.VERIFIED
+                    entry.downloaded = 2 * entry.manifest.piece_size
+                    entry.progress = 0.5
+                    return [1]
+
+                service.download_from_webseeds = fake_web
+                service.download_from_dht = fake_dht
+                result = service.heal_incomplete(high.id, max_layers=2)
+
+                self.assertEqual(result["release_id"], high.id)
+                self.assertEqual(result["webseed_layers"], [0])
+                self.assertEqual(result["dht_layers"], [1])
+                self.assertEqual(result["missing_pieces"], 2)
+                self.assertAlmostEqual(result["progress"], 0.5)
+                self.assertEqual(fetched_calls, [("web", 2), ("dht", 2)])
+                self.assertEqual(high.pieces[0], PieceStatus.VERIFIED)
+                self.assertEqual(high.pieces[1], PieceStatus.VERIFIED)
+                # Докачка второй модели не должна сама запускаться.
+                self.assertEqual(low.progress, 0.0)
+                self.assertTrue(service.incomplete_entries())
+            finally:
+                service.store.close()
+
+    def test_heal_unknown_release_raises(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            service = ApplicationService(data_dir=tmp)
+            try:
+                with self.assertRaises(RuntimeError):
+                    service.heal_incomplete("local/missing")
+            finally:
+                service.store.close()
+
+
+class GenerationSchedulerTests(unittest.TestCase):
+    """Очередь генерации: приоритет, FIFO, лимит сессии и отмена."""
+
+    @staticmethod
+    def _wait_for(predicate, timeout: float = 3.0) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return
+            time.sleep(0.01)
+        raise AssertionError("timeout waiting for scheduler state")
+
+    def test_priority_then_fifo(self) -> None:
+        from torr_ai.inference.scheduler import GenerationScheduler
+
+        scheduler = GenerationScheduler(max_concurrent=1, max_per_session=1)
+        self.assertTrue(scheduler.acquire("main", 5))
+        order: list[str] = []
+
+        def worker(session_id: str, priority: int) -> None:
+            acquired = scheduler.acquire(session_id, priority)
+            try:
+                if acquired:
+                    order.append(session_id)
+                    time.sleep(0.02)
+            finally:
+                if acquired:
+                    scheduler.release(session_id)
+
+        threads: list[threading.Thread] = []
+        try:
+            for position, (session_id, priority) in enumerate(
+                (("first", 5), ("second", 5), ("urgent", 9)), start=1
+            ):
+                thread = threading.Thread(
+                    target=worker, args=(session_id, priority)
+                )
+                thread.start()
+                threads.append(thread)
+                self._wait_for(lambda: scheduler.waiting() >= position)
+        finally:
+            scheduler.release("main")
+
+        for thread in threads:
+            thread.join(5.0)
+            self.assertFalse(thread.is_alive())
+        self.assertEqual(order, ["urgent", "first", "second"])
+
+    def test_per_session_limit_is_fair(self) -> None:
+        from torr_ai.inference.scheduler import GenerationScheduler
+
+        scheduler = GenerationScheduler(max_concurrent=4, max_per_session=1)
+        self.assertTrue(scheduler.acquire("a", 5))
+        second_a: list[bool] = []
+        thread = threading.Thread(
+            target=lambda: second_a.append(scheduler.acquire("a", 5))
+        )
+        thread.start()
+        try:
+            self._wait_for(lambda: scheduler.waiting() == 1)
+            # Другая сессия не должна ждать за второй запрос той же сессии.
+            self.assertTrue(scheduler.acquire("b", 5))
+            self.assertEqual(scheduler.running, 2)
+            scheduler.release("b")
+            self.assertEqual(second_a, [])
+            scheduler.release("a")
+            thread.join(5.0)
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(second_a, [True])
+        finally:
+            if thread.is_alive():
+                scheduler.release("a")
+                thread.join(1.0)
+
+    def test_waiting_request_can_be_cancelled(self) -> None:
+        from torr_ai.inference.scheduler import GenerationScheduler
+
+        scheduler = GenerationScheduler(max_concurrent=1, max_per_session=1)
+        self.assertTrue(scheduler.acquire("main", 5))
+        cancel = threading.Event()
+        result: list[bool] = []
+        thread = threading.Thread(
+            target=lambda: result.append(scheduler.acquire("waiting", 5, cancel))
+        )
+        thread.start()
+        try:
+            self._wait_for(lambda: scheduler.waiting() == 1)
+            cancel.set()
+            thread.join(5.0)
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(result, [False])
+            self.assertEqual(scheduler.waiting(), 0)
+        finally:
+            scheduler.release("main")
+
+    def test_disabled_queue_starts_everything(self) -> None:
+        from torr_ai.inference.scheduler import GenerationScheduler
+
+        scheduler = GenerationScheduler(
+            max_concurrent=1, max_per_session=1, enabled=False
+        )
+        self.assertTrue(scheduler.acquire("same", 5))
+        self.assertTrue(scheduler.acquire("same", 5))
+        self.assertEqual(scheduler.running, 2)
+        scheduler.release("same")
+        scheduler.release("same")
+        self.assertEqual(scheduler.running, 0)
+
+
+class LayerNodeConcurrencyTests(unittest.TestCase):
+    """Одновременные RPC на узел слоёв ограничены семафором."""
+
+    def test_rpc_slots_are_limited(self) -> None:
+        from torr_ai.inference.node import LayerNodeServer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Settings(
+                data_dir=tmp,
+                max_remote_layer_concurrency=1,
+                remote_layer_timeout_ms=10,
+            )
+            node = LayerNodeServer(settings, "node", {})
+            with node._slot() as first:
+                self.assertTrue(first)
+                started = time.monotonic()
+                with node._slot() as second:
+                    self.assertFalse(second)
+                self.assertGreaterEqual(time.monotonic() - started, 0.9)
+            with node._slot() as third:
+                self.assertTrue(third)
+
+
+if __name__ == "__main__":
+    unittest.main()
+

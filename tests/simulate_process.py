@@ -1,0 +1,602 @@
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import shutil
+import tempfile
+import threading
+import time
+import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from torr_ai.app.service import ApplicationService
+from torr_ai.app.settings_store import SettingsStore
+from torr_ai.core.models import ChatParams, Manifest, ModelStatus, PieceStatus, Settings
+from torr_ai.storage.cache import build_synthetic_layer_map
+from torr_ai.trust.signing import sign_manifest
+
+
+def wait_until(predicate, timeout=30.0, step=0.1, label="condition"):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = predicate()
+        if value:
+            return value
+        time.sleep(step)
+    raise AssertionError(f"timeout waiting for {label}")
+
+
+class FakeOpenAIHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def do_GET(self):
+        if self.path.rstrip("/").endswith("/models"):
+            body = json.dumps(
+                {
+                    "data": [
+                        {
+                            "id": "fake-model",
+                            "input_modalities": ["text", "image"],
+                            "output_modalities": ["text"],
+                        }
+                    ]
+                }
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.send_error(404)
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        _ = self.rfile.read(length)
+        if self.path.rstrip("/").endswith("/chat/completions"):
+            chunks = [
+                b'data: {"choices":[{"delta":{"content":"ok "}}]}\n\n',
+                b'data: {"choices":[{"delta":{"content":"from fake runtime"}}]}\n\n',
+                b"data: [DONE]\n\n",
+            ]
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            for chunk in chunks:
+                self.wfile.write(chunk)
+                self.wfile.flush()
+                time.sleep(0.05)
+            return
+        self.send_error(404)
+
+
+def make_service(tmp: str, **overrides):
+    params = dict(
+        data_dir=tmp,
+        use_real_libtorrent=False,
+        layer_node_enabled=False,
+        layer_node_dht=False,
+        discovery_enabled=False,
+        reputation_gossip_enabled=False,
+        api_enabled=False,
+        webseeds_enabled=False,
+        inference_mode="demo",
+    )
+    params.update(overrides)
+    config = Settings(**params)
+    SettingsStore(Path(tmp) / "settings.json").save(config)
+    service = ApplicationService(data_dir=tmp)
+    service.start()
+    return service
+
+
+def collect_chat(service, release_id, prompt, task="chat", timeout=60):
+    session = service.store.create_session(f"sim-{task}", release_id=release_id)
+    entry = service.entry(release_id)
+    chunks = []
+    done = threading.Event()
+
+    def on_chunk(chunk):
+        chunks.append(chunk)
+        if chunk.done or chunk.stats:
+            done.set()
+
+    service.gateway.stream(session, prompt, entry, service.inference_peers(entry), on_chunk, task=task)
+    ok = done.wait(timeout=timeout)
+    text = "".join(c.text for c in chunks)
+    return ok, text, chunks, session
+
+
+def main():
+    failures = []
+
+    def check(name, fn):
+        try:
+            fn()
+            print(f"[OK] {name}")
+        except Exception as exc:
+            failures.append((name, exc))
+            print(f"[FAIL] {name}: {exc}")
+
+    # 1) Demo mode end-to-end
+    def demo_flow():
+        tmp = tempfile.mkdtemp(prefix="torrai-sim-demo-")
+        try:
+            service = make_service(tmp, inference_mode="demo")
+            try:
+                wait_until(lambda: service.entries, label="demo entry")
+                entry = service.entries[0]
+                wait_until(lambda: entry.progress >= 0.999, label="demo ready")
+                ok, text, _, _ = collect_chat(service, entry.id, "Привет, проверь работу чата")
+                assert ok, "chat did not finish"
+                assert "ошибка" not in text.lower(), text[:200]
+                assert text.strip(), "empty chat response"
+            finally:
+                service.shutdown()
+                service.store.close()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    check("demo chat flow", demo_flow)
+
+    # 2) OpenAI-compatible fake server flow
+    def openai_flow():
+        server = ThreadingHTTPServer(("127.0.0.1", 0), FakeOpenAIHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        tmp = tempfile.mkdtemp(prefix="torrai-sim-openai-")
+        try:
+            base = f"http://127.0.0.1:{server.server_address[1]}/v1"
+            service = make_service(
+                tmp,
+                inference_mode="openai",
+                inference_base_url=base,
+                inference_model="fake-model",
+                runtime_request_timeout_ms=30_000,
+            )
+            try:
+                wait_until(lambda: service.entries, label="entry")
+                entry = service.entries[0]
+                ok, text, _, _ = collect_chat(service, entry.id, "ping")
+                assert ok, "openai chat did not finish"
+                assert "ok from fake runtime" in text, text
+            finally:
+                service.shutdown()
+                service.store.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    check("openai-compatible chat flow", openai_flow)
+
+    # 3) Add custom torrent-like manifest, publish, seed gating
+    def add_publish_flow():
+        tmp = tempfile.mkdtemp(prefix="torrai-sim-publish-")
+        try:
+            service = make_service(tmp, inference_mode="demo")
+            try:
+                manifest = Manifest(
+                    release_id="local/sim-bundle",
+                    name="Sim Bundle",
+                    family="bundle",
+                    total_size=1024 * 1024,
+                    piece_size=256 * 1024,
+                    files=[{"path": "weights/model.gguf", "size": 1024 * 1024, "priority": 5, "piece_start": 0, "piece_end": 3}],
+                    layers=build_synthetic_layer_map(1024 * 1024, 256 * 1024, 4),
+                )
+                manifest = Manifest.from_dict(manifest.to_dict())  # normalize
+                manifest = sign_manifest(manifest, service.signer)
+                entry = service.add_torrent(manifest, initial_progress=1.0)
+                for i in range(len(entry.pieces)):
+                    entry.pieces[i] = PieceStatus.VERIFIED
+                entry.progress = 1.0
+                service.store.save_torrent(entry)
+                path = service.seed_from_cache(entry.id)
+                assert Path(path).exists(), path
+                published = service.publish_release(entry.id)
+                assert published.files[0].sha256, "file hash missing"
+                assert all(layer.sha256 for layer in published.layers), "layer hashes missing"
+            finally:
+                service.shutdown()
+                service.store.close()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    check("add/publish/seed flow", add_publish_flow)
+
+    # 4) Bundle pack flow: model + agent code
+    def bundle_flow():
+        tmp = tempfile.mkdtemp(prefix="torrai-sim-bundle-")
+        try:
+            source = Path(tmp) / "bundle-src"
+            model = source / "model.gguf"
+            model.parent.mkdir(parents=True)
+            model.write_bytes(bytes(range(256)) * 4096)
+            agent = source / "agent-code"
+            agent.mkdir()
+            (agent / "agent.py").write_text("print('hello from agent')\n", encoding="utf-8")
+            (agent / "config.json").write_text('{"name": "sim"}\n', encoding="utf-8")
+            (agent / ".env").write_text("SECRET=1\n", encoding="utf-8")
+            cache = agent / "__pycache__"
+            cache.mkdir()
+            (cache / "agent.pyc").write_bytes(b"junk")
+
+            service = make_service(tmp, inference_mode="demo")
+            try:
+                entry = service.pack_bundle(
+                    release_id="local/sim-bundle-agent",
+                    name="Sim Bundle + Agent",
+                    model_path=model,
+                    agent_path=agent,
+                    piece_mb=1,
+                    layers=4,
+                )
+                manifest = entry.manifest
+                assert manifest.kind == "bundle", manifest.kind
+                assert [item.kind for item in manifest.components] == ["model", "agent"]
+                paths = {item.path for item in manifest.files}
+                assert "model/model.gguf" in paths, paths
+                assert "agent/agent.py" in paths, paths
+                assert "agent/.env" not in paths, paths
+                assert "agent/__pycache__/agent.pyc" not in paths, paths
+                assert manifest.piece_hashes, "piece hashes missing"
+                assert all(layer.sha256 for layer in manifest.layers), "layer hashes missing"
+                ok, errors = service.verify_pieces(entry.id)
+                assert ok, errors
+                torrent_file = service.storage.torrent_path(entry.id)
+                assert torrent_file.exists(), torrent_file
+                from torr_ai.swarm.bep19 import torrent_summary
+
+                summary = torrent_summary(torrent_file.read_bytes())
+                assert summary.infohash == manifest.infohash, summary.infohash
+                assert summary.total_size == manifest.total_size, summary.total_size
+                assert len(summary.piece_hashes) == len(manifest.piece_hashes)
+                assert service.seed_from_cache(entry.id)
+                published = service.publish_release(entry.id)
+                assert published.components[0].sha256 == manifest.components[0].sha256
+                ok, text, _, _ = collect_chat(
+                    service, entry.id, "Проверь бандл модели и агента"
+                )
+                assert ok, "bundle chat did not finish"
+                assert "ошибка" not in text.lower(), text[:200]
+                assert text.strip(), "empty bundle chat response"
+            finally:
+                service.shutdown()
+                service.store.close()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    check("bundle pack/seed/publish/chat flow", bundle_flow)
+
+    # 5) DHT layer download simulation
+    def dht_download_flow():
+        from torr_ai.core.events import EventBus
+        from torr_ai.inference.node import LayerNodeServer, LayerSource, RemoteLayerClient, layer_sha256
+        from torr_ai.swarm.dht import DhtLayerDiscovery, FakeDhtSession
+        from torr_ai.swarm.discovery import LayerDiscovery
+
+        tmp = tempfile.mkdtemp(prefix="torrai-sim-dht-")
+        try:
+            service = make_service(tmp, inference_mode="demo")
+            try:
+                manifest = Manifest(
+                    release_id="local/dht-sim",
+                    name="DHT sim",
+                    total_size=4 * 1024 * 1024,
+                    piece_size=1024 * 1024,
+                    files=[{"path": "model.gguf", "size": 4 * 1024 * 1024, "priority": 5, "piece_start": 0, "piece_end": 3}],
+                    layers=build_synthetic_layer_map(4 * 1024 * 1024, 1024 * 1024, 4),
+                )
+                manifest = Manifest.from_dict(manifest.to_dict())
+                for layer in manifest.layers:
+                    layer.sha256 = layer_sha256(manifest.release_id, layer)
+                manifest = sign_manifest(manifest, service.signer)
+
+                server = LayerNodeServer(
+                    Settings(mesh_secret="sim", layer_node_tls=False, data_dir=tmp),
+                    "alice",
+                    {manifest.release_id: LayerSource(manifest)},
+                )
+                server.start(port=0)
+                try:
+                    session = FakeDhtSession()
+                    publisher = DhtLayerDiscovery(
+                        Settings(mesh_secret="sim", layer_node_tls=False),
+                        LayerDiscovery(
+                            Settings(mesh_secret="sim", layer_node_tls=False),
+                            node_id="alice",
+                            external_host="127.0.0.1",
+                        ),
+                        EventBus(),
+                        session=session,
+                    )
+                    publisher.publish(
+                        manifest.release_id,
+                        [layer.index for layer in manifest.layers],
+                        server.server.server_address[1],
+                        tls=False,
+                        immediate=True,
+                    )
+
+                    service.dht.set_session(session)
+                    service.settings.mesh_secret = "sim"
+                    service.settings.layer_node_tls = False
+                    service.settings.layer_node_dht = True
+                    service.dht.refresh_keys()
+                    service.remote_layers = RemoteLayerClient(
+                        service.settings, service.ledger, observer_key=service.observer_key
+                    )
+
+                    entry = service.add_torrent(manifest)
+                    fetched = service.download_from_dht(entry, max_layers=2, refresh=True)
+                    assert fetched, "no layers fetched from dht"
+                    assert entry.layers_ready >= 1, f"layers_ready={entry.layers_ready}"
+                finally:
+                    server.stop()
+            finally:
+                service.shutdown()
+                service.store.close()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    check("dht layer download flow", dht_download_flow)
+
+    # 6) Agent code by URL with mandatory SHA-256
+    def agent_url_flow():
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("agent/agent.py", "print('remote agent')\n")
+            archive.writestr("agent/config.json", '{"name": "sim"}\n')
+        payload = buffer.getvalue()
+        digest = hashlib.sha256(payload).hexdigest()
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, fmt, *args):
+                pass
+
+            def do_GET(self):
+                if self.path.split("?", 1)[0] != "/agent.zip":
+                    self.send_error(404)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/zip")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        tmp = tempfile.mkdtemp(prefix="torrai-sim-agent-url-")
+        try:
+            model = Path(tmp) / "model.gguf"
+            model.write_bytes(bytes(range(256)) * 4096)
+            service = make_service(tmp, inference_mode="demo")
+            try:
+                url = f"http://127.0.0.1:{server.server_address[1]}/agent.zip"
+                entry = service.pack_bundle(
+                    release_id="local/sim-agent-url",
+                    name="Sim Agent URL",
+                    model_path=model,
+                    agent_path="",
+                    agent_url=url,
+                    agent_sha256=digest,
+                    piece_mb=1,
+                    layers=4,
+                )
+                manifest = entry.manifest
+                agent = manifest.components[1]
+                assert agent.source_url == url, agent.source_url
+                assert agent.archive_sha256 == digest, agent.archive_sha256
+                paths = {item.path for item in manifest.files}
+                assert any(path.endswith("agent/agent.py") for path in paths), paths
+                ok, errors = service.verify_pieces(entry.id)
+                assert ok, errors
+            finally:
+                service.shutdown()
+                service.store.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    check("agent URL fetch/verify/pack flow", agent_url_flow)
+
+    # 7) Download queue with manual priority and user pause
+    def download_queue_flow():
+        tmp = tempfile.mkdtemp(prefix="torrai-sim-queue-")
+        try:
+            service = make_service(
+                tmp,
+                inference_mode="demo",
+                max_active_downloads=1,
+                download_limit_kbps=64,
+            )
+            try:
+                wait_until(lambda: service.entries, label="demo entry")
+
+                def add(release_id, priority):
+                    manifest = Manifest(
+                        release_id=release_id,
+                        name=release_id,
+                        total_size=64 * 1024 * 1024,
+                        piece_size=1024 * 1024,
+                        files=[
+                            {
+                                "path": "model.gguf",
+                                "size": 64 * 1024 * 1024,
+                                "priority": 5,
+                                "piece_start": 0,
+                                "piece_end": 63,
+                            }
+                        ],
+                        layers=build_synthetic_layer_map(
+                            64 * 1024 * 1024, 1024 * 1024, 8
+                        ),
+                    )
+                    manifest = Manifest.from_dict(manifest.to_dict())
+                    manifest = sign_manifest(manifest, service.signer)
+                    return service.add_torrent(
+                        manifest, initial_progress=0.0, priority=priority
+                    )
+
+                low = add("local/sim-queue-low", 1)
+                high = add("local/sim-queue-high", 9)
+                assert low.status == ModelStatus.QUEUED, low.status
+                assert high.status != ModelStatus.QUEUED, high.status
+
+                service.set_torrent_priority(low.id, 9)
+                assert low.status != ModelStatus.QUEUED, low.status
+                assert high.status == ModelStatus.QUEUED, high.status
+
+                service.set_torrent_priority(low.id, 1)
+                assert low.status == ModelStatus.QUEUED, low.status
+                assert high.status != ModelStatus.QUEUED, high.status
+
+                service.pause(high.id)
+                assert service.entry(high.id).status == ModelStatus.PAUSED
+                service.set_torrent_priority(high.id, 9)
+                assert service.entry(high.id).status == ModelStatus.PAUSED
+            finally:
+                service.shutdown()
+                service.store.close()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    check("download queue/priority flow", download_queue_flow)
+
+    # 8) Generation scheduler: priority, FIFO and cancel
+    def generation_queue_flow():
+        from torr_ai.inference.scheduler import GenerationScheduler
+
+        scheduler = GenerationScheduler(max_concurrent=1, max_per_session=1)
+        assert scheduler.acquire("main", 5)
+        order = []
+
+        def worker(session_id, priority):
+            acquired = scheduler.acquire(session_id, priority)
+            try:
+                if acquired:
+                    order.append(session_id)
+                    time.sleep(0.02)
+            finally:
+                if acquired:
+                    scheduler.release(session_id)
+
+        threads = []
+        try:
+            for session_id, priority in (("first", 5), ("urgent", 9)):
+                thread = threading.Thread(
+                    target=worker, args=(session_id, priority)
+                )
+                thread.start()
+                threads.append(thread)
+                wait_until(
+                    lambda: scheduler.waiting() >= len(threads),
+                    label="scheduler queue",
+                )
+        finally:
+            scheduler.release("main")
+        for thread in threads:
+            thread.join(timeout=5)
+            assert not thread.is_alive(), "scheduler worker stuck"
+        assert order == ["urgent", "first"], order
+
+        assert scheduler.acquire("main", 5)
+        cancel = threading.Event()
+        result = []
+        thread = threading.Thread(
+            target=lambda: result.append(scheduler.acquire("waiting", 5, cancel))
+        )
+        thread.start()
+        try:
+            wait_until(
+                lambda: scheduler.waiting() == 1, label="scheduler cancel queue"
+            )
+            cancel.set()
+            thread.join(timeout=5)
+            assert not thread.is_alive(), "cancelled request stuck"
+            assert result == [False], result
+        finally:
+            scheduler.release("main")
+
+    check("generation scheduler flow", generation_queue_flow)
+
+    # 9) Incomplete models helper: list + heal through web-seed/DHT
+    def incomplete_help_flow():
+        tmp = tempfile.mkdtemp(prefix="torrai-sim-heal-")
+        try:
+            service = make_service(tmp, inference_mode="demo")
+            try:
+                manifest = Manifest(
+                    release_id="local/sim-heal",
+                    name="Sim Heal",
+                    total_size=4 * 1024 * 1024,
+                    piece_size=1024 * 1024,
+                    files=[
+                        {
+                            "path": "model.gguf",
+                            "size": 4 * 1024 * 1024,
+                            "priority": 5,
+                            "piece_start": 0,
+                            "piece_end": 3,
+                        }
+                    ],
+                    layers=build_synthetic_layer_map(
+                        4 * 1024 * 1024, 1024 * 1024, 4
+                    ),
+                )
+                manifest = Manifest.from_dict(manifest.to_dict())
+                manifest = sign_manifest(manifest, service.signer)
+                entry = service.add_torrent(manifest, initial_progress=0.0)
+                assert entry.id in [
+                    item.id for item in service.incomplete_entries()
+                ], "incomplete model not listed"
+
+                def fake_web(entry, max_layers=4):
+                    entry.pieces[0] = PieceStatus.VERIFIED
+                    entry.downloaded = entry.manifest.piece_size
+                    entry.progress = 0.25
+                    return [0]
+
+                def fake_dht(entry, max_layers=8, *, refresh=False):
+                    entry.pieces[1] = PieceStatus.VERIFIED
+                    entry.downloaded = 2 * entry.manifest.piece_size
+                    entry.progress = 0.5
+                    return [1]
+
+                service.download_from_webseeds = fake_web
+                service.download_from_dht = fake_dht
+                result = service.heal_incomplete(entry.id, max_layers=2)
+                assert result["webseed_layers"] == [0], result
+                assert result["dht_layers"] == [1], result
+                assert result["missing_pieces"] == 2, result
+                assert entry.progress == 0.5, entry.progress
+            finally:
+                service.shutdown()
+                service.store.close()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    check("incomplete model help flow", incomplete_help_flow)
+
+    if failures:
+        print(f"\n{len(failures)} failure(s)")
+        for name, exc in failures:
+            print(f"- {name}: {exc}")
+        raise SystemExit(1)
+    print("\nAll simulation flows passed")
+
+
+if __name__ == "__main__":
+    main()

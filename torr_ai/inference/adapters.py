@@ -1,0 +1,636 @@
+"""Runtime adapters: demo stream, OpenAI-compatible HTTP, distributed RPC, runtime lifecycle."""
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import re
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from collections.abc import Iterator
+from dataclasses import dataclass
+
+from ..core.autoconfig import llama_server_args
+from ..core.models import ChatMessage, ChatParams, GenerationStats, RouteHop, Settings
+from ..core.multimodal import (
+    ChatAttachment,
+    MediaKind,
+    attachment_to_content_part,
+    make_demo_audio,
+    make_demo_image,
+    prompt_with_attachments,
+)
+from .node import KVState, MAX_KV_TOKENS, RemoteLayerClient, layer_transform_with_kv
+
+
+@dataclass
+class GenerationChunk:
+    text: str
+    done: bool = False
+    stats: GenerationStats | None = None
+    media: list[ChatAttachment] | None = None
+
+
+class BaseAdapter:
+    def stream(
+        self,
+        prompt: str,
+        params: ChatParams,
+        settings: Settings,
+        cancel: threading.Event,
+        route: list[RouteHop],
+        plan=None,
+        attachments: list[ChatAttachment] | None = None,
+        task: str = "chat",
+        history: list[ChatMessage] | None = None,
+    ) -> Iterator[GenerationChunk]:
+        raise NotImplementedError
+
+    def close(self) -> None:
+        pass
+
+
+class DemoAdapter(BaseAdapter):
+    """Deterministic offline generator so the full chat flow works without weights."""
+
+    def stream(
+        self,
+        prompt,
+        params,
+        settings,
+        cancel,
+        route,
+        plan=None,
+        attachments=None,
+        task="chat",
+        history=None,
+    ):
+        started = time.perf_counter()
+        request_text = prompt_with_attachments(prompt, attachments)
+        if task == "image":
+            yield GenerationChunk(
+                text="Демо-режим: сгенерирована тестовая картинка.",
+                done=True,
+                stats=GenerationStats(tokens=0, route=list(route)),
+                media=[
+                    ChatAttachment(
+                        MediaKind.IMAGE,
+                        "torr-ai-demo.png",
+                        "image/png",
+                        data=make_demo_image(request_text),
+                    )
+                ],
+            )
+            return
+        if task == "audio":
+            yield GenerationChunk(
+                text="Демо-режим: сгенерирован тестовый звуковой файл.",
+                done=True,
+                stats=GenerationStats(tokens=0, route=list(route)),
+                media=[
+                    ChatAttachment(
+                        MediaKind.AUDIO,
+                        "torr-ai-demo.wav",
+                        "audio/wav",
+                        data=make_demo_audio(),
+                    )
+                ],
+            )
+            return
+        if task == "transcribe":
+            names = ", ".join(item.name for item in attachments or []) or "аудиофайл"
+            yield GenerationChunk(
+                text=f"Демо-режим: транскрипция «{names}» недоступна без модели распознавания речи.",
+                done=True,
+                stats=GenerationStats(tokens=0, route=list(route)),
+            )
+            return
+        prefill_ms = int(min(len(request_text), params.context) * 0.55) + 80
+        ttft_ms = prefill_ms + min(len(route) * 12, 500)
+        time.sleep(min(ttft_ms, 1200) / 1000.0)
+        if cancel.is_set():
+            return
+        answer = self._answer(request_text)
+        words = answer.replace("\n", " \n ").split(" ")
+        delay = 1.0 / max(settings.demo_tokens_per_sec, 1.0)
+        emitted = 0
+        generation_started = time.perf_counter()
+        for word in words:
+            if cancel.is_set():
+                break
+            if word:
+                emitted += 1
+                yield GenerationChunk(text=word + " ")
+            time.sleep(delay)
+        elapsed = time.perf_counter() - generation_started
+        yield GenerationChunk(
+            text="",
+            done=True,
+            stats=GenerationStats(
+                ttft_ms=ttft_ms,
+                prefill_ms=prefill_ms,
+                tokens=emitted,
+                tokens_per_sec=emitted / max(elapsed, 0.001),
+                route=list(route),
+            ),
+        )
+
+    @staticmethod
+    def _answer(prompt: str) -> str:
+        text = prompt.strip()
+        if not text:
+            return "Привет! Я TorrAi. Задай вопрос, и я отвечу, используя модель из торрент-сети."
+        if "?" in text or text.endswith("?"):
+            return (
+                "Коротко: я работаю с моделью, загруженной через распределённую сеть. "
+                "Слои модели разбиты на куски, как в торренте: часть хранится локально, "
+                "часть может держать соседний узел. Пока все критические слои доступны, "
+                "генерация идёт потоково, и в панели видно, какой узел обработал каждый диапазон. "
+                "Если узел исчезнет, генерация остановится, а не вернёт искажённый ответ."
+            )
+        return (
+            "Принял. Я собрал ответ по локальной модели из торрент-релиза: "
+            f"запрос «{text[:70]}» обработан с распределёнными слоями. "
+            "Можешь открыть вкладку «Инференс», чтобы увидеть маршрут слоёв и скорость в токенах в секунду."
+        )
+
+
+class OpenAICompatAdapter(BaseAdapter):
+    """Streaming SSE client for llama.cpp / Ollama / OpenAI-compatible multimodal APIs."""
+
+    def __init__(self, base_url: str, model: str, api_key: str = "") -> None:
+        self.base_url = base_url.rstrip("/")
+        self.model = model
+        self.api_key = api_key
+
+    # ---------- request helpers ----------
+    def _headers(self, content_type: str = "application/json") -> dict[str, str]:
+        return {
+            "Content-Type": content_type,
+            "Authorization": f"Bearer {self.api_key or 'local'}",
+        }
+
+    def _url(self, path: str) -> str:
+        return f"{self.base_url}/{path.lstrip('/')}"
+
+    def _timeout(self, settings: Settings) -> float:
+        timeout_ms = int(getattr(settings, "runtime_request_timeout_ms", 0) or 0)
+        if timeout_ms > 0:
+            return max(30.0, timeout_ms / 1000.0)
+        # Совместимость со старыми settings.json, где поля ещё нет.
+        return settings.remote_layer_timeout_ms / 1000.0 + 30
+
+    def _is_own_api(self, settings: Settings) -> bool:
+        """Не дать adapter'у вызвать собственный API TorrAi и зациклиться."""
+        try:
+            parsed = urllib.parse.urlparse(self.base_url)
+        except ValueError:
+            return False
+        host = (parsed.hostname or "").lower()
+        if host not in ("127.0.0.1", "localhost", "::1"):
+            return False
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        return (
+            bool(getattr(settings, "api_enabled", True))
+            and port == int(getattr(settings, "api_port", 8080))
+        )
+
+    def _request_bytes(self, path: str, data: bytes, settings: Settings, content_type: str = "application/json") -> bytes:
+        request = urllib.request.Request(
+            self._url(path), data=data, headers=self._headers(content_type), method="POST"
+        )
+        with urllib.request.urlopen(request, timeout=self._timeout(settings)) as response:
+            return response.read()
+
+    def _request_json(self, path: str, payload: dict, settings: Settings) -> dict:
+        raw = self._request_bytes(path, json.dumps(payload).encode("utf-8"), settings)
+        try:
+            return json.loads(raw.decode("utf-8", "replace"))
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"некорректный JSON от рантайма: {exc}") from exc
+
+    @staticmethod
+    def _content(text: str, attachments: list[ChatAttachment] | None) -> object:
+        if not attachments:
+            return text
+        parts: list[dict] = [{"type": "text", "text": text or " "}]
+        parts.extend(attachment_to_content_part(item) for item in attachments)
+        return parts
+
+    def _messages(
+        self,
+        prompt: str,
+        params: ChatParams,
+        attachments: list[ChatAttachment] | None,
+        history: list[ChatMessage] | None,
+    ) -> list[dict]:
+        messages: list[dict] = [{"role": "system", "content": params.system_prompt}]
+        for message in (history or [])[-24:]:
+            role = message.role if message.role in ("user", "assistant", "system") else "user"
+            messages.append(
+                {"role": role, "content": self._content(message.content, message.attachments if role == "user" else None)}
+            )
+        messages.append({"role": "user", "content": self._content(prompt, attachments)})
+        return messages
+
+    # ---------- generation tasks ----------
+    def _generate_image(
+        self, prompt: str, params: ChatParams, settings: Settings, route: list[RouteHop], cancel
+    ) -> Iterator[GenerationChunk]:
+        model = settings.generation_model or self.model
+        payload = {
+            "model": model,
+            "prompt": prompt,
+            "n": 1,
+            "size": "1024x1024",
+            "response_format": "b64_json",
+        }
+        data = self._request_json("images/generations", payload, settings)
+        if cancel.is_set():
+            return
+        item = (data.get("data") or [{}])[0]
+        raw = b""
+        name = "generated.png"
+        mime = "image/png"
+        if item.get("b64_json"):
+            try:
+                raw = base64.b64decode(item["b64_json"])
+            except (ValueError, TypeError):
+                raw = b""
+        elif item.get("url"):
+            url = str(item["url"])
+            with urllib.request.urlopen(url, timeout=self._timeout(settings)) as response:
+                raw = response.read()
+                mime = response.headers.get("Content-Type", mime).split(";")[0]
+            name = url.split("?")[0].rsplit("/", 1)[-1] or name
+        if not raw:
+            yield GenerationChunk(text="\n[рантайм не вернул изображение]", done=True)
+            return
+        if "." not in name or len(name) > 60:
+            name = "generated.png"
+        yield GenerationChunk(
+            text="Изображение сгенерировано.",
+            done=True,
+            stats=GenerationStats(tokens=0, route=list(route)),
+            media=[ChatAttachment(MediaKind.IMAGE, name, mime, data=raw)],
+        )
+
+    def _generate_audio(
+        self, prompt: str, settings: Settings, route: list[RouteHop], cancel
+    ) -> Iterator[GenerationChunk]:
+        payload = {
+            "model": settings.generation_model or self.model,
+            "input": prompt or " ",
+            "voice": "alloy",
+            "response_format": "mp3",
+        }
+        raw = self._request_bytes("audio/speech", json.dumps(payload).encode("utf-8"), settings)
+        if cancel.is_set() or not raw:
+            return
+        yield GenerationChunk(
+            text="Аудио сгенерировано.",
+            done=True,
+            stats=GenerationStats(tokens=0, route=list(route)),
+            media=[ChatAttachment(MediaKind.AUDIO, "generated.mp3", "audio/mpeg", data=raw)],
+        )
+
+    def _transcribe(
+        self, attachments: list[ChatAttachment] | None, settings: Settings, route: list[RouteHop], cancel
+    ) -> Iterator[GenerationChunk]:
+        audio = next((item for item in (attachments or []) if item.kind == MediaKind.AUDIO), None)
+        if audio is None:
+            yield GenerationChunk(text="\n[прикрепите аудиофайл для транскрипции]", done=True)
+            return
+        payload_bytes = audio.read_bytes()
+        boundary = "----torr-ai-" + uuid.uuid4().hex
+        fmt = audio.suffix.lstrip(".") or "wav"
+        body = b"".join(
+            (
+                f"--{boundary}\r\n".encode(),
+                b'Content-Disposition: form-data; name="model"\r\n\r\n',
+                (settings.generation_model or self.model).encode("utf-8"),
+                b"\r\n",
+                f"--{boundary}\r\n".encode(),
+                f'Content-Disposition: form-data; name="file"; filename="audio.{fmt}"\r\n'.encode("utf-8"),
+                f"Content-Type: {audio.mime or 'application/octet-stream'}\r\n\r\n".encode(),
+                payload_bytes,
+                b"\r\n",
+                f"--{boundary}--\r\n".encode(),
+            )
+        )
+        data = json.loads(
+            self._request_bytes(
+                "audio/transcriptions", body, settings, f"multipart/form-data; boundary={boundary}"
+            ).decode("utf-8", "replace")
+        )
+        if cancel.is_set():
+            return
+        yield GenerationChunk(
+            text=str(data.get("text") or ""),
+            done=True,
+            stats=GenerationStats(tokens=0, route=list(route)),
+        )
+
+    # ---------- main stream ----------
+    def stream(
+        self,
+        prompt,
+        params,
+        settings,
+        cancel,
+        route,
+        plan=None,
+        attachments=None,
+        task="chat",
+        history=None,
+    ):
+        started = time.perf_counter()
+        try:
+            if self._is_own_api(settings):
+                yield GenerationChunk(
+                    text=(
+                        "[ошибка рантайма: Base URL указывает на собственный API TorrAi "
+                        f"({settings.api_host}:{settings.api_port}), запрос зациклился. "
+                        "Укажите внешний llama-server/Ollama/OpenAI endpoint или "
+                        "переключите режим на demo/distributed.]"
+                    ),
+                    done=True,
+                )
+                return
+            if task == "image":
+                yield from self._generate_image(prompt, params, settings, route, cancel)
+                return
+            if task == "audio":
+                yield from self._generate_audio(prompt, settings, route, cancel)
+                return
+            if task == "transcribe":
+                yield from self._transcribe(attachments, settings, route, cancel)
+                return
+            body = json.dumps(
+                {
+                    "model": self.model,
+                    "messages": self._messages(prompt, params, attachments, history),
+                    "temperature": params.temperature,
+                    "top_p": params.top_p,
+                    "max_tokens": params.max_tokens,
+                    "stream": True,
+                }
+            ).encode("utf-8")
+            request = urllib.request.Request(
+                self._url("chat/completions"),
+                data=body,
+                headers=self._headers(),
+            )
+            tokens = 0
+            first_token_ms = 0
+            with urllib.request.urlopen(request, timeout=self._timeout(settings)) as response:
+                for raw in response:
+                    if cancel.is_set():
+                        break
+                    line = raw.decode("utf-8", "replace").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    payload = line[5:].strip()
+                    if payload == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(payload)
+                    except json.JSONDecodeError:
+                        continue
+                    delta = chunk.get("choices", [{}])[0].get("delta", {}).get("content", "")
+                    if isinstance(delta, list):
+                        delta = "".join(
+                            str(part.get("text", "")) for part in delta if isinstance(part, dict)
+                        )
+                    if delta:
+                        if not tokens:
+                            first_token_ms = int((time.perf_counter() - started) * 1000)
+                        tokens += 1
+                        yield GenerationChunk(text=str(delta))
+        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError, ValueError) as exc:
+            hint = ""
+            if "timed out" in str(exc).lower():
+                hint = (
+                    f" (ожидание {self._timeout(settings):.0f} с до {self._url('chat/completions')}; "
+                    "проверьте, что сервер запущен, модель загружена, Base URL/имя модели верны, "
+                    "или увеличьте «Таймаут рантайма» в дополнительных настройках)"
+                )
+            yield GenerationChunk(text=f"\n[ошибка рантайма: {exc}{hint}]", done=True)
+            return
+        elapsed = time.perf_counter() - started
+        yield GenerationChunk(
+            text="",
+            done=True,
+            stats=GenerationStats(
+                ttft_ms=first_token_ms,
+                prefill_ms=max(first_token_ms - 40, 0),
+                tokens=tokens,
+                tokens_per_sec=tokens / max(elapsed, 0.001),
+                route=list(route),
+            ),
+        )
+
+
+class DistributedAdapter(BaseAdapter):
+    """Deterministic distributed forward: local layers locally, remote layers via signed RPC.
+
+    This is a protocol-level stand-in: each layer applies a deterministic transform
+    to a small activation vector. Replacing ``layer_transform`` with real tensor code
+    keeps the HMAC/RPC/routing layer unchanged.
+    """
+
+    ACTIVATION_DIM = 8
+
+    def __init__(self, remote: RemoteLayerClient, discovery=None) -> None:
+        self.remote = remote
+        self.discovery = discovery
+
+    def stream(
+        self,
+        prompt,
+        params,
+        settings,
+        cancel,
+        route,
+        plan=None,
+        attachments=None,
+        task="chat",
+        history=None,
+    ):
+        if task in ("image", "audio", "transcribe"):
+            # Распределённый прототип пока не умеет генерировать медиа через RPC:
+            # используем детерминированный демо-генератор, чтобы UI работал без весов.
+            yield from DemoAdapter().stream(
+                prompt, params, settings, cancel, route, plan, attachments, task, history
+            )
+            return
+        prompt = prompt_with_attachments(prompt, attachments)
+        started = time.perf_counter()
+        if plan is None or not hasattr(plan, "local_layers"):
+            yield GenerationChunk(text="[распределённый режим требует план слоёв]", done=True)
+            return
+        layers = sorted(set(plan.local_layers) | set(plan.remote_layers)) or [0]
+        remote_nodes = self._node_map(route, plan.remote_layers)
+        window = max(1, min(params.context, MAX_KV_TOKENS))
+        # R14: KV живёт только внутри одной генерации и не утекает в другие сессии.
+        kv_cache: dict[int, KVState] = {index: [] for index in layers}
+        prefill_ms = int(min(len(prompt), 256) * 0.5) + 20 + int(plan.estimated_rtt_ms)
+
+        def apply_layers(state: list[float]) -> tuple[list[float], int]:
+            calls = 0
+            for index in layers:
+                if cancel.is_set():
+                    break
+                if index in plan.remote_layers:
+                    address = remote_nodes.get(index) or self._discovered_node(index, plan.entry_id)
+                    if not address:
+                        raise RuntimeError(f"нет узла для слоя {index}")
+                    state, kv_cache[index] = self.remote.forward_state(
+                        address, plan.entry_id, index, state, kv_cache[index], window
+                    )
+                    calls += 1
+                    continue
+                state, kv_cache[index] = layer_transform_with_kv(
+                    plan.entry_id, index, state, kv_cache[index], window
+                )
+            return state, calls
+
+        activation = self._seed_activation(prompt, params.system_prompt, 0)
+        prefill_tokens = prompt.split()[: min(8, window)]
+        try:
+            for token_number, token in enumerate(prefill_tokens):
+                activation, _ = apply_layers(self._seed_activation(token, params.system_prompt, token_number))
+        except Exception as exc:
+            yield GenerationChunk(text=f"\n[ошибка RPC слоя: {exc}]", done=True)
+            return
+        if cancel.is_set():
+            return
+        time.sleep(min(prefill_ms, settings.remote_layer_timeout_ms + 500) / 1000.0)
+        if cancel.is_set():
+            return
+
+        digest = hashlib.sha256(json.dumps(activation).encode("utf-8")).hexdigest()[:12]
+        answer = (
+            f"KV-окно {window}. Распределённый forward: "
+            f"{len(plan.local_layers)} слоёв локально, {len(plan.remote_layers)} через RPC. "
+            f"Контрольная сумма активации {digest}. " + DemoAdapter._answer(prompt)
+        )
+        words = answer.replace("\n", " \n ").split(" ")
+        delay = 1.0 / max(settings.demo_tokens_per_sec, 1.0)
+        limit = max(1, min(len(words), params.max_tokens))
+        emitted = 0
+        first_token_ms = 0
+        generation_started = time.perf_counter()
+        state = activation
+        for word in words[:limit]:
+            if cancel.is_set():
+                break
+            try:
+                state, _ = apply_layers(self._seed_activation(word or ".", params.system_prompt, emitted + len(prefill_tokens)))
+            except Exception as exc:
+                yield GenerationChunk(text=f"\n[ошибка RPC слоя: {exc}]", done=True)
+                return
+            if word:
+                if not emitted:
+                    first_token_ms = int((time.perf_counter() - generation_started) * 1000) + prefill_ms
+                emitted += 1
+                yield GenerationChunk(text=word + " ")
+            time.sleep(delay)
+        elapsed = time.perf_counter() - generation_started
+        yield GenerationChunk(
+            text="",
+            done=True,
+            stats=GenerationStats(
+                ttft_ms=first_token_ms or prefill_ms,
+                prefill_ms=prefill_ms,
+                tokens=emitted,
+                tokens_per_sec=emitted / max(elapsed, 0.001),
+                route=list(route),
+            ),
+        )
+
+    def _seed_activation(self, prompt: str, system_prompt: str, salt: int = 0) -> list[float]:
+        digest = hashlib.sha256(f"{system_prompt}\n{prompt}\n{salt}".encode("utf-8")).digest()
+        return [round((byte / 255.0) * 2 - 1, 6) for byte in digest[: self.ACTIVATION_DIM]]
+
+    def _discovered_node(self, index: int, release_id: str) -> str:
+        if not self.discovery or not hasattr(self.discovery, "nodes"):
+            return ""
+        for node in self.discovery.nodes(release_id):
+            if index in node.layers:
+                return node.address
+        return ""
+
+    @staticmethod
+    def _node_map(route: list[RouteHop], remote_layers: list[int]) -> dict[int, str]:
+        mapping: dict[int, str] = {}
+        for hop in route:
+            if not hop.remote:
+                continue
+            numbers = [int(value) for value in re.findall(r"\d+", hop.layers)]
+            if len(numbers) >= 2:
+                for index in range(numbers[0], numbers[1] + 1):
+                    mapping[index] = hop.node
+            elif numbers:
+                mapping[numbers[0]] = hop.node
+        for index in remote_layers:
+            if index not in mapping:
+                # route labels may be truncated by UI; fall back to any advertised node
+                mapping.setdefault(index, "")
+        return mapping
+
+
+class RuntimeManager:
+    """Starts/stops llama-server if configured; otherwise adapters talk to an existing endpoint."""
+
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self.process: subprocess.Popen | None = None
+        self.last_error = ""
+
+    @property
+    def active(self) -> bool:
+        return self.process is not None and self.process.poll() is None
+
+    def ensure(self) -> bool:
+        if self.settings.inference_mode != "llama-server":
+            return True
+        if self.active:
+            return True
+        if not self.settings.llama_server_path:
+            self.last_error = "R4: не указан путь к llama-server"
+            return False
+        try:
+            args = [self.settings.llama_server_path, "-m", self.settings.model_cache, "--host", self.settings.api_host, "--port", str(self.settings.api_port)]
+            gpu_override = (
+                int(getattr(self.settings, "gpu_layers", -1)) >= 0
+                or int(getattr(self.settings, "gpu_device", -1)) >= 0
+                or bool(str(getattr(self.settings, "tensor_split", "") or "").strip())
+                or float(getattr(self.settings, "vram_budget_gb", 0.0) or 0.0) > 0
+            )
+            if gpu_override:
+                args += llama_server_args(
+                    self.settings, base=self.settings.llama_server_args
+                ).split()
+            else:
+                args += self.settings.llama_server_args.split()
+            self.process = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(0.8)
+            return self.active
+        except OSError as exc:
+            self.last_error = str(exc)
+            return False
+
+    def stop(self) -> None:
+        if self.process and self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+        self.process = None

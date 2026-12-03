@@ -1,0 +1,47 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.venv/
+venv/
+env/
+ENV/
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# TorrAi runtime data (default is ~/.torrai)
+.torrai/
+torrai-data/
+*.sqlite3
+*.sqlite3-journal
+*.key
+*.pem
+.env
+chat_media/
+
+# Models and torrent artifacts (never commit large binaries)
+*.gguf
+*.safetensors
+*.torrent
+*.part
+
+# GitHub Pages / Jekyll
+_site/
+.jekyll-cache/
+.jekyll-metadata
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+desktop.ini

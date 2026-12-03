@@ -1,0 +1,337 @@
+from __future__ import annotations
+
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, Signal
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QHeaderView,
+    QLabel,
+    QMessageBox,
+    QSplitter,
+    QTableView,
+    QToolBar,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..core.models import TorrentEntry
+from ..inference.planner import build_plan
+from .details_panel import DetailsPanel
+from .dialogs import AddTorrentDialog, BundleDialog, ConsentDialog, IncompleteModelsDialog
+from .theme import human_size, human_speed, human_time
+
+COLUMNS = [
+    "Название", "Размер", "Готовность", "Слои", "↓ Скорость", "↑ Скорость",
+    "Сиды/Пиры", "ETA", "Приоритет", "Статус", "Здоровье", "Хеш", "Лицензия",
+]
+
+
+class TorrentTableModel(QAbstractTableModel):
+    def __init__(self, entries_provider, priority_setter=None) -> None:
+        super().__init__()
+        self.entries_provider = entries_provider
+        self.priority_setter = priority_setter
+
+    def rowCount(self, parent=QModelIndex()) -> int:
+        return 0 if parent.isValid() else len(self.entries_provider())
+
+    def columnCount(self, parent=QModelIndex()) -> int:
+        return 0 if parent.isValid() else len(COLUMNS)
+
+    def flags(self, index: QModelIndex):
+        base = super().flags(index)
+        if index.isValid() and index.column() == 8:
+            base |= Qt.ItemFlag.ItemIsEditable
+        return base
+
+    def setData(self, index: QModelIndex, value, role=Qt.ItemDataRole.EditRole) -> bool:
+        if (
+            role != Qt.ItemDataRole.EditRole
+            or not index.isValid()
+            or index.column() != 8
+        ):
+            return False
+        entry = self.entry_at(index.row())
+        if not entry:
+            return False
+        try:
+            priority = max(0, min(9, int(value)))
+        except (TypeError, ValueError):
+            return False
+        if self.priority_setter is not None:
+            self.priority_setter(entry, priority)
+        else:
+            entry.priority = priority
+        self.dataChanged.emit(
+            index, index, [Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.EditRole]
+        )
+        return True
+
+    def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
+        if role != Qt.ItemDataRole.DisplayRole:
+            return None
+        if orientation == Qt.Orientation.Horizontal:
+            return COLUMNS[section] if section < len(COLUMNS) else None
+        return section + 1
+
+    def entry_at(self, row: int) -> TorrentEntry | None:
+        entries = self.entries_provider()
+        return entries[row] if 0 <= row < len(entries) else None
+
+    def data(self, index: QModelIndex, role=Qt.ItemDataRole.DisplayRole):
+        if not index.isValid():
+            return None
+        entry = self.entry_at(index.row())
+        if not entry:
+            return None
+        m = entry.manifest
+        if role == Qt.ItemDataRole.DisplayRole:
+            values = [
+                m.name,
+                human_size(m.total_size),
+                f"{entry.progress * 100:.1f}%",
+                f"{entry.layers_ready}/{len(m.layers)}",
+                human_speed(entry.dl_speed),
+                human_speed(entry.ul_speed),
+                f"{entry.seeds}/{entry.peers}",
+                human_time(entry.eta),
+                str(entry.priority),
+                entry.status.value,
+                entry.health,
+                m.infohash[:12],
+                m.license,
+            ]
+            return values[index.column()] if index.column() < len(values) else None
+        if role == Qt.ItemDataRole.ToolTipRole and index.column() == 8:
+            return (
+                "Приоритет загрузки 0–9 (9 — первым в очереди).\n"
+                "Двойной клик по ячейке — изменить."
+            )
+        if role == Qt.ItemDataRole.ForegroundRole:
+            from PySide6.QtGui import QColor
+
+            if index.column() == 9:
+                return QColor("#6cc06c" if entry.progress >= 1 else "#e0a45e")
+            if index.column() == 10:
+                return QColor("#6cc06c" if entry.seeds >= 5 else "#e0a45e" if entry.seeds >= 2 else "#e07a7a")
+        if role == Qt.ItemDataRole.TextAlignmentRole and index.column() in (1, 2, 3, 4, 5, 6, 7, 8):
+            return Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        return None
+
+    def refresh(self) -> None:
+        self.layoutChanged.emit()
+
+
+class TorrentsView(QWidget):
+    open_chat_requested = Signal(str)
+
+    def __init__(self, service) -> None:
+        super().__init__()
+        self.service = service
+        self.model = TorrentTableModel(
+            lambda: service.entries,
+            lambda entry, value: service.set_torrent_priority(entry.id, value),
+        )
+        self.table = QTableView()
+        self.table.setModel(self.model)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setAlternatingRowColors(True)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for column in range(1, len(COLUMNS)):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.table.setMinimumHeight(120)
+        self.table.verticalHeader().setVisible(False)
+        self.table.clicked.connect(self._on_select)
+        self.table.doubleClicked.connect(self._on_double_click)
+        self.details = DetailsPanel(service)
+
+        splitter = QSplitter(Qt.Orientation.Vertical)
+        splitter.addWidget(self.table)
+        splitter.addWidget(self.details)
+        splitter.setChildrenCollapsible(False)
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 2)
+        self.details.setMinimumHeight(160)
+
+        self.toolbar = QToolBar("Торренты")
+        self.toolbar.addAction("＋ Добавить", self.add_torrent)
+        self.toolbar.addAction("📦 Собрать бандл", self.pack_bundle)
+        self.toolbar.addAction("★ Демо-модель", self.add_demo)
+        self.toolbar.addSeparator()
+        self.toolbar.addAction("▶ Старт", self.resume)
+        self.toolbar.addAction("❚❚ Пауза", self.pause)
+        self.toolbar.addAction("■ Run/Stop", self.toggle_runtime)
+        self.toolbar.addSeparator()
+        self.toolbar.addAction("✓ Проверить", self.reverify)
+        self.toolbar.addAction("⬇ Web-seed/BEP19", self.download_webseed)
+        self.toolbar.addAction("⇩ DHT", self.download_dht)
+        self.toolbar.addAction("🩹 Докачка", self.show_incomplete)
+        self.toolbar.addAction("♻ Сидить из кэша", self.seed_from_cache)
+        self.toolbar.addAction("📤 Опубликовать", self.publish)
+        self.toolbar.addAction("💬 Чат", self._open_chat)
+        self.toolbar.addAction("✕ Удалить", self.remove)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.toolbar)
+        layout.addWidget(splitter)
+        self._selected: str | None = None
+        self.refresh()
+
+    @property
+    def selected(self) -> TorrentEntry | None:
+        if self._selected:
+            return self.service.entry(self._selected)
+        return None
+
+    def refresh(self) -> None:
+        self.model.refresh()
+        entry = self.selected
+        if entry:
+            plan = build_plan(entry, self.service.peers_for(entry), self.service.settings)
+            self.details.update(entry, plan)
+
+    def _on_select(self, index: QModelIndex) -> None:
+        entry = self.model.entry_at(index.row())
+        self._selected = entry.id if entry else None
+        self.refresh()
+
+    def _on_double_click(self, index: QModelIndex) -> None:
+        if index.column() == 8:
+            return
+        self._open_chat()
+
+    def selected_id(self) -> str | None:
+        if self._selected:
+            return self._selected
+        entries = self.service.entries
+        return entries[0].id if entries else None
+
+    def add_torrent(self) -> None:
+        dialog = AddTorrentDialog(self)
+        if dialog.exec():
+            try:
+                manifest = dialog.manifest()
+                from ..trust.signing import sign_manifest
+
+                manifest = sign_manifest(manifest, self.service.signer)
+                self.service.add_torrent(manifest, torrent_bytes=dialog.torrent_data)
+            except Exception as exc:
+                QMessageBox.warning(self, "Ошибка", str(exc))
+        self.refresh()
+
+    def pack_bundle(self) -> None:
+        dialog = BundleDialog(self)
+        if not dialog.exec():
+            return
+        try:
+            entry = self.service.pack_bundle(**dialog.options())
+            QMessageBox.information(
+                self,
+                "Бандл собран",
+                f"Релиз {entry.id} готов.\n"
+                f"Файлов: {len(entry.manifest.files)}, "
+                f"компонентов: {len(entry.manifest.components)}.\n"
+                "Дальше можно нажать «Сидить из кэша» или «Опубликовать».",
+            )
+        except Exception as exc:
+            QMessageBox.warning(self, "Ошибка сборки бандла", str(exc))
+        self.refresh()
+
+    def add_demo(self) -> None:
+        try:
+            self.service.add_demo()
+        except Exception as exc:
+            QMessageBox.warning(self, "Ошибка", str(exc))
+        self.refresh()
+
+    def pause(self) -> None:
+        if rid := self.selected_id():
+            self.service.pause(rid)
+
+    def resume(self) -> None:
+        if rid := self.selected_id():
+            self.service.resume(rid)
+
+    def remove(self) -> None:
+        if rid := self.selected_id():
+            if QMessageBox.question(self, "Удалить", "Удалить релиз из списка? Файлы останутся на диске.") == QMessageBox.StandardButton.Yes:
+                self.service.remove_torrent(rid)
+                self._selected = None
+                self.refresh()
+
+    def reverify(self) -> None:
+        if entry := self.selected:
+            verdict = self.service.verify(entry.manifest)
+            entry.verification = verdict
+            text = f"{verdict.label}: {', '.join(verdict.reasons) or 'всё корректно'}"
+            ok, piece_errors = self.service.verify_pieces(entry.id)
+            if piece_errors:
+                text += "\nR1: " + "; ".join(piece_errors[:4])
+            elif ok and entry.manifest.piece_hashes:
+                text += "\nR1: хеши доступных кусков совпадают"
+            QMessageBox.information(self, "Проверка", text)
+        self.refresh()
+
+    def download_webseed(self) -> None:
+        if entry := self.selected:
+            try:
+                fetched = self.service.download_from_webseeds(entry)
+                text = (
+                    f"Получено слоёв: {', '.join(str(i) for i in fetched)}"
+                    if fetched
+                    else "Web-seeds не отдали слоёв с подходящим SHA-256"
+                )
+                QMessageBox.information(self, "Web-seed", text)
+            except Exception as exc:
+                QMessageBox.warning(self, "Web-seed", str(exc))
+        self.refresh()
+
+    def download_dht(self) -> None:
+        if entry := self.selected:
+            try:
+                fetched = self.service.download_from_dht(entry, refresh=True)
+                text = (
+                    f"Получено слоёв: {', '.join(str(i) for i in fetched)}"
+                    if fetched
+                    else "DHT-узлы не отдали слоёв с подходящим SHA-256"
+                )
+                QMessageBox.information(self, "DHT", text)
+            except Exception as exc:
+                QMessageBox.warning(self, "DHT", str(exc))
+        self.refresh()
+
+    def show_incomplete(self) -> None:
+        dialog = IncompleteModelsDialog(self.service, self)
+        dialog.exec()
+        self.refresh()
+
+    def seed_from_cache(self) -> None:
+        if entry := self.selected:
+            try:
+                path = self.service.seed_from_cache(entry.id)
+                QMessageBox.information(self, "Сидинг", f"Подготовлен hardlink-вид кэша для сидинга:\n{path}")
+            except RuntimeError as exc:
+                QMessageBox.warning(self, "Сидинг", str(exc))
+
+    def publish(self) -> None:
+        if not (entry := self.selected):
+            return
+        dialog = ConsentDialog(entry.manifest.name, self)
+        if dialog.exec() and dialog.agreed:
+            try:
+                self.service.publish_release(entry.id)
+                QMessageBox.information(self, "Публикация", "Релиз опубликован с хешами из подписанного манифеста")
+            except (PermissionError, RuntimeError) as exc:
+                QMessageBox.warning(self, "Публикация", str(exc))
+
+    def toggle_runtime(self) -> None:
+        if entry := self.selected:
+            self.service.set_runtime_loaded(entry.id, not entry.runtime_loaded)
+        self.refresh()
+
+    def _open_chat(self) -> None:
+        if rid := self.selected_id():
+            self.open_chat_requested.emit(rid)

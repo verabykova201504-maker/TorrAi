@@ -1,0 +1,61 @@
+name: Bug report
+description: Report a reproducible problem in TorrAi
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not paste tokens, `mesh_secret`, private keys, real `~/.torrai` data or model weights.
+        Use synthetic logs and redact paths.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: A clear description of the bug and its impact.
+      placeholder: The app crashes when...
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Minimal, deterministic steps.
+      placeholder: |
+        1. Start `python run.py`
+        2. Open ...
+        3. See error
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Inference mode
+      options:
+        - demo
+        - openai
+        - llama-server
+        - distributed
+        - not applicable
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version / commit
+      description: Output of `git rev-parse --short HEAD` or the release tag.
+      placeholder: v0.1.0 / abc1234
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Python version, PySide6/libtorrent availability, GPU (optional).
+      placeholder: Windows 11, Python 3.12, libtorrent 2.1, NVIDIA RTX ...
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / screenshots
+      description: Redact secrets and personal paths.
+      render: text
