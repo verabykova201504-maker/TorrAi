@@ -42,8 +42,9 @@ torr_ai/
   app/        SQLite, настройки, каталог, оркестратор
   ui/         главное окно, таблица, детали, чат, настройки, статистика
   pack/       сборка бандлов «модель + агент», загрузка архивов
-docs/         подробная документация RU/EN и схемы
+docs/         подробная документация RU/EN, схемы и GitHub Pages
 tests/        unit/integration, smoke UI, сквозная имитация
+tools/        check_docs.py и sync_github.ps1 (проверка и синхронизация)
 run.py        точка входа
 run.bat       запуск на Windows
 ```
@@ -90,8 +91,9 @@ torr_ai/
   app/        SQLite, settings, catalog, orchestrator
   ui/         main window, table, details, chat, settings, statistics
   pack/       model + agent bundle packer, archive fetching
-docs/         detailed RU/EN documentation and diagrams
+docs/         detailed RU/EN documentation, diagrams and GitHub Pages
 tests/        unit/integration, UI smoke, end-to-end simulation
+tools/        check_docs.py and sync_github.ps1 (checks and GitHub sync)
 run.py        entry point
 run.bat       Windows launcher
 ```

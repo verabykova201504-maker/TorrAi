@@ -52,6 +52,12 @@ These rules are mandatory and mirrored in [AGENTS.md](AGENTS.md) and
 5. **W5** — never commit secrets, `~/.torrai`, `mesh_secret`, keys, model weights or torrents.
 6. **W6** — run `python tools/check_docs.py` and relevant tests before pushing.
 
+One-command sync (docs check, tests, commit, push):
+
+```powershell
+powershell -File tools/sync_github.ps1 -Message "feat: add per-release upload quota"
+```
+
 ## Pull request checklist
 
 - [ ] The change is focused and does not include unrelated files.
