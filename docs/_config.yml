@@ -6,3 +6,5 @@ description: >-
 theme: jekyll-theme-cayman
 lang: en
 show_downloads: false
+plugins:
+  - jekyll-sitemap

@@ -1,2 +1,4 @@
 User-agent: *
 Allow: /
+
+Sitemap: https://verabykova201504-maker.github.io/TorrAi/sitemap.xml
