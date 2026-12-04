@@ -128,6 +128,9 @@ bombs. Provenance (`source_url`, `archive_sha256`) goes into the signed manifest
   limits for all requests and per session, cancellation of a waiting request via Stop, and a cap
   on concurrent RPCs per layer node. Queue state is exposed in `/v1/status`
   (`generation_queue`); request priority is a chat parameter.
+- The logical orchestrator snapshot (layer clones, disk/RAM readiness, pings, queues,
+  routes, quotas, events) is exposed in `/v1/status` and `GET /v1/orchestrator/state`,
+  and in the UI "Orchestrator" tab.
 - **Heal incomplete downloads:** the **🩹 Heal** button on the Torrents tab opens a window with
   all models that have unverified pieces. The table shows readiness, missing pieces, layers,
   status, priority and available sources; **Heal selected** / **Heal all** resumes downloading

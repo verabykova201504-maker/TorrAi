@@ -87,7 +87,8 @@ flowchart TB
 | `ApplicationService` | wires subsystems, catalog, settings, SQLite, background jobs | `torr_ai/app/service.py` |
 | `SwarmService` | download/seeding, download queue, priorities, seeding | `torr_ai/swarm/service.py` |
 | `ChatGateway` | sessions, streaming, cancellation, generation queue, metrics | `torr_ai/inference/gateway.py` |
-| `Planner` | critical layers, rarest-first, local/remote route | `torr_ai/inference/planner.py` |
+| `Planner` | critical layers, rarest-first, local/remote route, ping/queue/load/memory cost | `torr_ai/inference/planner.py` |
+| `Orchestrator` | Clone telemetry, replication target, seed selection, R16 reroute, observation snapshot | `torr_ai/inference/orchestrator.py` |
 | `Trust` | signatures, hashes, verdicts, reputation, credits, R12/R20–R33 | `torr_ai/trust/*` |
 | `Storage` | quotas, sparse files, hardlink seeding, GGUF | `torr_ai/storage/*` |
 | `Swarm` | libtorrent/simulation, DHT, web-seeds, LAN discovery | `torr_ai/swarm/*` |
@@ -120,6 +121,18 @@ sequenceDiagram
 
 Order matters: the network is never the source of truth. Pieces are accepted only after checking
 against the signed manifest, and seeding/publishing happens only after a full check.
+
+## 2.1. Logical torrent-layer orchestrator
+
+`LayerOrchestrator` observes clone catalog for every layer: which nodes keep a layer on disk, which have it warm in RAM/VRAM, clone ping/queue/load, and how many live copies exist in the swarm. It:
+
+- computes replication target `layer_replication_target..max_target` and prioritizes rare/critical layers;
+- selects seeds by minimum cost `ping + queue + load + cold disk`, not randomly;
+- builds inference routes with minimum total cost, preferring long local segments of already downloaded models;
+- reroutes on clone failure or ping degradation above threshold while preserving working segments;
+- exposes telemetry snapshot (clones, disk/RAM, pings, queues, routes, quotas, events) in `/v1/status`, `GET /v1/orchestrator/state`, and the UI "Orchestrator" tab.
+
+Key settings: `max_hop_latency_ms`, `route_ping_budget_ms`, `route_transition_ms`, `queue_wait_ms`, `load_penalty_ms`, `cold_layer_penalty_ms`, `prefer_local_ping_ms`, `layer_replication_target`, `layer_replication_max_target`, `auto_replicate_layers`, `replication_interval_s`, `orchestrator_interval_s`, `ping_probe_timeout_ms`.
 
 ## 3. Inference path
 

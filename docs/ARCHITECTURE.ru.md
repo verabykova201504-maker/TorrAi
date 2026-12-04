@@ -87,7 +87,8 @@ flowchart TB
 | `ApplicationService` | сборка подсистем, каталог, настройки, SQLite, фоновые задачи | `torr_ai/app/service.py` |
 | `SwarmService` | загрузка/раздача, очередь загрузок, приоритеты, сидинг | `torr_ai/swarm/service.py` |
 | `ChatGateway` | сессии, стриминг, отмена, очередь генерации, метрики | `torr_ai/inference/gateway.py` |
-| `Планировщик` | критические слои, rarest-first, маршрут local/remote | `torr_ai/inference/planner.py` |
+| `Планировщик` | критические слои, rarest-first, маршрут local/remote, пинг/очередь/нагрузка/память | `torr_ai/inference/planner.py` |
+| `Оркестратор` | телеметрия клонов, цель репликации, выбор сидов, перестроение маршрута R16, снимок наблюдения | `torr_ai/inference/orchestrator.py` |
 | `Trust` | подписи, хеши, вердикты, репутация, кредиты, R12/R20–R33 | `torr_ai/trust/*` |
 | `Storage` | квоты, sparse-файлы, hardlink-сидинг, GGUF | `torr_ai/storage/*` |
 | `Сварм` | libtorrent/симуляция, DHT, web-seeds, LAN-обнаружение | `torr_ai/swarm/*` |
@@ -120,6 +121,18 @@ sequenceDiagram
 
 Порядок важен: сеть не считается источником истины. Куски принимаются только после проверки
 против подписанного манифеста, а сидинг и публикация — только после полной проверки.
+
+## 2.1. Логический оркестратор торрент-слоя
+
+`LayerOrchestrator` наблюдает за каталогом клонов каждого слоя: какие узлы держат слой на диске, какие уже имеют его в RAM/VRAM, какой пинг/очередь/нагрузка у клона, сколько живых копий есть в рое. На основе этого он:
+
+- считает целевую репликацию `layer_replication_target..max_target` и поднимает приоритет редких/критических слоёв;
+- выбирает сид по минимальной стоимости `пинг + очередь + нагрузка + холодный диск`, а не случайно;
+- строит маршрут инференса с минимальной суммарной стоимостью, предпочитая длинные локальные сегменты уже скачанной модели;
+- перестраивает маршрут при отказе клона или деградации пинга выше порога, сохраняя работающие сегменты;
+- отдаёт снимок телеметрии (клоны, диск/RAM, пинги, очереди, маршруты, квоты, события) в `/v1/status`, `GET /v1/orchestrator/state` и во вкладку UI «Оркестратор».
+
+Ключевые настройки: `max_hop_latency_ms`, `route_ping_budget_ms`, `route_transition_ms`, `queue_wait_ms`, `load_penalty_ms`, `cold_layer_penalty_ms`, `prefer_local_ping_ms`, `layer_replication_target`, `layer_replication_max_target`, `auto_replicate_layers`, `replication_interval_s`, `orchestrator_interval_s`, `ping_probe_timeout_ms`.
 
 ## 3. Путь инференса
 

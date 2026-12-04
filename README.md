@@ -27,8 +27,9 @@ uTorrent — список релизов, пиры, карта слоёв, ск�
 - **BitTorrent-хранилище** — sparse-файлы, квоты HDD/SSD, hardlink-сидинг, `libtorrent 2.1` или встроенная симуляция, DHT, web-seeds и BEP19.
 - **Доверие** — подписи Ed25519, SHA-256 файлов/кусков/слоёв, карантин, вердикты, репутация, кредиты и правила R1–R33.
 - **Распределённый инференс** — планировщик делит слои на локальные и удалённые, RPC идёт по TLS + HMAC, KV-кэш живёт на владельце слоя.
+- **Логический оркестратор** — клоны слоёв на диске и в RAM/VRAM, пинг/очередь/нагрузка, репликация редких слоёв, выбор сида и перестроение маршрута R16; наблюдение в UI и `/v1/orchestrator/state`.
 - **Бандлы** — модель и код агента упаковываются в один подписанный релиз с хешами компонентов и `.torrent`.
-- **Локальный API** — `/v1/models`, `/v1/status`, `/v1/chat/completions` (SSE), `/v1/images/generations`, `/v1/audio/speech`.
+- **Локальный API** — `/v1/models`, `/v1/status`, `/v1/orchestrator/state`, `/v1/chat/completions` (SSE), `/v1/images/generations`, `/v1/audio/speech`.
 - **Демо-режим** — проверка UI, стриминга, API и статистики без настоящих весов.
 
 ### Быстрый старт
@@ -88,8 +89,9 @@ map, speeds, seeding and a streaming chat.
 - **BitTorrent storage** — sparse files, HDD/SSD quotas, hardlink seeding, `libtorrent 2.1` or the built-in simulation, DHT, web-seeds and BEP19.
 - **Trust** — Ed25519 signatures, SHA-256 for files, pieces and layers, quarantine, verdicts, reputation, credits and rules R1–R33.
 - **Distributed inference** — the planner splits layers into local and remote ones, RPC uses TLS + HMAC, and the KV cache stays on the layer owner.
+- **Logical orchestrator** — layer clones on disk and in RAM/VRAM, ping/queue/load telemetry, rare-layer replication, seed choice and R16 rerouting; visible in the UI and `/v1/orchestrator/state`.
 - **Bundles** — a model plus agent code packed into one signed release with component hashes and a `.torrent`.
-- **Local API** — `/v1/models`, `/v1/status`, `/v1/chat/completions` (SSE), `/v1/images/generations`, `/v1/audio/speech`.
+- **Local API** — `/v1/models`, `/v1/status`, `/v1/orchestrator/state`, `/v1/chat/completions` (SSE), `/v1/images/generations`, `/v1/audio/speech`.
 - **Demo mode** — exercise the UI, streaming, API and statistics without real weights.
 
 ### Quick start
@@ -154,5 +156,7 @@ MIT — см. [LICENSE](LICENSE). / MIT — see [LICENSE](LICENSE).
 TorrAi, torrent AI models, P2P LLM, distributed inference, distributed AI, local AI, local LLM,
 GGUF, llama.cpp, BitTorrent for models, DHT BEP44, Ed25519, OpenAI-compatible API, PySide6, Qt,
 Python, decentralized AI, peer-to-peer inference, model distribution, uTorrent-style UI,
-распределённый запуск ИИ-моделей, торрент-раздача моделей, локальные LLM, P2P-инференс.
+layer orchestration, rare-layer replication, ping-based routing,
+распределённый запуск ИИ-моделей, торрент-раздача моделей, локальные LLM, P2P-инференс,
+оркестратор слоёв, репликация редких слоёв, маршрутизация по пингу.
 
