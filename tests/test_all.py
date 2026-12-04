@@ -330,6 +330,46 @@ class PlannerTests(unittest.TestCase):
         self.assertTrue(plan.route[0].remote is False)
         self.assertIn("1-2", plan.route[1].layers)
 
+    def test_route_ping_budget_uses_network_ping_not_penalties(self) -> None:
+        from torr_ai.core.models import VerificationVerdict
+
+        manifest = Manifest(
+            release_id="budget",
+            name="Budget",
+            total_size=4 * 1024 * 1024,
+            piece_size=1024 * 1024,
+            layers=[LayerInfo(i, f"blk.{i}", 1024 * 1024, i, i) for i in range(4)],
+        )
+        entry = TorrentEntry(
+            manifest=manifest,
+            pieces=[PieceStatus.MISSING] * 4,
+            verification=VerificationVerdict("Verified", "abc", True, True),
+        )
+        busy = PeerInfo(
+            "busy:1",
+            layers=[0, 1, 2, 3],
+            latency_ms=5.0,
+            queue_depth=100,
+            load=1.0,
+        )
+        plan = build_plan(
+            entry,
+            [busy],
+            Settings(route_ping_budget_ms=25.0),
+        )
+        self.assertTrue(plan.ready)
+        self.assertAlmostEqual(plan.route_ping_ms, 20.0)
+        self.assertGreater(plan.total_cost_ms, 25.0)
+
+        slow = PeerInfo("slow:1", layers=[0, 1, 2, 3], latency_ms=30.0)
+        blocked = build_plan(
+            entry,
+            [slow],
+            Settings(route_ping_budget_ms=25.0),
+        )
+        self.assertFalse(blocked.ready)
+        self.assertIn("R10", blocked.reason)
+
 
 class LayerNodeTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -2925,6 +2965,39 @@ class DiscoveryTests(unittest.TestCase):
         forged = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
         self.assertIsNone(receiver.announce(forged))
 
+    def test_telemetry_is_scoped_to_exact_address(self) -> None:
+        from torr_ai.swarm.discovery import LayerDiscovery, LayerNodeInfo
+
+        settings = Settings(mesh_secret="lan-secret")
+        discovery = LayerDiscovery(settings, node_id="receiver")
+        discovery._nodes["a"] = LayerNodeInfo(
+            node_id="a",
+            address="http://10.0.0.5:6883",
+            release_id="model",
+            layers={0},
+            alive=True,
+        )
+        discovery._nodes["b"] = LayerNodeInfo(
+            node_id="b",
+            address="http://10.0.0.5:6884",
+            release_id="model",
+            layers={0},
+            alive=True,
+        )
+        self.assertTrue(
+            discovery.update_telemetry(
+                "10.0.0.5:6883", queue_depth=3, latency_ms=7
+            )
+        )
+        self.assertEqual(discovery._nodes["a"].queue_depth, 3)
+        self.assertEqual(discovery._nodes["a"].latency_ms, 7)
+        self.assertEqual(discovery._nodes["b"].queue_depth, 0)
+        self.assertTrue(discovery.is_alive("https://10.0.0.5:6883"))
+        self.assertFalse(discovery.is_alive("10.0.0.5:6885"))
+        discovery.update_telemetry("10.0.0.5:6883", alive=False)
+        self.assertFalse(discovery.is_alive("10.0.0.5:6883"))
+        self.assertTrue(discovery.is_alive("10.0.0.5:6884"))
+
     def test_ed25519_signed_advertisement_and_tampering(self) -> None:
         from torr_ai.inference.node import hmac_hex
         from torr_ai.swarm.discovery import LayerDiscovery, _canonical
@@ -5188,9 +5261,16 @@ class GenerationSchedulerTests(unittest.TestCase):
 
 
 class OrchestratorTests(unittest.TestCase):
-    def _entry(self, signer: Signer, *, piece_count: int = 4, layers: int = 4):
+    def _entry(
+        self,
+        signer: Signer,
+        *,
+        piece_count: int = 4,
+        layers: int = 4,
+        release_id: str = "orch/test",
+    ):
         manifest = Manifest(
-            release_id="orch/test",
+            release_id=release_id,
             name="Orch",
             total_size=piece_count * 1024 * 1024,
             piece_size=1024 * 1024,
@@ -5279,6 +5359,32 @@ class OrchestratorTests(unittest.TestCase):
 
             result = orch.auto_replicate(entry, peers, fetcher=fetcher, max_layers=2, force=True)
             self.assertIn(3, result["fetched"])
+
+    def test_replication_throttle_is_per_release(self) -> None:
+        from torr_ai.inference.orchestrator import LayerOrchestrator
+
+        with tempfile.TemporaryDirectory() as tmp:
+            signer = Signer(Path(tmp) / "key.key")
+            first = self._entry(signer, release_id="orch/first")
+            second = self._entry(signer, release_id="orch/second")
+            settings = Settings(
+                mesh_secret="s",
+                replication_interval_s=3600.0,
+            )
+            orch = LayerOrchestrator(settings)
+            peers = [PeerInfo("p1:1", layers=[0, 1, 2, 3], latency_ms=1.0)]
+
+            def fetcher(_entry, _index, _peer):
+                return True
+
+            one = orch.auto_replicate(first, peers, fetcher=fetcher, max_layers=1)
+            two = orch.auto_replicate(second, peers, fetcher=fetcher, max_layers=1)
+            again = orch.auto_replicate(first, peers, fetcher=fetcher, max_layers=1)
+            self.assertTrue(one["fetched"])
+            self.assertFalse(one.get("throttled", False))
+            self.assertTrue(two["fetched"])
+            self.assertFalse(two.get("throttled", False))
+            self.assertTrue(again.get("throttled", False))
 
     def test_missing_layer_blocks_ready(self) -> None:
         from torr_ai.inference.orchestrator import LayerOrchestrator
