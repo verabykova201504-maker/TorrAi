@@ -352,7 +352,11 @@ class LayerOrchestrator:
         counts: list[int] = []
         per_layer: list[tuple[Any, list[PeerInfo]]] = []
         for layer in entry.manifest.layers:
-            holders = [peer for peer in merged if peer.has_layer(layer.index)]
+            # Только живые клоны считаются копиями: недоступный узел с
+            # объявленным слоем не должен снижать дефицит репликации.
+            holders = [
+                peer for peer in merged if peer.alive and peer.has_layer(layer.index)
+            ]
             per_layer.append((layer, holders))
             counts.append(len(holders) + (1 if layer.index in local else 0))
         target = self._target(counts)
@@ -443,7 +447,9 @@ class LayerOrchestrator:
         merged = self.merge_peers(
             list(peers) if peers is not None else self._discovered_peers(entry)
         )
-        candidates = [peer for peer in merged if peer.has_layer(index)]
+        candidates = [
+            peer for peer in merged if peer.alive and peer.has_layer(index)
+        ]
         if not candidates:
             return None
         candidates.sort(
@@ -534,6 +540,9 @@ class LayerOrchestrator:
                 errors.append(f"слой {state.index}: {exc}")
             if ok:
                 fetched.append(state.index)
+                self.mark_success(
+                    choice.peer.address, latency_ms=choice.peer.latency_ms
+                )
                 with self._lock:
                     self._stats["replicated_layers"] += 1
                     self._retry_after.pop((entry.id, state.index), None)

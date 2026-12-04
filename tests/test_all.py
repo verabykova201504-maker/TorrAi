@@ -5297,6 +5297,28 @@ class OrchestratorTests(unittest.TestCase):
             self.assertEqual(plan.missing_layers, [3])
             self.assertFalse(plan.completeness["complete"])
 
+    def test_dead_clone_is_not_counted_or_seeded(self) -> None:
+        from torr_ai.inference.orchestrator import LayerOrchestrator
+
+        with tempfile.TemporaryDirectory() as tmp:
+            signer = Signer(Path(tmp) / "key.key")
+            entry = self._entry(signer)
+            orch = LayerOrchestrator(Settings(mesh_secret="s"))
+            dead = PeerInfo(
+                "dead:1",
+                layers=[0, 1, 2, 3],
+                latency_ms=1.0,
+                alive=False,
+            )
+            states = orch.clone_states(entry, [dead])
+            self.assertTrue(all(state.clones == 0 for state in states))
+            self.assertTrue(all(not state.holders for state in states))
+            self.assertIsNone(orch.select_seed(entry, 0, [dead]))
+            self.assertEqual(orch.replication_candidates(entry, [dead]), [])
+            plan = orch.plan_route(entry, [dead])
+            self.assertFalse(plan.ready)
+            self.assertEqual(plan.missing_layers, [0, 1, 2, 3])
+
     def test_seed_selection_uses_ping_and_queue(self) -> None:
         from torr_ai.inference.orchestrator import LayerOrchestrator
 
