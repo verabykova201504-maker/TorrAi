@@ -6,6 +6,7 @@ import json
 import queue
 import threading
 import time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable
@@ -155,6 +156,28 @@ def make_handler(gateway, entries_provider: Callable[[], list]) -> type[BaseHTTP
             done.wait(timeout=timeout)
             return "".join(parts), media
 
+        def _orchestrator(self):
+            return getattr(gateway, "orchestrator", None)
+
+        def _orchestrator_state(self) -> dict:
+            orchestrator = self._orchestrator()
+            if orchestrator is None:
+                return {"enabled": False, "reason": "оркестратор не подключён"}
+            parsed = urllib.parse.urlparse(self.path)
+            params = urllib.parse.parse_qs(parsed.query)
+            release_id = (params.get("release_id") or [""])[0]
+            entry = self._entry(release_id) if release_id else None
+            provider = getattr(gateway, "orchestrator_state_provider", None)
+            try:
+                if provider is not None:
+                    snapshot = provider(release_id)
+                else:
+                    snapshot = orchestrator.snapshot(entry)
+                snapshot["enabled"] = True
+                return snapshot
+            except Exception as exc:
+                return {"enabled": False, "reason": str(exc)}
+
         # ---------- GET ----------
         def do_GET(self) -> None:  # noqa: N802
             if self.path.startswith("/v1/models"):
@@ -173,6 +196,10 @@ def make_handler(gateway, entries_provider: Callable[[], list]) -> type[BaseHTTP
                         }
                     )
                 self._json({"object": "list", "data": models})
+            elif self.path.startswith("/v1/orchestrator/state") or self.path.startswith(
+                "/v1/orchestrator"
+            ):
+                self._json(self._orchestrator_state())
             elif self.path.startswith("/v1/status"):
                 current = gateway.capabilities(self._entry(str(gateway.settings.inference_model or "")))
                 self._json(
@@ -185,6 +212,28 @@ def make_handler(gateway, entries_provider: Callable[[], list]) -> type[BaseHTTP
                             if getattr(gateway, "scheduler", None)
                             else {}
                         ),
+                        "orchestrator": {
+                            "enabled": self._orchestrator() is not None,
+                            **(
+                                {
+                                    key: value
+                                    for key, value in self._orchestrator_state().items()
+                                    if key
+                                    in (
+                                        "release_id",
+                                        "model",
+                                        "stats",
+                                        "thresholds",
+                                        "node",
+                                        "storage",
+                                        "download_queue",
+                                        "generated_at",
+                                    )
+                                }
+                                if self._orchestrator() is not None
+                                else {}
+                            ),
+                        },
                         "capability_mode": getattr(gateway.settings, "capability_mode", "auto"),
                         "capabilities": current.to_dict(),
                         "attestation_trust": getattr(

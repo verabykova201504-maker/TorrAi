@@ -446,9 +446,10 @@ class DistributedAdapter(BaseAdapter):
 
     ACTIVATION_DIM = 8
 
-    def __init__(self, remote: RemoteLayerClient, discovery=None) -> None:
+    def __init__(self, remote: RemoteLayerClient, discovery=None, orchestrator=None) -> None:
         self.remote = remote
         self.discovery = discovery
+        self.orchestrator = orchestrator
 
     def stream(
         self,
@@ -475,7 +476,7 @@ class DistributedAdapter(BaseAdapter):
             yield GenerationChunk(text="[распределённый режим требует план слоёв]", done=True)
             return
         layers = sorted(set(plan.local_layers) | set(plan.remote_layers)) or [0]
-        remote_nodes = self._node_map(route, plan.remote_layers)
+        remote_nodes = self._node_map(route, plan.remote_layers, plan)
         window = max(1, min(params.context, MAX_KV_TOKENS))
         # R14: KV живёт только внутри одной генерации и не утекает в другие сессии.
         kv_cache: dict[int, KVState] = {index: [] for index in layers}
@@ -487,12 +488,25 @@ class DistributedAdapter(BaseAdapter):
                 if cancel.is_set():
                     break
                 if index in plan.remote_layers:
-                    address = remote_nodes.get(index) or self._discovered_node(index, plan.entry_id)
+                    # Маршрут может быть перестроен watcher'ом на лету:
+                    # читаем актуальный узел, а не снимок начала генерации.
+                    address = (
+                        plan.remote_node(index)
+                        or remote_nodes.get(index)
+                        or self._discovered_node(index, plan.entry_id)
+                    )
                     if not address:
                         raise RuntimeError(f"нет узла для слоя {index}")
-                    state, kv_cache[index] = self.remote.forward_state(
-                        address, plan.entry_id, index, state, kv_cache[index], window
-                    )
+                    try:
+                        state, kv_cache[index] = self.remote.forward_state(
+                            address, plan.entry_id, index, state, kv_cache[index], window
+                        )
+                    except Exception as exc:
+                        if self.orchestrator is not None:
+                            self.orchestrator.mark_failure(address, str(exc))
+                        raise
+                    if self.orchestrator is not None:
+                        self.orchestrator.mark_success(address)
                     calls += 1
                     continue
                 state, kv_cache[index] = layer_transform_with_kv(
@@ -567,8 +581,10 @@ class DistributedAdapter(BaseAdapter):
         return ""
 
     @staticmethod
-    def _node_map(route: list[RouteHop], remote_layers: list[int]) -> dict[int, str]:
+    def _node_map(route: list[RouteHop], remote_layers: list[int], plan=None) -> dict[int, str]:
         mapping: dict[int, str] = {}
+        if plan is not None:
+            mapping.update(dict(getattr(plan, "remote_nodes", {}) or {}))
         for hop in route:
             if not hop.remote:
                 continue

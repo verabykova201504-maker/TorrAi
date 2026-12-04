@@ -60,6 +60,10 @@ class ChatGateway:
         self._lock = threading.Lock()
         self.last_activity = time.time()
         self.discovery = None
+        self.orchestrator = None
+        # ApplicationService подключает расширенный снимок (узлы, очереди,
+        # квоты); без него API отдаёт базовый snapshot оркестратора.
+        self.orchestrator_state_provider = None
         self.remote_layers = remote_layers or RemoteLayerClient(self.settings, ledger)
         self._caps_cache: dict[str, tuple[float, ModelCapabilities]] = {}
         self._caps_lock = threading.Lock()
@@ -112,9 +116,17 @@ class ChatGateway:
         if self.settings.inference_mode == "distributed":
             self._configure_adapter()
 
+    def set_orchestrator(self, orchestrator) -> None:
+        """Подключить логический оркестратор для маршрутов и перестроения."""
+        self.orchestrator = orchestrator
+        if self.settings.inference_mode == "distributed":
+            self._configure_adapter()
+
     def _configure_adapter(self) -> None:
         if self.settings.inference_mode == "distributed":
-            self.adapter = DistributedAdapter(self.remote_layers, self.discovery)
+            self.adapter = DistributedAdapter(
+                self.remote_layers, self.discovery, self.orchestrator
+            )
         elif self.settings.inference_mode == "openai":
             self.adapter = OpenAICompatAdapter(self.settings.inference_base_url, self.settings.inference_model)
         elif self.settings.inference_mode == "llama-server":
@@ -219,13 +231,23 @@ class ChatGateway:
                 # Внешние бэкенды (openai/llama-server) не зависят от состояния
                 # торрент-релиза: им нужен только доступный сервер/модель.
                 needs_model = self.settings.inference_mode in ("demo", "distributed")
-                if entry is not None and needs_model:
-                    ok, reason = can_run(entry, self.settings, peers)
-                    if not ok:
-                        emit(GenerationChunk(text=f"[запуск заблокирован: {reason}]", done=True))
-                        handle.cancel_event.set()
-                        return
-                plan = build_plan(entry, peers, self.settings, session.params.local_only) if entry else None
+                plan = None
+                if entry is not None:
+                    if self.orchestrator is not None:
+                        plan = self.orchestrator.plan_route(
+                            entry,
+                            peers,
+                            local_only=session.params.local_only,
+                        )
+                    else:
+                        plan = build_plan(
+                            entry, peers, self.settings, session.params.local_only
+                        )
+                if entry is not None and needs_model and plan is not None and not plan.ready:
+                    reason = plan.reason or can_run(entry, self.settings, peers)[1]
+                    emit(GenerationChunk(text=f"[запуск заблокирован: {reason}]", done=True))
+                    handle.cancel_event.set()
+                    return
                 route = plan.route if plan else []
                 for item in attachments or []:
                     item.ensure_saved(self._media_dir())
@@ -236,12 +258,42 @@ class ChatGateway:
                 remote_nodes = [hop.node for hop in route if hop.remote]
 
                 def watch_nodes() -> None:
-                    """R16: stop generation if a remote layer node disappears."""
+                    """R16: перестроить маршрут при отвале или деградации клона."""
                     misses = 0
                     while not stop_watch.is_set() and not handle.cancel_event.wait(0.5):
+                        current = [
+                            hop.node for hop in plan.route if hop.remote
+                        ] if plan else []
+                        if not current:
+                            break
                         alive = True
-                        if self.discovery and remote_nodes:
-                            alive = any(self.discovery.is_alive(node) for node in remote_nodes)
+                        if self.orchestrator is not None and plan is not None:
+                            health = self.orchestrator.plan_health(plan)
+                            if not health["ok"]:
+                                failed = set(health.get("failed", [])) | set(
+                                    health.get("slow", [])
+                                )
+                                rebuilt = self.orchestrator.reroute(
+                                    entry, peers, plan, failed_nodes=failed
+                                )
+                                if rebuilt.ready and rebuilt.remote_nodes:
+                                    plan.apply_routing(rebuilt)
+                                    route[:] = plan.route
+                                    emit(
+                                        GenerationChunk(
+                                            text=(
+                                                "\n[R16: маршрут перестроен — "
+                                                f"{rebuilt.route_reason}]"
+                                            )
+                                        )
+                                    )
+                                    misses = 0
+                                    continue
+                                alive = False
+                        elif self.discovery:
+                            alive = any(
+                                self.discovery.is_alive(node) for node in current
+                            )
                         if not alive:
                             misses += 1
                             if misses >= 2:

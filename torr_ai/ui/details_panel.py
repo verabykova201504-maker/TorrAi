@@ -40,6 +40,7 @@ class DetailsPanel(QWidget):
         self.trackers.setMinimumHeight(100)
         self.speed = self._speed_tab()
         self.inference = self._inference_tab()
+        self.clones = self._clones_tab()
         self.tabs.addTab(self.general, "Общее")
         self.tabs.addTab(self.layers, "Слои")
         self.tabs.addTab(self.files, "Файлы")
@@ -47,6 +48,7 @@ class DetailsPanel(QWidget):
         self.tabs.addTab(self.trackers, "Трекеры / Web-seeds")
         self.tabs.addTab(self.speed, "Скорость")
         self.tabs.addTab(self.inference, "Инференс")
+        self.tabs.addTab(self.clones, "Клоны слоёв")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(2, 2, 2, 2)
         layout.addWidget(self.tabs)
@@ -128,10 +130,13 @@ class DetailsPanel(QWidget):
         self.lbl_plan = QLabel("План слоёв ещё не построен")
         self.lbl_plan.setWordWrap(True)
         self.route_tree = QTreeWidget()
-        self.route_tree.setHeaderLabels(["Узел", "Диапазон", "Задержка", "Тип"])
+        self.route_tree.setHeaderLabels(
+            ["Узел", "Диапазон", "Ping", "Тип", "Стоимость", "Причина"]
+        )
         route_header = self.route_tree.header()
         route_header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        for column in range(1, 4):
+        route_header.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
+        for column in range(1, 5):
             route_header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
         self.route_tree.setUniformRowHeights(True)
         self.lbl_perf = QLabel("—")
@@ -149,6 +154,32 @@ class DetailsPanel(QWidget):
         self._entry: TorrentEntry | None = None
         self._plan: InferencePlan | None = None
         return make_scroll_area(w)
+
+    def _clones_tab(self) -> QTableWidget:
+        table = QTableWidget(0, 8)
+        table.setHorizontalHeaderLabels(
+            [
+                "#",
+                "Слой",
+                "Клоны",
+                "RAM/VRAM",
+                "Цель",
+                "Спрос",
+                "Лучший клон",
+                "Стоимость",
+            ]
+        )
+        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        table.verticalHeader().setVisible(False)
+        table.horizontalHeader().setSectionResizeMode(
+            1, QHeaderView.ResizeMode.Stretch
+        )
+        table.setHorizontalScrollMode(
+            QAbstractItemView.ScrollMode.ScrollPerPixel
+        )
+        table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        table.setMinimumHeight(100)
+        return table
 
     def _on_run(self) -> None:
         if self._entry:
@@ -187,6 +218,7 @@ class DetailsPanel(QWidget):
         self._fill_layers(entry)
         self._fill_files(entry)
         self._fill_peers(entry)
+        self._fill_clones(entry)
 
         self.trackers.clear()
         sources = ([m.magnet] if m.magnet else []) + list(
@@ -211,11 +243,20 @@ class DetailsPanel(QWidget):
             self.lbl_plan.setText(
                 f"Готовность: {'ДА' if plan.ready else 'НЕТ'} — {plan.reason or 'все критические слои доступны'}\n"
                 f"Локальных слоёв: {len(plan.local_layers)} · удалённых: {len(plan.remote_layers)} · "
-                f"суммарный RTT: {plan.estimated_rtt_ms:.1f} мс"
+                f"стоимость: {plan.total_cost_ms:.1f} мс · {plan.route_reason}"
             )
             self.route_tree.clear()
             for hop in plan.route:
-                item = QTreeWidgetItem([hop.node, hop.layers, f"{hop.latency_ms:.1f} мс", "удалённый" if hop.remote else "локальный"])
+                item = QTreeWidgetItem(
+                    [
+                        hop.node,
+                        hop.layers,
+                        f"{hop.latency_ms:.1f} мс",
+                        "удалённый" if hop.remote else "локальный",
+                        f"{hop.cost_ms:.1f} мс",
+                        hop.reason,
+                    ]
+                )
                 item.setForeground(3, QColor("#e0a45e" if hop.remote else "#6cc06c"))
                 self.route_tree.addTopLevelItem(item)
             self.lbl_perf.setText("R9: удалённые узлы получают только активации; промпты не передаются в каталог.")
@@ -260,7 +301,33 @@ class DetailsPanel(QWidget):
                 human_speed(peer.dl_speed),
                 human_speed(peer.ul_speed),
                 f"{peer.latency_ms:.1f} мс",
-                f"{len(peer.layers)} слоёв",
+                f"{len(peer.layers)} слоёв · очередь {peer.queue_depth:.0f} · "
+                f"загрузка {peer.load * 100:.0f}% · {'жив' if peer.alive else 'недоступен'}",
             ]
             for col, value in enumerate(values):
                 table.setItem(row, col, QTableWidgetItem(value))
+
+    def _fill_clones(self, entry: TorrentEntry) -> None:
+        table = self.clones
+        try:
+            states = self.service.orchestrator.clone_states(entry, self.service.peers_for(entry))
+        except Exception:
+            states = []
+        table.setRowCount(len(states))
+        for row, state in enumerate(states):
+            best = f"{state.best_peer} ({state.best_ping_ms:.1f} мс)" if state.best_peer else "—"
+            values = [
+                str(state.index),
+                state.name,
+                str(state.clones),
+                str(state.memory_clones),
+                str(state.target),
+                f"{state.demand:.2f}",
+                best,
+                f"{state.best_cost_ms:.1f} мс",
+            ]
+            for col, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                if col == 2 and state.deficit > 0:
+                    item.setForeground(QColor("#e0a45e"))
+                table.setItem(row, col, item)

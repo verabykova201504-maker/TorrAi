@@ -33,6 +33,13 @@ class LayerNodeInfo:
     ttl: float = AD_TTL_SECONDS
     source: str = "lan"
     pubkey: str = ""  # R25: Ed25519-ключ, которым подписано объявление
+    # Телеметрия логического оркестратора: какие слои уже в RAM/VRAM, сколько
+    # задач в очереди, насколько узел загружен и жив ли он.
+    layers_memory: set[int] = field(default_factory=set)
+    queue_depth: float = 0.0
+    load: float = 0.0
+    bandwidth_mbps: float = 0.0
+    alive: bool = True
 
     @staticmethod
     def host_of(address: str) -> str:
@@ -43,10 +50,18 @@ class LayerNodeInfo:
             address=self.address,
             client=f"TorrAi-node/{self.node_id[:6]}",
             layers=sorted(self.layers),
+            layers_memory=sorted(self.layers_memory),
             dl_speed=0.0,
             ul_speed=8 * 1024 * 1024,
             latency_ms=self.latency_ms,
             reputation=reputation if reputation is not None else (5 if self.valid else -5),
+            queue_depth=self.queue_depth,
+            load=self.load,
+            bandwidth_mbps=self.bandwidth_mbps,
+            alive=self.alive,
+            node_id=self.node_id,
+            source=self.source,
+            last_seen=self.last_seen,
         )
 
 
@@ -132,7 +147,18 @@ class LayerDiscovery:
             except OSError:
                 break
 
-    def _advertisement(self, release_id: str, layers: list[int], port: int, tls: bool | None = None) -> dict:
+    def _advertisement(
+        self,
+        release_id: str,
+        layers: list[int],
+        port: int,
+        tls: bool | None = None,
+        *,
+        memory_layers: list[int] | None = None,
+        queue_depth: float = 0.0,
+        load: float = 0.0,
+        bandwidth_mbps: float = 0.0,
+    ) -> dict:
         host = self.external_host or self.settings.layer_node_host or self.local_ip()
         payload = {
             "node_id": self.node_id,
@@ -143,6 +169,14 @@ class LayerDiscovery:
             "tls": bool(self.settings.layer_node_tls if tls is None else tls),
             "ts": int(time.time()),
         }
+        if memory_layers:
+            payload["layers_memory"] = sorted(set(memory_layers))
+        if queue_depth:
+            payload["queue_depth"] = round(float(queue_depth), 3)
+        if load:
+            payload["load"] = round(float(load), 3)
+        if bandwidth_mbps:
+            payload["bandwidth_mbps"] = round(float(bandwidth_mbps), 3)
         if self.observer_key is not None:
             # R25: независимая подпись владельца узла, поверх неё — HMAC сети.
             payload["pubkey"] = self.observer_key.public_hex
@@ -151,15 +185,53 @@ class LayerDiscovery:
         return payload
 
     def advertisement_bytes(
-        self, release_id: str, layers: list[int], port: int, tls: bool | None = None
+        self,
+        release_id: str,
+        layers: list[int],
+        port: int,
+        tls: bool | None = None,
+        *,
+        memory_layers: list[int] | None = None,
+        queue_depth: float = 0.0,
+        load: float = 0.0,
+        bandwidth_mbps: float = 0.0,
     ) -> bytes:
         """Canonical signed payload suitable for both LAN and DHT transport."""
-        return _canonical(self._advertisement(release_id, layers, port, tls))
+        return _canonical(
+            self._advertisement(
+                release_id,
+                layers,
+                port,
+                tls,
+                memory_layers=memory_layers,
+                queue_depth=queue_depth,
+                load=load,
+                bandwidth_mbps=bandwidth_mbps,
+            )
+        )
 
     def advertise(
-        self, release_id: str, layers: list[int], port: int, tls: bool | None = None
+        self,
+        release_id: str,
+        layers: list[int],
+        port: int,
+        tls: bool | None = None,
+        *,
+        memory_layers: list[int] | None = None,
+        queue_depth: float = 0.0,
+        load: float = 0.0,
+        bandwidth_mbps: float = 0.0,
     ) -> None:
-        data = self.advertisement_bytes(release_id, layers, port, tls)
+        data = self.advertisement_bytes(
+            release_id,
+            layers,
+            port,
+            tls,
+            memory_layers=memory_layers,
+            queue_depth=queue_depth,
+            load=load,
+            bandwidth_mbps=bandwidth_mbps,
+        )
         self.announce(data)
         if self._socket:
             try:
@@ -222,15 +294,81 @@ class LayerDiscovery:
                 ttl=ttl,
                 source=source,
                 pubkey=pubkey,
+                layers_memory=set(
+                    int(i) for i in payload.get("layers_memory", []) or []
+                ),
+                queue_depth=float(payload.get("queue_depth", 0.0) or 0.0),
+                load=float(payload.get("load", 0.0) or 0.0),
+                bandwidth_mbps=float(payload.get("bandwidth_mbps", 0.0) or 0.0),
+                alive=True,
             )
             with self._lock:
                 previous = self._nodes.get(info.node_id)
                 if previous:
                     info.latency_ms = previous.latency_ms
+                    if not info.layers_memory:
+                        info.layers_memory = set(previous.layers_memory)
+                    if not info.queue_depth:
+                        info.queue_depth = previous.queue_depth
+                    if not info.load:
+                        info.load = previous.load
+                    if not info.bandwidth_mbps:
+                        info.bandwidth_mbps = previous.bandwidth_mbps
                 self._nodes[info.node_id] = info
             return info
         except (ValueError, KeyError, TypeError, json.JSONDecodeError):
             return None
+
+    def update_telemetry(self, address: str, **values) -> bool:
+        """Слить живые пинги/очередь/память в запись узла без нового объявления."""
+        host = LayerNodeInfo.host_of(address)
+        now = time.time()
+        updated = False
+        with self._lock:
+            for info in self._nodes.values():
+                if LayerNodeInfo.host_of(info.address) != host:
+                    continue
+                if "latency_ms" in values:
+                    try:
+                        info.latency_ms = max(0.0, float(values["latency_ms"]))
+                    except (TypeError, ValueError):
+                        pass
+                if "queue_depth" in values:
+                    try:
+                        info.queue_depth = max(0.0, float(values["queue_depth"]))
+                    except (TypeError, ValueError):
+                        pass
+                if "load" in values:
+                    try:
+                        info.load = max(0.0, min(1.0, float(values["load"])))
+                    except (TypeError, ValueError):
+                        pass
+                if "bandwidth_mbps" in values:
+                    try:
+                        info.bandwidth_mbps = max(
+                            0.0, float(values["bandwidth_mbps"])
+                        )
+                    except (TypeError, ValueError):
+                        pass
+                if "layers_memory" in values:
+                    try:
+                        info.layers_memory = {
+                            int(value) for value in values["layers_memory"] or []
+                        }
+                    except (TypeError, ValueError):
+                        pass
+                if "alive" in values:
+                    info.alive = bool(values["alive"])
+                if "layers" in values:
+                    try:
+                        info.layers = {int(value) for value in values["layers"] or []}
+                    except (TypeError, ValueError):
+                        pass
+                # Свежая телеметрия продлевает жизнь записи, даже если multicast
+                # объявление задержалось.
+                info.last_seen = max(info.last_seen, now)
+                updated = True
+        return updated
 
     def nodes(self, release_id: str | None = None) -> list[LayerNodeInfo]:
         now = time.time()
@@ -257,7 +395,10 @@ class LayerDiscovery:
 
     def is_alive(self, address: str) -> bool:
         host = LayerNodeInfo.host_of(address)
-        return any(LayerNodeInfo.host_of(info.address) == host for info in self.nodes())
+        return any(
+            LayerNodeInfo.host_of(info.address) == host and info.alive
+            for info in self.nodes()
+        )
 
     def stop(self) -> None:
         self._stop.set()

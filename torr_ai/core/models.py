@@ -182,9 +182,51 @@ class PeerInfo:
     ul_speed: float = 0.0
     latency_ms: float = 0.0
     reputation: int = 0
+    # Логический оркестратор различает «слой лежит на диске» и «слой уже
+    # загружен в RAM/VRAM»: холодный диск нельзя выдавать за быстрый маршрут.
+    layers_memory: list[int] = field(default_factory=list)
+    queue_depth: float = 0.0
+    load: float = 0.0
+    bandwidth_mbps: float = 0.0
+    alive: bool = True
+    node_id: str = ""
+    source: str = "lan"
+    last_seen: float = field(default_factory=time.time)
+    failures: int = 0
+    # Причина последнего выбора пира/сида (для телеметрии UI и API).
+    last_reason: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+    @property
+    def memory_layers(self) -> set[int]:
+        return set(self.layers_memory)
+
+    def has_layer(self, index: int, *, memory_only: bool = False) -> bool:
+        if memory_only:
+            return index in self.layers_memory
+        return index in self.layers or index in self.layers_memory
+
+    def layer_cost_ms(self, index: int, settings: "Settings") -> float:
+        """Стоимость одного прыжка до клона: пинг + очередь + загрузка + диск.
+
+        Репутация мягко снижает эффективную задержку (R8/R12), но не обнуляет
+        пинг: вредный, но быстрый узел не должен выглядеть бесплатным.
+        """
+        ping = max(0.05, float(self.latency_ms or 0.05))
+        reputation = max(-10, min(10, int(self.reputation or 0)))
+        ping *= 1.0 - reputation * 0.04
+        queue = max(0.0, float(self.queue_depth or 0.0)) * float(
+            getattr(settings, "queue_wait_ms", 3.0) or 0.0
+        )
+        load = max(0.0, min(1.0, float(self.load or 0.0))) * float(
+            getattr(settings, "load_penalty_ms", 8.0) or 0.0
+        )
+        cold = 0.0 if self.has_layer(index, memory_only=True) else float(
+            getattr(settings, "cold_layer_penalty_ms", 4.0) or 0.0
+        )
+        return max(0.05, ping + queue + load + cold)
 
 
 @dataclass
@@ -210,6 +252,13 @@ class RouteHop:
     layers: str
     latency_ms: float = 0.0
     remote: bool = False
+    # Телеметрия выбора: почему узел попал в маршрут и что он держит.
+    reason: str = ""
+    cost_ms: float = 0.0
+    queue_depth: float = 0.0
+    load: float = 0.0
+    memory_ready: bool = False
+    node_id: str = ""
 
 
 @dataclass
@@ -332,6 +381,22 @@ class Settings:
     unload_idle_minutes: int = 15
     remote_layer_timeout_ms: int = 3000
     max_remote_hops: int = 3
+    # Логический оркестратор: пинг-маршрутизация и репликация клонов слоёв.
+    max_hop_latency_ms: float = 400.0  # максимум пинга на один прыжок; 0 = без лимита
+    route_ping_budget_ms: float = 0.0  # 0 = без общего бюджета задержки маршрута
+    route_transition_ms: float = 6.0  # цена смены узла в цепочке слоёв
+    queue_wait_ms: float = 3.0  # штраф за одну задачу в очереди клона
+    load_penalty_ms: float = 8.0  # штраф за полную загрузку клона
+    cold_layer_penalty_ms: float = 4.0  # слой на диске, но не в RAM/VRAM
+    prefer_local_ping_ms: float = 80.0  # выше этого пинга локальные слои выгоднее
+    layer_replication_target: int = 2  # минимальное число живых клонов слоя
+    layer_replication_max_target: int = 8
+    auto_replicate_layers: bool = True
+    replication_interval_s: float = 20.0
+    replication_retry_s: float = 90.0
+    replication_max_layers: int = 4
+    orchestrator_interval_s: float = 8.0
+    ping_probe_timeout_ms: int = 1500
     # Очередь генерации: сколько запросов/сессий выполняется одновременно.
     max_concurrent_generations: int = 2  # 0 = без ограничения
     max_concurrent_per_session: int = 1

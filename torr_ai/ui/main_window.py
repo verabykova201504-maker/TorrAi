@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 
 from .. import __version__
 from .chat_view import ChatView
+from .orchestrator_view import OrchestratorView
 from .settings_view import RulesView, SettingsView
 from .statistics_view import StatisticsView
 from .theme import STYLESHEET, expanding, fit_to_screen, human_size, human_speed
@@ -62,14 +63,17 @@ class MainWindow(QMainWindow):
         self.torrents = TorrentsView(service)
         self.chat = ChatView(service)
         self.stats = StatisticsView(service)
+        self.orchestrator = OrchestratorView(service)
         self.settings = SettingsView(service, self)
         self.rules = RulesView()
         self.tabs.addTab(self.torrents, "Торренты")
         self.tabs.addTab(self.chat, "Чат")
+        self.tabs.addTab(self.orchestrator, "Оркестратор")
         self.tabs.addTab(self.stats, "Статистика")
         self.tabs.addTab(self.settings, "Настройки")
-        self.tabs.addTab(self.rules, "Правила R1–R19")
+        self.tabs.addTab(self.rules, "Правила R1–R33")
         self.torrents.open_chat_requested.connect(self._goto_chat)
+        self.tabs.currentChanged.connect(self._on_tab_changed)
         self.setCentralWidget(self.tabs)
 
         self._make_toolbar()
@@ -137,6 +141,8 @@ class MainWindow(QMainWindow):
         if self._ticks % 5 == 0:
             self.stats.refresh()
             self.chat.refresh()
+            if self.tabs.currentWidget() is self.orchestrator:
+                self.orchestrator.refresh()
             for entry in entries:
                 if self.service.gateway.maybe_unload_idle(entry):
                     self.service.log(f"R19: модель {entry.id} выгружена после простоя")
@@ -145,6 +151,10 @@ class MainWindow(QMainWindow):
         self.lbl_dht.setText(f"DHT: {sum(e.seeds for e in entries)} сидов · {sum(e.peers for e in entries)} пиров")
         self.lbl_disk.setText(f"Свободно: {human_size(self.service.storage.free_bytes())}")
         self.lbl_speed.setText(f"↓ {human_speed(dl)}   ↑ {human_speed(ul)}")
+
+    def _on_tab_changed(self, index: int) -> None:
+        if self.tabs.widget(index) is self.orchestrator:
+            self.orchestrator.refresh()
 
     def _goto_chat(self, release_id: str) -> None:
         entry = self.service.entry(release_id)
@@ -173,7 +183,7 @@ class MainWindow(QMainWindow):
             self,
             "Локальный API",
             f"OpenAI-совместимый endpoint:\nhttp://{s.api_host}:{s.api_port}/v1/chat/completions\n\n"
-            "GET /v1/models · GET /v1/status\n"
+            "GET /v1/models · GET /v1/status · GET /v1/orchestrator/state\n"
             "POST /v1/images/generations · POST /v1/audio/speech\n"
             "Потоковый режим: stream: true; вложения — content parts image_url/input_audio",
         )
@@ -185,7 +195,8 @@ class MainWindow(QMainWindow):
             f"TorrAi {__version__}\n\nРаспределённое хранение и запуск локальных ИИ-моделей в стиле BitTorrent.\n"
             "Интерфейс uTorrent-стиля: список релизов, куски/слои, пиры, скорости, доверие.\n"
             "Вкладка «Чат» — потоковое общение с запущенной моделью и маршрутом слоёв.\n\n"
-            "R1–R19: подписи, хеши, квота, критические слои, приватность активаций.",
+            "R1–R33: подписи, хеши, квота, критические слои, приватность активаций, "
+            "репутация и кредиты.",
         )
 
     def closeEvent(self, event) -> None:  # noqa: N802

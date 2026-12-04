@@ -13,11 +13,13 @@ from ..core.events import EventBus
 from ..core.models import Manifest, ModelStatus, PieceStatus, Settings, TorrentEntry, VerificationVerdict
 from ..core.paths import safe_relative_path
 from ..core.pieces import piece_indices
-from ..core.rules import can_seed, check_license, download_order
+from ..core.rules import can_seed, check_license
 from ..inference.adapters import RuntimeManager
 from ..inference.api import ApiServer
 from ..inference.gateway import ChatGateway
 from ..inference.node import LayerNodeServer, LayerSource, RemoteLayerClient, ensure_layer_kernel
+from ..inference.orchestrator import LayerOrchestrator
+from ..inference.planner import local_ready_layers
 from ..storage.cache import StorageManager, hash_layer_bytes
 from ..swarm.bep19 import torrent_summary
 from ..swarm.dht import DhtLayerDiscovery, select_dht_host
@@ -100,11 +102,26 @@ class ApplicationService:
         self.discovery.set_reputation_provider(
             lambda address: self.ledger.reputation(address, self.settings.mesh_secret)
         )
+        # Единая точка наблюдения: клоны слоёв, пинги, репликация и маршруты.
+        self.orchestrator = LayerOrchestrator(
+            self.settings,
+            bus=self.bus,
+            remote=self.remote_layers,
+            discovery=self.discovery,
+            ledger=self.ledger,
+            reputation_provider=lambda address: self.ledger.reputation(
+                address, self.settings.mesh_secret
+            ),
+        )
         self.gateway.set_discovery(self.discovery)
+        self.gateway.set_orchestrator(self.orchestrator)
+        self.gateway.orchestrator_state_provider = self.orchestrator_status
         self._ad_stop = threading.Event()
         self._ad_thread: threading.Thread | None = None
         self._gossip_stop = threading.Event()
         self._gossip_thread: threading.Thread | None = None
+        self._orch_stop = threading.Event()
+        self._orch_thread: threading.Thread | None = None
         self._dht_cache: dict[str, tuple[float, list]] = {}
         self.bus.subscribe("log", self.log)
 
@@ -117,11 +134,16 @@ class ApplicationService:
             try:
                 address = self.layer_node.start(port=self.settings.layer_node_port)
                 self.remote_layers.local_address = address
+                self.orchestrator.set_local_addresses(address)
                 self.log(f"R9: узел слоёв слушает {address} (HMAC-SHA256)")
             except OSError as exc:
                 self.log(f"узел слоёв не запущен: {exc}")
         self._ad_thread = threading.Thread(target=self._advertise_loop, name="torr-ai-ads", daemon=True)
         self._ad_thread.start()
+        self._orch_thread = threading.Thread(
+            target=self._orchestrator_loop, name="torr-ai-orchestrator", daemon=True
+        )
+        self._orch_thread.start()
         if self.settings.reputation_gossip_enabled:
             self._gossip_thread = threading.Thread(
                 target=self._gossip_loop, name="torr-ai-rep-gossip", daemon=True
@@ -616,7 +638,17 @@ class ApplicationService:
                 candidate = Path(entry.path) / manifest.files[0].path
                 if candidate.exists() and candidate.stat().st_size >= manifest.files[0].size:
                     real_path = str(candidate)
-            self.layer_node.add_source(LayerSource(manifest, real_path))
+            # R1: объявляем и отдаём только полностью проверенные локальные слои.
+            available = set(local_ready_layers(entry))
+            memory = available if entry.runtime_loaded else set()
+            self.layer_node.add_source(
+                LayerSource(
+                    manifest,
+                    real_path,
+                    available_layers=available,
+                    memory_layers=memory,
+                )
+            )
             if real_path and entry.id not in self._kernel_logged:
                 kernel = ensure_layer_kernel(entry.id, real_path, manifest.layers)
                 if kernel:
@@ -627,10 +659,24 @@ class ApplicationService:
         while not self._ad_stop.is_set():
             try:
                 self._register_layer_sources()
+                telemetry = self.layer_node.telemetry()
                 for entry in self.entries:
-                    layers = [layer.index for layer in entry.manifest.layers]
+                    layers = local_ready_layers(entry)
+                    if not layers:
+                        continue
+                    source = self.layer_node.sources.get(entry.id)
+                    memory = source.layers_memory() if source else []
                     self.discovery.advertise(
-                        entry.id, layers, self.settings.layer_node_port, self.settings.layer_node_tls
+                        entry.id,
+                        layers,
+                        self.settings.layer_node_port,
+                        self.settings.layer_node_tls,
+                        memory_layers=memory,
+                        queue_depth=float(telemetry.get("queue_depth", 0.0)),
+                        load=float(telemetry.get("load", 0.0)),
+                        bandwidth_mbps=float(
+                            telemetry.get("bandwidth_mbps", 0.0)
+                        ),
                     )
                     self.dht.publish(
                         entry.id, layers, self.settings.layer_node_port, self.settings.layer_node_tls
@@ -638,6 +684,88 @@ class ApplicationService:
             except Exception as exc:
                 self.log(f"ошибка объявления слоёв: {exc}")
             self._ad_stop.wait(5.0)
+
+    def _orchestrator_loop(self) -> None:
+        """Пинговать клоны и подтягивать редкие слои без блокировки UI."""
+        self._orch_stop.wait(2.0)
+        while not self._orch_stop.is_set():
+            try:
+                self.refresh_orchestrator()
+            except Exception as exc:
+                self.log(f"оркестратор: {exc}")
+            interval = max(
+                2.0, float(getattr(self.settings, "orchestrator_interval_s", 8.0) or 8.0)
+            )
+            self._orch_stop.wait(interval)
+
+    def refresh_orchestrator(self, *, probe_limit: int = 16) -> dict[str, object]:
+        """Снять живые пинги и попробовать дозалить дефицитные слои."""
+        probed = 0
+        failed = 0
+        seen: set[str] = set()
+        for entry in self.entries:
+            for peer in self.peers_for(entry):
+                value = str(peer.address or "")
+                if not value or value in seen:
+                    continue
+                seen.add(value)
+                if probed >= probe_limit:
+                    break
+                try:
+                    if self.orchestrator.probe(value) is None:
+                        failed += 1
+                    else:
+                        probed += 1
+                except Exception:
+                    failed += 1
+            if probed >= probe_limit:
+                break
+        replicated: list[dict] = []
+        for entry in self.incomplete_entries():
+            if not self.settings.auto_replicate_layers:
+                break
+            result = self.orchestrator.auto_replicate(
+                entry,
+                self.peers_for(entry),
+                fetcher=self._replicate_layer,
+            )
+            if result.get("fetched"):
+                replicated.append({"release_id": entry.id, **result})
+                self.store.save_torrent(entry)
+                self.bus.publish("torrents", self.entries)
+        return {"probed": probed, "failed": failed, "replicated": replicated}
+
+    def _replicate_layer(self, entry: TorrentEntry, index: int, peer) -> bool:
+        """Скачать конкретный слой у выбранного оркестратором клона."""
+        layer = entry.manifest.layers[index]
+        if reason := self._layer_hash_error(layer):
+            self.log(reason)
+            return False
+        try:
+            data = self.remote_layers.fetch_layer(
+                peer.address, entry.id, index, layer.sha256
+            )
+        except Exception as exc:
+            self.log(f"репликация: {peer.address} не отдал слой {index}: {exc}")
+            return False
+        if not self._store_layer(entry, layer, data):
+            return False
+        previous = self.layer_node.sources.get(entry.id)
+        source_path = previous.path if previous is not None else ""
+        if entry.manifest.files and entry.path:
+            candidate = Path(entry.path) / entry.manifest.files[0].path
+            if candidate.exists() and candidate.stat().st_size >= entry.manifest.files[0].size:
+                source_path = str(candidate)
+        available = set(local_ready_layers(entry))
+        self.layer_node.add_source(
+            LayerSource(
+                entry.manifest,
+                source_path,
+                available_layers=available,
+                memory_layers=available if entry.runtime_loaded else set(),
+            )
+        )
+        return True
 
     def _gossip_loop(self) -> None:
         # Дать discovery/DHT время найти узлы перед первым обменом.
@@ -697,12 +825,15 @@ class ApplicationService:
         return accepted
 
     def peers_for(self, entry: TorrentEntry) -> list:
-        """R12: discovered authenticated nodes + swarm peers."""
+        """R12: discovered authenticated nodes + swarm peers + live telemetry."""
         peers = list(entry.peer_list)
         known = {peer.address for peer in peers}
         for peer in self.discovery.peers(entry.id):
             if peer.address not in known:
                 peers.append(peer)
+        orchestrator = getattr(self, "orchestrator", None)
+        if orchestrator is not None:
+            return orchestrator.merge_peers(peers)
         return peers
 
     def inference_peers(self, entry: TorrentEntry | None) -> list:
@@ -712,8 +843,12 @@ class ApplicationService:
         return self.peers_for(entry)
 
     def apply_download_priorities(self, entry: TorrentEntry) -> None:
-        """R7:critical-слои и редкие слои получают максимальный приоритет кусков."""
-        order = download_order(entry.manifest.layers, self.peers_for(entry))
+        """R7: критические, редкие и дефицитные клоны получают высокий приоритет."""
+        orchestrator = getattr(self, "orchestrator", None)
+        if orchestrator is not None:
+            order = orchestrator.download_order(entry, self.peers_for(entry))
+        else:
+            order = [layer.index for layer in entry.manifest.layers]
         for rank, index in enumerate(order):
             if index >= len(entry.manifest.layers):
                 continue
@@ -883,7 +1018,12 @@ class ApplicationService:
             node.as_peer(self.ledger.reputation(node.address, self.settings.mesh_secret))
             for node in nodes
         ]
-        order = download_order(entry.manifest.layers, peers)
+        orchestrator = getattr(self, "orchestrator", None)
+        order = (
+            orchestrator.download_order(entry, peers)
+            if orchestrator is not None
+            else [layer.index for layer in entry.manifest.layers]
+        )
         fetched: list[int] = []
         for index in order:
             if len(fetched) >= max_layers or index >= len(entry.manifest.layers):
@@ -895,22 +1035,33 @@ class ApplicationService:
                 self.log(f"слой {layer.index}: {reason}")
                 continue
             holders = [node for node in nodes if index in node.layers]
-            holders.sort(
-                key=lambda node: (
-                    -self.ledger.reputation(node.address, self.settings.mesh_secret),
-                    node.latency_ms,
+            if orchestrator is not None:
+                choice = orchestrator.select_seed(entry, index, peers)
+                if choice is not None:
+                    holders.sort(
+                        key=lambda node: (node.address != choice.peer.address, node.latency_ms)
+                    )
+            else:
+                holders.sort(
+                    key=lambda node: (
+                        -self.ledger.reputation(node.address, self.settings.mesh_secret),
+                        node.latency_ms,
+                    )
                 )
-            )
             for node in holders[: max(1, self.settings.max_remote_hops)]:
                 try:
                     data = self.remote_layers.fetch_layer(
                         node.address, entry.id, index, layer.sha256
                     )
                 except Exception as exc:
+                    if orchestrator is not None:
+                        orchestrator.mark_failure(node.address, str(exc))
                     self.log(f"DHT-узел {node.address} не отдал слой {index}: {exc}")
                     continue
                 if self._store_layer(entry, layer, data):
                     fetched.append(index)
+                    if orchestrator is not None:
+                        orchestrator.mark_success(node.address)
                     self.log(f"DHT: слой {index} загружен от {node.address}")
                     break
         if fetched:
@@ -949,16 +1100,81 @@ class ApplicationService:
             fetched_dht = self.download_from_dht(entry, max_layers=max_layers, refresh=True)
         except Exception as exc:
             errors.append(f"DHT: {exc}")
+        replicated: list[int] = []
+        if self._layer_missing(entry):
+            try:
+                result = self.orchestrator.auto_replicate(
+                    entry,
+                    self.peers_for(entry),
+                    fetcher=self._replicate_layer,
+                    max_layers=max_layers,
+                    force=True,
+                )
+                replicated = list(result.get("fetched", []))
+                errors.extend(str(item) for item in result.get("errors", []))
+            except Exception as exc:
+                errors.append(f"репликация: {exc}")
         missing = sum(1 for p in entry.pieces if p != PieceStatus.VERIFIED)
         return {
             "release_id": release_id,
             "webseed_layers": fetched_web,
             "dht_layers": fetched_dht,
+            "replicated_layers": replicated,
             "missing_pieces": missing,
             "progress": entry.progress,
             "status": entry.status.value,
             "errors": errors,
         }
+
+    @staticmethod
+    def _layer_missing(entry: TorrentEntry) -> bool:
+        return any(piece != PieceStatus.VERIFIED for piece in entry.pieces)
+
+    def storage_status(self) -> dict:
+        """Квота и занятость диска в форме, удобной для UI/API."""
+        tier = str(getattr(self.settings, "storage_tier", "auto") or "auto").lower()
+        quota_gb = float(getattr(self.settings, "quota_gb", 0.0) or 0.0)
+        if tier == "hdd":
+            quota_gb = float(getattr(self.settings, "quota_hdd_gb", 0.0) or quota_gb)
+        elif tier == "ssd":
+            quota_gb = float(getattr(self.settings, "quota_ssd_gb", 0.0) or quota_gb)
+        return {
+            "tier": tier,
+            "used_bytes": self.storage.used_bytes(),
+            "free_bytes": self.storage.free_bytes(),
+            "quota_bytes": max(0, int(quota_gb * 1024**3)),
+        }
+
+    def orchestrator_status(
+        self, release_id: str = "", *, with_peers: bool = True
+    ) -> dict:
+        """Полная картина торрент-слоя: клоны, память, пинги, очереди, маршруты."""
+        entry = self.entry(release_id) if release_id else None
+        queues = (
+            self.gateway.scheduler.snapshot()
+            if getattr(self.gateway, "scheduler", None)
+            else {}
+        )
+        snapshot = self.orchestrator.snapshot(
+            entry,
+            self.peers_for(entry) if entry is not None else None,
+            queues=queues,
+        )
+        snapshot["node"] = self.layer_node.telemetry()
+        snapshot["storage"] = self.storage_status()
+        snapshot["download_queue"] = [
+            {
+                "release_id": item.id,
+                "name": item.manifest.name,
+                "priority": item.priority,
+                "progress": round(item.progress, 4),
+                "status": item.status.value,
+            }
+            for item in self.incomplete_entries()[:20]
+        ]
+        if not with_peers:
+            snapshot.pop("peers", None)
+        return snapshot
 
     def node_status(self) -> list[dict]:
         return [
@@ -966,6 +1182,14 @@ class ApplicationService:
                 "address": info.address,
                 "release": info.release_id,
                 "layers": ", ".join(str(i) for i in sorted(info.layers)[:12]),
+                "memory_layers": ", ".join(
+                    str(i) for i in sorted(info.layers_memory)[:12]
+                ),
+                "queue_depth": info.queue_depth,
+                "load": info.load,
+                "bandwidth_mbps": info.bandwidth_mbps,
+                "alive": info.alive,
+                "latency_ms": info.latency_ms,
                 "last_seen": round(time.time() - info.last_seen, 1),
                 "source": info.source,
                 "reputation": self.ledger.reputation(info.address, self.settings.mesh_secret),
@@ -977,12 +1201,16 @@ class ApplicationService:
     def shutdown(self) -> None:
         self._ad_stop.set()
         self._gossip_stop.set()
+        self._orch_stop.set()
         if self._ad_thread:
             self._ad_thread.join(timeout=2.0)
             self._ad_thread = None
         if self._gossip_thread:
             self._gossip_thread.join(timeout=2.0)
             self._gossip_thread = None
+        if self._orch_thread:
+            self._orch_thread.join(timeout=2.0)
+            self._orch_thread = None
         self.gateway.runtime.stop()
         self.api.stop()
         self.swarm.shutdown()

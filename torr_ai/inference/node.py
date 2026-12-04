@@ -41,6 +41,7 @@ MAX_FORWARD_BODY = 2 * 1024 * 1024
 MAX_KV_TOKENS = 128
 FRESHNESS_SECONDS = 30
 FORWARD_PATH = "/v1/forward"
+PING_PATH = "/v1/ping"
 REPUTATION_PATH = "/v1/reputation"
 REPUTATION_GOSSIP_PATH = "/v1/reputation/gossip"
 OBSERVER_CHALLENGE_PATH = "/v1/observer/challenge"
@@ -275,13 +276,55 @@ def _clean_activation(value) -> list[float]:
 
 @dataclass
 class LayerSource:
+    """Локальный источник слоёв для узла.
+
+    ``available_layers`` ограничивает отдачу только проверенными слоями (R1):
+    узел не должен объявлять и отдавать недокачанный слой. ``memory_layers``
+    отделяет холодный диск от слоёв, уже загруженных в RAM/VRAM, чтобы
+    оркестратор не считал диск быстрым маршрутом.
+    """
+
     manifest: Manifest
     path: str = ""
+    available_layers: set[int] | None = None
+    memory_layers: set[int] | None = None
+    available: bool = True
+
+    def all_layers(self) -> list[LayerInfo]:
+        return list(self.manifest.layers)
 
     def layers(self) -> list[LayerInfo]:
-        return self.manifest.layers
+        """Отдаваемые слои: только проверенные и разрешённые к публикации."""
+        if not self.available:
+            return []
+        if self.available_layers is None:
+            return list(self.manifest.layers)
+        return [
+            layer
+            for layer in self.manifest.layers
+            if layer.index in self.available_layers
+        ]
+
+    def layer(self, index: int) -> LayerInfo | None:
+        for layer in self.layers():
+            if layer.index == index:
+                return layer
+        return None
+
+    def layers_memory(self) -> list[int]:
+        """Слои, готовые без чтения с диска (RAM/VRAM или синтетический источник)."""
+        indices = {layer.index for layer in self.layers()}
+        if not indices:
+            return []
+        if self.memory_layers is not None:
+            return sorted(indices & {int(value) for value in self.memory_layers})
+        # Синтетический источник вычисляется в памяти; реальный файл холодный,
+        # пока сервис явно не сообщит, что слой прогрет.
+        return sorted(indices) if not self.path else []
 
     def read(self, layer: LayerInfo) -> bytes:
+        if self.layer(layer.index) is None:
+            raise ValueError(f"слой {layer.index} недоступен на этом узле")
         if self.path:
             offset = layer.piece_start * self.manifest.piece_size
             size = (layer.piece_end - layer.piece_start + 1) * self.manifest.piece_size
@@ -313,9 +356,16 @@ class LayerNodeServer:
         self._seen_nonces: dict[str, float] = {}
         self._lock = threading.Lock()
         # Лимит одновременных тяжёлых RPC на узел (слои и forward).
-        self._request_slots = threading.BoundedSemaphore(
-            max(1, int(getattr(settings, "max_remote_layer_concurrency", 4) or 1))
+        self._max_concurrency = max(
+            1, int(getattr(settings, "max_remote_layer_concurrency", 4) or 1)
         )
+        self._request_slots = threading.BoundedSemaphore(self._max_concurrency)
+        # Телеметрия для логического оркестратора: очередь, загрузка, отдача.
+        self._started_at = time.time()
+        self._in_flight = 0
+        self._served_requests = 0
+        self._served_bytes = 0
+        self._failed_requests = 0
         self.server: ThreadingHTTPServer | None = None
         self.thread: threading.Thread | None = None
         self.scheme = "https" if settings.layer_node_tls else "http"
@@ -330,13 +380,21 @@ class LayerNodeServer:
             * 2.0,
         )
         acquired = self._request_slots.acquire(timeout=timeout)
+        if acquired:
+            with self._lock:
+                self._in_flight += 1
         try:
             yield acquired
         finally:
             if acquired:
+                with self._lock:
+                    self._in_flight = max(0, self._in_flight - 1)
                 self._request_slots.release()
 
     def _record_served(self, release_id: str, index: int, size: int) -> None:
+        with self._lock:
+            self._served_requests += 1
+            self._served_bytes += max(0, int(size))
         if self.ledger is None:
             return
         try:
@@ -356,6 +414,39 @@ class LayerNodeServer:
         self.sources[source.manifest.release_id] = source
         if source.path:
             ensure_layer_kernel(source.manifest.release_id, source.path, source.layers())
+
+    def telemetry(self) -> dict:
+        """Снимок состояния узла для ``/v1/node/info`` и ``/v1/ping``."""
+        with self._lock:
+            in_flight = self._in_flight
+            served = self._served_requests
+            served_bytes = self._served_bytes
+            failed = self._failed_requests
+            uptime = max(0.0, time.time() - self._started_at)
+        return {
+            "node_id": self.node_id,
+            "queue_depth": float(in_flight),
+            "in_flight": int(in_flight),
+            "max_concurrency": int(self._max_concurrency),
+            "load": round(min(1.0, in_flight / max(1, self._max_concurrency)), 3),
+            "bandwidth_mbps": round(
+                served_bytes / max(1.0, uptime) / (1024 * 1024), 3
+            ),
+            "served_requests": served,
+            "failed_requests": failed,
+            "uptime_s": round(uptime, 1),
+            "alive": True,
+        }
+
+    def layer_details(self) -> dict[str, dict[str, list[int]]]:
+        details: dict[str, dict[str, list[int]]] = {}
+        for release_id, source in self.sources.items():
+            layers = [layer.index for layer in source.layers()]
+            details[release_id] = {
+                "disk": layers,
+                "memory": source.layers_memory(),
+            }
+        return details
 
     def _consume_nonce(self, ts: str, nonce: str) -> bool:
         try:
@@ -504,18 +595,21 @@ class LayerNodeServer:
             def do_GET(self) -> None:
                 parsed = urllib.parse.urlparse(self.path)
                 params = {k: v[0] for k, v in urllib.parse.parse_qs(parsed.query).items()}
-                if parsed.path == "/v1/node/info":
+                if parsed.path in ("/v1/node/info", PING_PATH):
                     if not outer._valid_request(parsed.path, params):
                         self._send(403, b'{"error":"bad signature"}')
                         return
+                    details = outer.layer_details()
                     payload = {
-                        "node_id": outer.node_id,
-                        "version": "3",
+                        **outer.telemetry(),
+                        "version": "4",
                         "observer_pubkey": outer.observer_pubkey,
+                        # Совместимость: старые клиенты читают плоскую карту релизов.
                         "releases": {
-                            rid: [layer.index for layer in source.layers()]
-                            for rid, source in outer.sources.items()
+                            rid: list(state["disk"])
+                            for rid, state in details.items()
                         },
+                        "layers": details,
                         "forward": True,
                     }
                     self._send(200, canonical_json(payload))
@@ -546,8 +640,9 @@ class LayerNodeServer:
                             proof_release, proof_index = "", -1
                         proof_sha = ""
                         source = outer.sources.get(proof_release)
-                        if source and 0 <= proof_index < len(source.layers()):
-                            proof_sha = str(source.layers()[proof_index].sha256 or "")
+                        proof_layer = source.layer(proof_index) if source else None
+                        if proof_layer is not None:
+                            proof_sha = str(proof_layer.sha256 or "")
                         if not proof_sha:
                             proof_release, proof_index = "", -1
                         needs_release = trust.require_release or bool(trust.allowed_releases)
@@ -662,7 +757,8 @@ class LayerNodeServer:
                         index = int(params.get("index", "-1"))
                     except ValueError:
                         index = -1
-                    if not source or index < 0 or index >= len(source.layers()):
+                    layer = source.layer(index) if source else None
+                    if layer is None:
                         self._send(404, b'{"error":"layer not found"}')
                         return
                     if not outer._voucher_allowed(
@@ -674,7 +770,7 @@ class LayerNodeServer:
                         if not admitted:
                             self._send(503, b'{"error":"node busy"}')
                             return
-                        data = source.read(source.layers()[index])
+                        data = source.read(layer)
                         receipt = outer._spend_receipt(
                             params.get("voucher"), params.get("release", ""), index
                         )
@@ -714,7 +810,7 @@ class LayerNodeServer:
                     window = max(1, min(int(payload.get("window", MAX_KV_TOKENS)), MAX_KV_TOKENS))
                     kv = _clean_kv(payload.get("kv"), len(activation), window)
                     source = outer.sources.get(release_id)
-                    if not source or index < 0 or index >= len(source.layers()):
+                    if not source or source.layer(index) is None:
                         self._send(404, b'{"error":"layer not found"}')
                         return
                     if not outer._voucher_allowed(
@@ -992,19 +1088,60 @@ class RemoteLayerClient:
         return {"sha256": response.headers.get("X-TorrAi-Sha256", ""), "signature": signature}
 
     def probe(self, address: str) -> dict:
+        """Запросить телеметрию узла и измерить реальный RTT до него."""
+        started = time.perf_counter()
         try:
             with _signed_get(
                 _base_url(address, self.settings.layer_node_tls),
                 self.settings.mesh_secret,
                 "/v1/node/info",
-                timeout=1.5,
+                timeout=max(0.5, self.settings.ping_probe_timeout_ms / 1000.0),
                 context=self._ssl(),
             ) as response:
                 body = response.read()
+            latency_ms = (time.perf_counter() - started) * 1000.0
             meta = self._verify_response(response, body)
             info = json.loads(body)
+            if not isinstance(info, dict):
+                raise NodeUnavailable("некорректный ответ телеметрии узла")
+            info["latency_ms"] = round(latency_ms, 3)
+            # Плоский список тёплых слоёв для discovery/телеметрии.
+            memory: list[int] = []
+            details = info.get("layers") or {}
+            if isinstance(details, dict):
+                for state in details.values():
+                    if isinstance(state, dict):
+                        memory.extend(
+                            int(value)
+                            for value in state.get("memory", []) or []
+                            if isinstance(value, (int, float))
+                        )
+            info["_memory_layers"] = sorted(set(memory))
             info.update(meta)
             return info
+        except Exception as exc:
+            raise NodeUnavailable(str(exc)) from exc
+
+    def ping(self, address: str) -> dict:
+        """Лёгкий пинг клона слоя с измерением RTT (без передачи данных)."""
+        started = time.perf_counter()
+        try:
+            with _signed_get(
+                _base_url(address, self.settings.layer_node_tls),
+                self.settings.mesh_secret,
+                PING_PATH,
+                timeout=max(0.5, self.settings.ping_probe_timeout_ms / 1000.0),
+                context=self._ssl(),
+            ) as response:
+                body = response.read()
+            latency_ms = (time.perf_counter() - started) * 1000.0
+            meta = self._verify_response(response, body)
+            data = json.loads(body)
+            if not isinstance(data, dict):
+                raise NodeUnavailable("некорректный ответ ping")
+            data["latency_ms"] = round(latency_ms, 3)
+            data.update(meta)
+            return data
         except Exception as exc:
             raise NodeUnavailable(str(exc)) from exc
 
