@@ -129,7 +129,9 @@ against the signed manifest, and seeding/publishing happens only after a full ch
 - computes replication target `layer_replication_target..max_target` and prioritizes rare/critical layers;
 - selects seeds by minimum cost `ping + queue + load + cold disk`, not randomly;
 - builds inference routes with minimum total cost, preferring long local segments of already downloaded models;
+- checks `route_ping_budget_ms` against pure network RTT while queue/load/cold-disk penalties stay in `total_cost_ms`;
 - reroutes on clone failure or ping degradation above threshold while preserving working segments;
+- matches telemetry by exact `host:port` instead of merging nodes on the same host, and throttles replication per release;
 - exposes telemetry snapshot (clones, disk/RAM, pings, queues, routes, quotas, events) in `/v1/status`, `GET /v1/orchestrator/state`, and the UI "Orchestrator" tab.
 
 Key settings: `max_hop_latency_ms`, `route_ping_budget_ms`, `route_transition_ms`, `queue_wait_ms`, `load_penalty_ms`, `cold_layer_penalty_ms`, `prefer_local_ping_ms`, `layer_replication_target`, `layer_replication_max_target`, `auto_replicate_layers`, `replication_interval_s`, `orchestrator_interval_s`, `ping_probe_timeout_ms`.

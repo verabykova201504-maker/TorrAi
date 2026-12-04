@@ -129,7 +129,9 @@ sequenceDiagram
 - считает целевую репликацию `layer_replication_target..max_target` и поднимает приоритет редких/критических слоёв;
 - выбирает сид по минимальной стоимости `пинг + очередь + нагрузка + холодный диск`, а не случайно;
 - строит маршрут инференса с минимальной суммарной стоимостью, предпочитая длинные локальные сегменты уже скачанной модели;
+- считает `route_ping_budget_ms` по чистому сетевому RTT, а очередь/нагрузку/холодный диск учитывает отдельно в `total_cost_ms`;
 - перестраивает маршрут при отказе клона или деградации пинга выше порога, сохраняя работающие сегменты;
+- сопоставляет телеметрию по точному `host:port`, не смешивая узлы на одном хосте, и троттлит репликацию отдельно для каждого релиза;
 - отдаёт снимок телеметрии (клоны, диск/RAM, пинги, очереди, маршруты, квоты, события) в `/v1/status`, `GET /v1/orchestrator/state` и во вкладку UI «Оркестратор».
 
 Ключевые настройки: `max_hop_latency_ms`, `route_ping_budget_ms`, `route_transition_ms`, `queue_wait_ms`, `load_penalty_ms`, `cold_layer_penalty_ms`, `prefer_local_ping_ms`, `layer_replication_target`, `layer_replication_max_target`, `auto_replicate_layers`, `replication_interval_s`, `orchestrator_interval_s`, `ping_probe_timeout_ms`.
