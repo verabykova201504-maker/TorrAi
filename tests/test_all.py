@@ -1516,7 +1516,9 @@ class ReputationGossipTests(unittest.TestCase):
                     settings, node_id="client-B", local_address="127.0.0.1:9997"
                 ).probe(node.address)
                 self.assertEqual(meta["observer_pubkey"], key.public_hex)
-                self.assertEqual(meta["version"], "3")
+                self.assertEqual(meta["version"], "4")
+                self.assertIn("latency_ms", meta)
+                self.assertIn("queue_depth", meta)
             finally:
                 node.stop()
 
@@ -1652,9 +1654,18 @@ class ReputationGossipTests(unittest.TestCase):
                         data["pubkey"], "challenge-1", data["pow_nonce"], 6
                     )
                 )
+                # Один изменённый nonce всё ещё может случайно пройти 6-битный
+                # фильтр (вероятность 1/64), поэтому ищем доказуемо чужой nonce.
+                tampered_nonce = data["pow_nonce"] + "x"
+                for _ in range(64):
+                    if not verify_observer_pow(
+                        data["pubkey"], "challenge-1", tampered_nonce, 6
+                    ):
+                        break
+                    tampered_nonce += "x"
                 self.assertFalse(
                     verify_observer_pow(
-                        data["pubkey"], "challenge-1", data["pow_nonce"] + "x", 6
+                        data["pubkey"], "challenge-1", tampered_nonce, 6
                     )
                 )
                 client = RemoteLayerClient(
@@ -3810,6 +3821,17 @@ class ApiTests(unittest.TestCase):
                 self.assertIn("directory_slots_enabled", status)
                 self.assertIn("attestation_require_service_receipt", status)
                 self.assertGreaterEqual(status["credits"], 0)
+                self.assertIn("storage", status["orchestrator"])
+                release_id = service.entries[0].id
+                with urllib.request.urlopen(
+                    f"http://127.0.0.1:{port}/v1/orchestrator/state?release_id={release_id}",
+                    timeout=5,
+                ) as response:
+                    orchestration = json.loads(response.read())
+                self.assertTrue(orchestration["enabled"])
+                self.assertEqual(orchestration["release_id"], release_id)
+                for key in ("layers", "peers", "routes", "node", "storage", "download_queue"):
+                    self.assertIn(key, orchestration)
                 body = json.dumps({"model": service.entries[0].id, "messages": [{"role": "user", "content": "тест"}], "stream": False}).encode()
                 request = urllib.request.Request(
                     f"http://127.0.0.1:{port}/v1/chat/completions",
@@ -5163,6 +5185,134 @@ class GenerationSchedulerTests(unittest.TestCase):
         scheduler.release("same")
         scheduler.release("same")
         self.assertEqual(scheduler.running, 0)
+
+
+class OrchestratorTests(unittest.TestCase):
+    def _entry(self, signer: Signer, *, piece_count: int = 4, layers: int = 4):
+        manifest = Manifest(
+            release_id="orch/test",
+            name="Orch",
+            total_size=piece_count * 1024 * 1024,
+            piece_size=1024 * 1024,
+            files=[
+                FileInfo(
+                    path="model.bin",
+                    size=piece_count * 1024 * 1024,
+                    piece_start=0,
+                    piece_end=piece_count - 1,
+                )
+            ],
+            layers=[
+                LayerInfo(i, f"blk.{i}", 1024 * 1024, i, i) for i in range(layers)
+            ],
+        )
+        manifest = sign_manifest(manifest, signer)
+        entry = TorrentEntry(
+            manifest=manifest,
+            pieces=[PieceStatus.MISSING] * piece_count,
+            verification=VerificationVerdict("Verified", signer.public_hex[:12], True, True),
+        )
+        return entry
+
+    def test_completeness_prefers_local_and_nearest_clone(self) -> None:
+        from torr_ai.inference.orchestrator import LayerOrchestrator
+
+        with tempfile.TemporaryDirectory() as tmp:
+            signer = Signer(Path(tmp) / "key.key")
+            entry = self._entry(signer)
+            entry.pieces[0] = PieceStatus.VERIFIED
+            entry.pieces[1] = PieceStatus.VERIFIED
+            entry.progress = 0.5
+            settings = Settings(mesh_secret="s")
+            orch = LayerOrchestrator(settings)
+            peers = [
+                PeerInfo("near:1", layers=[2, 3], latency_ms=2.0, queue_depth=0, load=0.1),
+                PeerInfo("far:1", layers=[2, 3], latency_ms=40.0, queue_depth=1, load=0.2),
+            ]
+            plan = orch.plan_route(entry, peers)
+            self.assertTrue(plan.ready)
+            self.assertEqual(plan.local_layers, [0, 1])
+            self.assertEqual(plan.remote_layers, [2, 3])
+            self.assertTrue(all(hop.node == "near:1" for hop in plan.route if hop.remote))
+
+    def test_reroute_on_failed_clone(self) -> None:
+        from torr_ai.inference.orchestrator import LayerOrchestrator
+
+        with tempfile.TemporaryDirectory() as tmp:
+            signer = Signer(Path(tmp) / "key.key")
+            entry = self._entry(signer)
+            settings = Settings(mesh_secret="s")
+            orch = LayerOrchestrator(settings)
+            peers = [
+                PeerInfo("a:1", layers=[0, 1, 2, 3], latency_ms=2.0),
+                PeerInfo("b:1", layers=[0, 1, 2, 3], latency_ms=5.0),
+            ]
+            plan = orch.plan_route(entry, peers)
+            self.assertEqual(plan.remote_node(0), "a:1")
+            orch.mark_failure("a:1", "timeout")
+            rebuilt = orch.reroute(entry, peers, plan, failed_nodes={"a:1"})
+            self.assertTrue(rebuilt.ready)
+            self.assertTrue(all(hop.node != "a:1" for hop in rebuilt.route if hop.remote))
+
+    def test_replication_equalizes_rare_layers(self) -> None:
+        from torr_ai.inference.orchestrator import LayerOrchestrator
+
+        with tempfile.TemporaryDirectory() as tmp:
+            signer = Signer(Path(tmp) / "key.key")
+            entry = self._entry(signer, layers=4)
+            settings = Settings(mesh_secret="s", layer_replication_target=2)
+            orch = LayerOrchestrator(settings)
+            peers = [
+                PeerInfo("p1:1", layers=[0, 1, 2], latency_ms=1.0),
+                PeerInfo("p2:1", layers=[0, 1, 2], latency_ms=2.0),
+                PeerInfo("rare:1", layers=[3], latency_ms=3.0),
+            ]
+            states = orch.clone_states(entry, peers)
+            deficit = {state.index: state.deficit for state in states}
+            self.assertGreater(deficit[3], deficit[0])
+            fetched: list[int] = []
+
+            def fetcher(entry, index, peer):
+                fetched.append(index)
+                entry.pieces[index] = PieceStatus.VERIFIED
+                return True
+
+            result = orch.auto_replicate(entry, peers, fetcher=fetcher, max_layers=2, force=True)
+            self.assertIn(3, result["fetched"])
+
+    def test_missing_layer_blocks_ready(self) -> None:
+        from torr_ai.inference.orchestrator import LayerOrchestrator
+
+        with tempfile.TemporaryDirectory() as tmp:
+            signer = Signer(Path(tmp) / "key.key")
+            entry = self._entry(signer)
+            entry.pieces[0] = PieceStatus.VERIFIED
+            entry.pieces[1] = PieceStatus.VERIFIED
+            orch = LayerOrchestrator(Settings(mesh_secret="s"))
+            plan = orch.plan_route(
+                entry,
+                [PeerInfo("near:1", layers=[2], latency_ms=2.0)],
+            )
+            self.assertFalse(plan.ready)
+            self.assertEqual(plan.missing_layers, [3])
+            self.assertFalse(plan.completeness["complete"])
+
+    def test_seed_selection_uses_ping_and_queue(self) -> None:
+        from torr_ai.inference.orchestrator import LayerOrchestrator
+
+        with tempfile.TemporaryDirectory() as tmp:
+            signer = Signer(Path(tmp) / "key.key")
+            entry = self._entry(signer, layers=2)
+            settings = Settings(mesh_secret="s")
+            orch = LayerOrchestrator(settings)
+            peers = [
+                PeerInfo("busy:1", layers=[0], latency_ms=1.0, queue_depth=20, load=0.9),
+                PeerInfo("free:1", layers=[0], latency_ms=3.0, queue_depth=0, load=0.1),
+            ]
+            choice = orch.select_seed(entry, 0, peers)
+            self.assertIsNotNone(choice)
+            assert choice is not None
+            self.assertEqual(choice.peer.address, "free:1")
 
 
 class LayerNodeConcurrencyTests(unittest.TestCase):

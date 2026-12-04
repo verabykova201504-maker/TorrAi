@@ -590,6 +590,99 @@ def main():
 
     check("incomplete model help flow", incomplete_help_flow)
 
+    # 10) Orchestrator: clone equalization, nearest route, reroute
+    def orchestrator_flow():
+        from torr_ai.core.models import PeerInfo
+        from torr_ai.inference.orchestrator import LayerOrchestrator
+
+        tmp = tempfile.mkdtemp(prefix="torrai-sim-orch-")
+        try:
+            service = make_service(tmp, inference_mode="demo")
+            try:
+                wait_until(lambda: service.entries, label="entry")
+                entry = service.entries[0]
+                entry.pieces = [PieceStatus.VERIFIED] * len(entry.pieces)
+                entry.progress = 1.0
+                entry.status = ModelStatus.READY
+                service.store.save_torrent(entry)
+
+                # Missing model: both clones hold every layer, so the nearest
+                # route must win and reroute to the far clone after a failure.
+                layer_indices = [layer.index for layer in entry.manifest.layers]
+                assert layer_indices, "synthetic release has no layers"
+                entry.pieces = [PieceStatus.MISSING] * len(entry.pieces)
+                entry.progress = 0.0
+                peers = [
+                    PeerInfo(
+                        "near:6883",
+                        layers=layer_indices,
+                        latency_ms=2.0,
+                        queue_depth=0,
+                        load=0.1,
+                    ),
+                    PeerInfo(
+                        "far:6883",
+                        layers=layer_indices,
+                        latency_ms=30.0,
+                        queue_depth=2,
+                        load=0.8,
+                    ),
+                ]
+                orch = LayerOrchestrator(service.settings)
+                plan = orch.plan_route(entry, peers)
+                assert plan.ready, plan.reason
+                assert not plan.local_layers, plan.to_dict()
+                remote_hops = [hop for hop in plan.route if hop.remote]
+                assert remote_hops, plan.to_dict()
+                assert all(hop.node == "near:6883" for hop in remote_hops), plan.to_dict()
+
+                orch.mark_failure("near:6883", "timeout")
+                rebuilt = orch.reroute(entry, peers, plan, failed_nodes={"near:6883"})
+                assert rebuilt.ready, rebuilt.reason
+                assert all(
+                    hop.node == "far:6883"
+                    for hop in rebuilt.route
+                    if hop.remote
+                ), rebuilt.to_dict()
+
+                # Replication: a rare layer with one holder is preferred over
+                # already replicated critical layers, then downloaded as a clone.
+                rare = layer_indices[-1]
+                held = [index for index in layer_indices if index != rare]
+                peers2 = [
+                    PeerInfo("p1:6883", layers=held, latency_ms=1.0),
+                    PeerInfo("p2:6883", layers=held, latency_ms=2.0),
+                    PeerInfo("rare:6883", layers=[rare], latency_ms=3.0),
+                ]
+                states = orch.clone_states(entry, peers2)
+                deficits = {state.index: state.deficit for state in states}
+                assert deficits[rare] > deficits[held[0]], deficits
+                fetched: list[int] = []
+
+                def fetcher(_entry, index, _peer):
+                    fetched.append(index)
+                    return True
+
+                result = orch.auto_replicate(
+                    entry,
+                    peers2,
+                    fetcher=fetcher,
+                    max_layers=1,
+                    force=True,
+                )
+                assert rare in result["fetched"], result
+                assert fetched == [rare], fetched
+
+                snapshot = service.orchestrator_status(entry.id)
+                assert "layers" in snapshot and snapshot["layers"], snapshot
+            finally:
+                service.shutdown()
+                service.store.close()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    check("orchestrator route/replication flow", orchestrator_flow)
+
     if failures:
         print(f"\n{len(failures)} failure(s)")
         for name, exc in failures:
