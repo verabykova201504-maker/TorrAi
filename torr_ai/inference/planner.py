@@ -26,6 +26,8 @@ class InferencePlan:
     estimated_rtt_ms: float = 0.0
     # Дополнительная телеметрия маршрута (совместимо со старым to_dict).
     total_cost_ms: float = 0.0
+    # Чистый сетевой RTT маршрута без штрафов за очередь/нагрузку/диск.
+    route_ping_ms: float = 0.0
     route_reason: str = ""
     completeness: dict = field(default_factory=dict)
     local_memory_layers: list[int] = field(default_factory=list)
@@ -45,6 +47,7 @@ class InferencePlan:
             "route": [r.__dict__ for r in self.route],
             "estimated_rtt_ms": self.estimated_rtt_ms,
             "total_cost_ms": self.total_cost_ms,
+            "route_ping_ms": self.route_ping_ms,
             "route_reason": self.route_reason,
             "completeness": dict(self.completeness),
             "local_memory_layers": list(self.local_memory_layers),
@@ -70,6 +73,7 @@ class InferencePlan:
         self.route = list(other.route)
         self.estimated_rtt_ms = other.estimated_rtt_ms
         self.total_cost_ms = other.total_cost_ms
+        self.route_ping_ms = other.route_ping_ms
         self.route_reason = other.route_reason
         self.completeness = dict(other.completeness)
         self.local_memory_layers = list(other.local_memory_layers)
@@ -173,6 +177,7 @@ def build_plan(
     previous_node = ""
     missing: list[int] = []
     total_cost = 0.0
+    network_ping = 0.0
     remote_hops = 0
 
     for layer in entry.manifest.layers:
@@ -245,6 +250,7 @@ def build_plan(
             }
         )
         total_cost += cost
+        network_ping += float(peer.latency_ms or 0.0)
         previous_node = peer.address
 
     # Запасные клоны нужны для мгновенного перестроения R16 без полного
@@ -359,13 +365,15 @@ def build_plan(
             reason = "R8: нет доступного клона слоёв: " + ", ".join(
                 str(i) for i in missing[:6]
             )
-    if budget > 0 and total_cost > budget:
+    if budget > 0 and network_ping > budget:
         ready = False
         reason = (
-            f"R10: маршрут {total_cost:.1f} мс превышает бюджет {budget:.1f} мс"
+            f"R10: сетевой пинг {network_ping:.1f} мс превышает бюджет "
+            f"{budget:.1f} мс"
         )
     route_reason = (
-        f"стоимость {total_cost:.1f} мс · локально {len(local_layers)} · "
+        f"пинг {network_ping:.1f} мс · стоимость {total_cost:.1f} мс · "
+        f"локально {len(local_layers)} · "
         f"RPC {len(remote_layers)} слоёв у {remote_hops} узлов"
     )
     if local_only:
@@ -379,8 +387,9 @@ def build_plan(
         local_layers=local_layers,
         remote_layers=remote_layers,
         route=route,
-        estimated_rtt_ms=round(total_cost, 3),
+        estimated_rtt_ms=round(network_ping, 3),
         total_cost_ms=round(total_cost, 3),
+        route_ping_ms=round(network_ping, 3),
         route_reason=route_reason,
         completeness=completeness,
         local_memory_layers=sorted(local_memory),

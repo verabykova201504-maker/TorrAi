@@ -167,7 +167,8 @@ class OrchestratorView(QWidget):
         for route in reversed(snapshot.get("routes") or []):
             self.routes.addItem(
                 f"{'готов' if route.get('ready') else 'нет'} · "
-                f"{float(route.get('cost_ms', 0.0)):.1f} мс · "
+                f"пинг {float(route.get('ping_ms', 0.0)):.1f} мс · "
+                f"стоимость {float(route.get('cost_ms', 0.0)):.1f} мс · "
                 f"{route.get('route_reason', '')} · {route.get('reason', '')}"
             )
             for hop in route.get("hops") or []:

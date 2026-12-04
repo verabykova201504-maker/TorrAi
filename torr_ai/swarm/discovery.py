@@ -45,6 +45,11 @@ class LayerNodeInfo:
     def host_of(address: str) -> str:
         return address.split("://", 1)[-1] if "://" in address else address
 
+    @staticmethod
+    def address_key(address: str) -> str:
+        """Полный ключ узла host:port без схемы (разные порты не сливаются)."""
+        return LayerNodeInfo.host_of(str(address or "")).rstrip("/").lower()
+
     def as_peer(self, reputation: int | None = None) -> PeerInfo:
         return PeerInfo(
             address=self.address,
@@ -321,12 +326,12 @@ class LayerDiscovery:
 
     def update_telemetry(self, address: str, **values) -> bool:
         """Слить живые пинги/очередь/память в запись узла без нового объявления."""
-        host = LayerNodeInfo.host_of(address)
+        key = LayerNodeInfo.address_key(address)
         now = time.time()
         updated = False
         with self._lock:
             for info in self._nodes.values():
-                if LayerNodeInfo.host_of(info.address) != host:
+                if LayerNodeInfo.address_key(info.address) != key:
                     continue
                 if "latency_ms" in values:
                     try:
@@ -394,9 +399,9 @@ class LayerDiscovery:
         return result
 
     def is_alive(self, address: str) -> bool:
-        host = LayerNodeInfo.host_of(address)
+        key = LayerNodeInfo.address_key(address)
         return any(
-            LayerNodeInfo.host_of(info.address) == host and info.alive
+            LayerNodeInfo.address_key(info.address) == key and info.alive
             for info in self.nodes()
         )
 

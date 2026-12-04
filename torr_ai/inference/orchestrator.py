@@ -109,7 +109,9 @@ class LayerOrchestrator:
         self._seeds: list[dict[str, Any]] = []
         self._events: list[dict[str, Any]] = []
         self._local_addresses: set[str] = set()
-        self._last_replication = 0.0
+        # Throttle per release: один «жадный» релиз не должен блокировать
+        # репликацию остальных недокачанных моделей.
+        self._last_replication: dict[str, float] = {}
         self._stats = {
             "probes": 0,
             "probe_failures": 0,
@@ -513,9 +515,15 @@ class LayerOrchestrator:
         now = time.monotonic()
         interval = max(1.0, float(getattr(self.settings, "replication_interval_s", 20.0) or 20.0))
         with self._lock:
-            if not force and now - self._last_replication < interval:
+            previous = self._last_replication.get(entry.id)
+            if not force and previous is not None and now - previous < interval:
                 return {"fetched": [], "skipped": [], "errors": [], "throttled": True}
-            self._last_replication = now
+            self._last_replication[entry.id] = now
+            if len(self._last_replication) > 256:
+                cutoff = now - max(interval * 4.0, 300.0)
+                for release_id, stamp in list(self._last_replication.items()):
+                    if stamp < cutoff:
+                        self._last_replication.pop(release_id, None)
         limit = max_layers if max_layers is not None else int(
             getattr(self.settings, "replication_max_layers", 4) or 4
         )
@@ -591,6 +599,7 @@ class LayerOrchestrator:
             "ready": plan.ready,
             "reason": plan.reason,
             "route_reason": plan.route_reason,
+            "ping_ms": plan.route_ping_ms,
             "cost_ms": plan.total_cost_ms,
             "local_layers": list(plan.local_layers),
             "remote_layers": list(plan.remote_layers),
