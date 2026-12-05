@@ -23,6 +23,18 @@ Behavior, API and architecture details live in the bilingual documentation:
 - `GET /v1/orchestrator/state` and an orchestrator summary in `/v1/status`.
 - UI "Orchestrator" tab with clones, storage state, live pings, seed/route reasons,
   queues, speeds, quotas and reroute events.
+- Per-peer model completeness (`release_totals`, `release_shares`,
+  `release_memory_shares`) from `/v1/node/info`, used by seed and route costs.
+- Demand-driven hot-layer replication, load spreading between equal clones and a
+  bandwidth-aware clone cost.
+- First-launch onboarding with mandatory consent, a "More details" screen and no
+  manual network-mode selection; the default is hybrid LAN + Internet.
+- "RAM + HDD" details tab with download/load progress, "Ready OK" status and a RAM
+  volatility warning.
+- Token counters ("requested from network" / "served to network") in the status bar,
+  orchestrator summary, chat metrics, statistics and the heal window.
+- Contextual "?" help for RAM + HDD, clones/load, route, healing and the full
+  security/storage description in settings.
 - `tests/simulate_process.py` coverage for add/download, clone equalization,
   nearest-route selection, rerouting and completeness-driven routing.
 
@@ -32,9 +44,15 @@ Behavior, API and architecture details live in the bilingual documentation:
   queue/load/cold-disk penalties remain in `total_cost_ms`.
 - Gateway reroutes in place through `InferencePlan.apply_routing()`, and
   `DistributedAdapter` resolves `plan.remote_node(index)` dynamically during generation.
+- `bandwidth_mbps` is Mbit/s everywhere (node telemetry and UI conversion), and
+  orchestrator tables sort numerically while showing the selected release.
+- Failed clones reset `failures` after a successful RPC and refresh latency; hot
+  layers are counted from recent demand events instead of a clock-sensitive decay.
 
 ### Fixed
 
+- Orchestrator rare-layer prioritization stays deterministic when multiple layers
+  have the same recent demand and telemetry reports a coarse system clock.
 - Telemetry and liveness match the exact `host:port` instead of merging nodes that
   share a host.
 - Replication only counts and selects alive clones and is throttled per release, so one
@@ -45,5 +63,7 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 - RU/EN architecture and README updates for orchestrator routing, telemetry, the
   network-ping budget split and exact-address matching.
+- Documented hybrid networking, first-launch consent, the RAM + HDD cycle, token
+  counters, contextual help and the full security/storage description.
 
 <!-- Replace [Unreleased] with a version heading (e.g. [0.2.0] - 2026-12-05) when tagging. -->

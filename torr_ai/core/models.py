@@ -195,6 +195,11 @@ class PeerInfo:
     failures: int = 0
     # Причина последнего выбора пира/сида (для телеметрии UI и API).
     last_reason: str = ""
+    # Доля готовой модели на пире по каждому релизу: сколько слоёв из
+    # объявленного общего числа лежит на диске и уже загружено в RAM/VRAM.
+    release_totals: dict[str, int] = field(default_factory=dict)
+    release_shares: dict[str, float] = field(default_factory=dict)
+    release_memory_shares: dict[str, float] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -208,11 +213,16 @@ class PeerInfo:
             return index in self.layers_memory
         return index in self.layers or index in self.layers_memory
 
-    def layer_cost_ms(self, index: int, settings: "Settings") -> float:
+    def layer_cost_ms(
+        self, index: int, settings: "Settings", release_id: str = ""
+    ) -> float:
         """Стоимость одного прыжка до клона: пинг + очередь + загрузка + диск.
 
         Репутация мягко снижает эффективную задержку (R8/R12), но не обнуляет
         пинг: вредный, но быстрый узел не должен выглядеть бесплатным.
+        Для конкретного релиза учитывается доля готовой модели на пире: узел,
+        у которого лежит лишь половина слоёв, хуже узла с полной копией.
+        Полоса (Мбит/с) даёт небольшой бонус: быстрый клон отдаёт слой раньше.
         """
         ping = max(0.05, float(self.latency_ms or 0.05))
         reputation = max(-10, min(10, int(self.reputation or 0)))
@@ -226,7 +236,24 @@ class PeerInfo:
         cold = 0.0 if self.has_layer(index, memory_only=True) else float(
             getattr(settings, "cold_layer_penalty_ms", 4.0) or 0.0
         )
-        return max(0.05, ping + queue + load + cold)
+        incomplete = 0.0
+        if release_id:
+            share = float(self.release_shares.get(release_id, 0.0) or 0.0)
+            if 0.0 < share < 1.0:
+                incomplete = (1.0 - share) * float(
+                    getattr(settings, "incomplete_model_penalty_ms", 6.0) or 0.0
+                )
+        bandwidth = max(0.0, float(self.bandwidth_mbps or 0.0))
+        bonus = 0.0
+        if bandwidth > 0:
+            reference = max(
+                0.1, float(getattr(settings, "reference_bandwidth_mbps", 100.0) or 100.0)
+            )
+            bonus = min(
+                float(getattr(settings, "bandwidth_bonus_ms", 3.0) or 0.0),
+                bandwidth / reference * float(getattr(settings, "bandwidth_bonus_ms", 3.0) or 0.0),
+            )
+        return max(0.05, ping + queue + load + cold + incomplete - bonus)
 
 
 @dataclass
@@ -362,6 +389,10 @@ class Settings:
     runtime_request_timeout_ms: int = 300_000
     # Простой режим: основные параметры считаются автоматически, остальное скрыто.
     simple_mode: bool = True
+    # Гибридная сеть: LAN + Интернет (DHT, пиры, web-seeds) включаются вместе,
+    # переключение источников и перестроение маршрута выполняются автоматически.
+    hybrid_network: bool = True
+    onboarding_accepted: bool = False  # согласие на нагрузку ПК и хранение данных
     speed_profile: str = "auto"  # auto | moderate | slow
     resource_profile: str = "auto"  # auto | low | high
     remote_nodes_allowed: bool = True  # инверсия ChatParams.local_only по умолчанию
@@ -388,6 +419,11 @@ class Settings:
     queue_wait_ms: float = 3.0  # штраф за одну задачу в очереди клона
     load_penalty_ms: float = 8.0  # штраф за полную загрузку клона
     cold_layer_penalty_ms: float = 4.0  # слой на диске, но не в RAM/VRAM
+    incomplete_model_penalty_ms: float = 6.0  # штраф за неполную копию модели у пира
+    bandwidth_bonus_ms: float = 3.0  # бонус за быструю полосу клона
+    reference_bandwidth_mbps: float = 100.0  # полоса, дающая полный бонус
+    seed_usage_penalty_ms: float = 2.0  # распределение нагрузки между клонами
+    hot_layer_demand_threshold: float = 2.0  # с какого спроса слой считается горячим
     prefer_local_ping_ms: float = 80.0  # выше этого пинга локальные слои выгоднее
     layer_replication_target: int = 2  # минимальное число живых клонов слоя
     layer_replication_max_target: int = 8

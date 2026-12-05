@@ -42,6 +42,10 @@ class CloneState:
     best_peer: str = ""
     best_ping_ms: float = 0.0
     best_cost_ms: float = 0.0
+    # Средняя загрузка живых держателей: перегруженный горячий слой нужно
+    # реплицировать раньше, даже если клонов формально хватает.
+    load: float = 0.0
+    hot: bool = False
 
     @property
     def priority_score(self) -> float:
@@ -51,6 +55,8 @@ class CloneState:
             + self.deficit * 100.0
             + self.demand * 25.0
             + (8.0 if self.critical and not self.local else 0.0)
+            + (6.0 if self.hot else 0.0)
+            + self.load * 12.0
             - min(self.clones, 10)
         )
 
@@ -71,6 +77,8 @@ class CloneState:
             "best_peer": self.best_peer,
             "best_ping_ms": round(self.best_ping_ms, 3),
             "best_cost_ms": round(self.best_cost_ms, 3),
+            "load": round(self.load, 3),
+            "hot": self.hot,
             "priority": round(self.priority_score, 3),
         }
 
@@ -103,7 +111,13 @@ class LayerOrchestrator:
         self._reputation_provider = reputation_provider
         self._lock = threading.RLock()
         self._telemetry: dict[str, PeerInfo] = {}
-        self._demand: dict[tuple[str, int], tuple[float, float]] = {}
+        # (число запросов, время последнего запроса). Счётчик не затухает,
+        # поэтому «горячесть» слоя не зависит от точности системных часов;
+        # для приоритета используется отдельная затухающая оценка.
+        self._demand: dict[tuple[str, int], tuple[int, float]] = {}
+        # Нагрузка на конкретный клон: не долбим один и тот же узел, если рядом
+        # есть равный по стоимости. Ключ: (release, layer, address).
+        self._seed_usage: dict[tuple[str, int, str], tuple[int, float]] = {}
         self._retry_after: dict[tuple[str, int], float] = {}
         self._routes: list[dict[str, Any]] = []
         self._seeds: list[dict[str, Any]] = []
@@ -167,7 +181,15 @@ class LayerOrchestrator:
             current.client = peer.client or current.client
             current.dl_speed = peer.dl_speed or current.dl_speed
             current.ul_speed = peer.ul_speed or current.ul_speed
-            current.latency_ms = peer.latency_ms or current.latency_ms
+            if peer.latency_ms > 0:
+                # Свежий замер важнее старого: иначе «медленный» узел навсегда
+                # остаётся медленным после одного плохого пинга.
+                if current.latency_ms > 0:
+                    current.latency_ms = round(
+                        current.latency_ms * 0.5 + float(peer.latency_ms) * 0.5, 3
+                    )
+                else:
+                    current.latency_ms = float(peer.latency_ms)
             current.reputation = peer.reputation or current.reputation
             if peer.queue_depth or not current.queue_depth:
                 current.queue_depth = peer.queue_depth
@@ -175,10 +197,30 @@ class LayerOrchestrator:
                 current.load = peer.load
             current.bandwidth_mbps = peer.bandwidth_mbps or current.bandwidth_mbps
             current.alive = bool(peer.alive)
+            if peer.alive:
+                # Успешный пинг/ответ снимает прошлые сбои, иначе узел выглядит
+                # вечно сломанным после временной сетевой ошибки.
+                current.failures = max(0, int(peer.failures or 0))
+            else:
+                current.failures = max(current.failures, int(peer.failures or 0))
             current.node_id = peer.node_id or current.node_id
             current.source = peer.source or current.source
             current.last_seen = max(current.last_seen, peer.last_seen or time.time())
-            current.failures = max(current.failures, peer.failures)
+            if peer.release_totals:
+                current.release_totals.update(
+                    {str(key): int(value) for key, value in peer.release_totals.items()}
+                )
+            if peer.release_shares:
+                current.release_shares.update(
+                    {str(key): float(value) for key, value in peer.release_shares.items()}
+                )
+            if peer.release_memory_shares:
+                current.release_memory_shares.update(
+                    {
+                        str(key): float(value)
+                        for key, value in peer.release_memory_shares.items()
+                    }
+                )
             if peer.last_reason:
                 current.last_reason = peer.last_reason
             return PeerInfo(**current.__dict__)
@@ -227,18 +269,47 @@ class LayerOrchestrator:
         latency = float(info.get("latency_ms", elapsed) or elapsed)
         layers: list[int] = []
         memory: list[int] = []
+        release_totals: dict[str, int] = {}
+        release_shares: dict[str, float] = {}
+        release_memory_shares: dict[str, float] = {}
         releases = info.get("releases") or {}
         details = info.get("layers") or {}
+        raw_totals = info.get("release_totals") or {}
+        if isinstance(raw_totals, dict):
+            for release_id, value in raw_totals.items():
+                try:
+                    release_totals[str(release_id)] = max(0, int(value))
+                except (TypeError, ValueError):
+                    continue
         if isinstance(releases, dict):
             for indices in releases.values():
                 if isinstance(indices, list):
                     layers.extend(int(value) for value in indices if isinstance(value, int))
         if isinstance(details, dict):
-            for state in details.values():
+            for release_id, state in details.items():
                 if not isinstance(state, dict):
                     continue
-                layers.extend(int(value) for value in state.get("disk", []) or [])
-                memory.extend(int(value) for value in state.get("memory", []) or [])
+                disk = [
+                    int(value)
+                    for value in state.get("disk", []) or []
+                    if isinstance(value, (int, float))
+                ]
+                warm = [
+                    int(value)
+                    for value in state.get("memory", []) or []
+                    if isinstance(value, (int, float))
+                ]
+                layers.extend(disk)
+                memory.extend(warm)
+                total = release_totals.get(str(release_id), 0) or len(set(disk) | set(warm))
+                if total > 0:
+                    release_shares[str(release_id)] = round(
+                        len(set(disk)) / total, 4
+                    )
+                    release_memory_shares[str(release_id)] = round(
+                        len(set(warm)) / total, 4
+                    )
+                    release_totals[str(release_id)] = int(total)
         peer = PeerInfo(
             address=address,
             client=f"TorrAi-node/{str(info.get('node_id', ''))[:8]}",
@@ -252,12 +323,16 @@ class LayerOrchestrator:
             alive=True,
             node_id=str(info.get("node_id", "") or ""),
             source="probe",
+            release_totals=release_totals,
+            release_shares=release_shares,
+            release_memory_shares=release_memory_shares,
             last_reason=f"пинг {latency:.1f} мс",
         )
         with self._lock:
             self._stats["probes"] += 1
         self.observe(peer)
-        self._publish_telemetry(address, info, latency)
+        # Уже собранный список тёплых слоёв, а не повторный разбор ответа.
+        self._publish_telemetry(address, info, latency, peer.layers_memory)
         return {
             "address": address,
             "latency_ms": latency,
@@ -269,19 +344,31 @@ class LayerOrchestrator:
             "info": info,
         }
 
-    def _publish_telemetry(self, address: str, info: dict[str, Any], latency: float) -> None:
+    def _publish_telemetry(
+        self,
+        address: str,
+        info: dict[str, Any],
+        latency: float,
+        memory_layers: list[int] | None = None,
+    ) -> None:
         if self.discovery is None:
             return
         updater = getattr(self.discovery, "update_telemetry", None)
         if updater is None:
             return
+        if memory_layers is None:
+            memory_layers = [
+                int(value)
+                for value in (info.get("_memory_layers") or [])
+                if isinstance(value, (int, float))
+            ]
         try:
             updater(
                 address,
                 latency_ms=latency,
                 queue_depth=float(info.get("queue_depth", 0.0) or 0.0),
                 load=float(info.get("load", 0.0) or 0.0),
-                layers_memory=info.get("_memory_layers") or [],
+                layers_memory=memory_layers,
                 bandwidth_mbps=float(info.get("bandwidth_mbps", 0.0) or 0.0),
                 alive=True,
             )
@@ -316,8 +403,9 @@ class LayerOrchestrator:
                 peer = PeerInfo(address=address)
                 self._telemetry[key] = peer
             peer.alive = True
+            peer.failures = 0
             if latency_ms > 0:
-                peer.latency_ms = latency_ms
+                peer.latency_ms = float(latency_ms)
             peer.last_seen = time.time()
 
     def peer(self, address: str) -> PeerInfo | None:
@@ -340,9 +428,20 @@ class LayerOrchestrator:
             value = self._demand.get((release_id, index))
         if not value:
             return 0.0
-        score, stamp = value
+        count, stamp = value
         age = max(0.0, time.time() - stamp)
-        return score * math.exp(-age / 300.0)
+        return float(count) * math.exp(-age / 300.0)
+
+    def _demand_count(self, release_id: str, index: int) -> int:
+        """Число недавних запросов слоя (без затухания, но с TTL)."""
+        with self._lock:
+            value = self._demand.get((release_id, index))
+        if not value:
+            return 0
+        count, stamp = value
+        if time.time() - stamp > 600.0:
+            return 0
+        return max(0, int(count))
 
     def clone_states(
         self, entry: TorrentEntry, peers: list[PeerInfo] | None = None
@@ -361,17 +460,58 @@ class LayerOrchestrator:
             ]
             per_layer.append((layer, holders))
             counts.append(len(holders) + (1 if layer.index in local else 0))
-        target = self._target(counts)
+        base_target = self._target(counts)
+        minimum = max(
+            0, int(getattr(self.settings, "layer_replication_target", 2) or 0)
+        )
+        maximum = max(
+            minimum,
+            int(
+                getattr(
+                    self.settings,
+                    "layer_replication_max_target",
+                    max(base_target, minimum),
+                )
+                or base_target
+            ),
+        )
+        hot_threshold = float(
+            getattr(self.settings, "hot_layer_demand_threshold", 2.0) or 0.0
+        )
         states: list[CloneState] = []
         for layer, holders in per_layer:
             sorted_holders = sorted(
-                holders, key=lambda item: (item.layer_cost_ms(layer.index, self.settings), item.address)
+                holders,
+                key=lambda item: (
+                    item.layer_cost_ms(layer.index, self.settings, entry.id),
+                    item.address,
+                ),
             )
             best = sorted_holders[0] if sorted_holders else None
             memory_holders = [
                 peer.address for peer in sorted_holders if peer.has_layer(layer.index, memory_only=True)
             ]
             clones = len(holders) + (1 if layer.index in local else 0)
+            demand = self._demand_for(entry.id, layer.index)
+            hot = (
+                hot_threshold > 0
+                and self._demand_count(entry.id, layer.index) >= hot_threshold
+            )
+            # Горячий слой получает повышенную цель репликации: спрос важнее
+            # формального равенства клонов, но не выше максимума настроек.
+            target = base_target
+            if hot:
+                target = min(
+                    maximum,
+                    base_target + max(1, int(math.ceil(demand / 2.0))),
+                )
+            target = max(minimum, target)
+            mean_load = (
+                sum(max(0.0, min(1.0, float(peer.load or 0.0))) for peer in holders)
+                / len(holders)
+                if holders
+                else 0.0
+            )
             states.append(
                 CloneState(
                     index=layer.index,
@@ -384,14 +524,18 @@ class LayerOrchestrator:
                     + (1 if layer.index in local and entry.runtime_loaded else 0),
                     target=target,
                     deficit=max(0, target - clones),
-                    demand=self._demand_for(entry.id, layer.index),
+                    demand=demand,
                     holders=[peer.address for peer in sorted_holders],
                     memory_holders=memory_holders,
                     best_peer=best.address if best else "",
                     best_ping_ms=float(best.latency_ms) if best else 0.0,
                     best_cost_ms=(
-                        float(best.layer_cost_ms(layer.index, self.settings)) if best else 0.0
+                        float(best.layer_cost_ms(layer.index, self.settings, entry.id))
+                        if best
+                        else 0.0
                     ),
+                    load=mean_load,
+                    hot=hot,
                 )
             )
         return states
@@ -454,24 +598,44 @@ class LayerOrchestrator:
         ]
         if not candidates:
             return None
+        usage_penalty = float(
+            getattr(self.settings, "seed_usage_penalty_ms", 2.0) or 0.0
+        )
+        now = time.time()
+        with self._lock:
+            usage = {
+                peer.address: self._seed_usage.get((entry.id, index, peer.address), (0, 0.0))[0]
+                for peer in candidates
+            }
         candidates.sort(
             key=lambda peer: (
-                peer.layer_cost_ms(index, self.settings),
+                peer.layer_cost_ms(index, self.settings, entry.id)
+                + usage.get(peer.address, 0) * usage_penalty,
                 -int(peer.has_layer(index, memory_only=True)),
                 peer.address,
             )
         )
         best = candidates[0]
+        with self._lock:
+            count, _ = self._seed_usage.get((entry.id, index, best.address), (0, now))
+            self._seed_usage[(entry.id, index, best.address)] = (count + 1, now)
+            if len(self._seed_usage) > 2048:
+                cutoff = now - 300.0
+                for key, (_, stamp) in list(self._seed_usage.items()):
+                    if stamp < cutoff:
+                        self._seed_usage.pop(key, None)
         reason = (
             f"пинг {best.latency_ms:.1f} мс · "
             f"{'RAM/VRAM' if best.has_layer(index, memory_only=True) else 'диск'} · "
             f"очередь {best.queue_depth:.0f} · загрузка {best.load * 100:.0f}% · "
+            f"полоса {best.bandwidth_mbps:.1f} Мбит/с · "
+            f"готовность модели {float(best.release_shares.get(entry.id, 0.0)) * 100:.0f}% · "
             f"репутация {best.reputation} · кандидатов {len(candidates)}"
         )
         choice = SeedChoice(
             peer=best,
             index=index,
-            cost_ms=best.layer_cost_ms(index, self.settings),
+            cost_ms=best.layer_cost_ms(index, self.settings, entry.id),
             reason=reason,
             candidates=len(candidates),
         )
@@ -591,8 +755,8 @@ class LayerOrchestrator:
         )
         for index in plan.remote_layers:
             with self._lock:
-                score, _ = self._demand.get((entry.id, index), (0.0, 0.0))
-                self._demand[(entry.id, index)] = (score + 1.0, time.time())
+                count, _ = self._demand.get((entry.id, index), (0, 0.0))
+                self._demand[(entry.id, index)] = (int(count) + 1, time.time())
         item = {
             "ts": time.time(),
             "release_id": entry.id,
@@ -712,6 +876,16 @@ class LayerOrchestrator:
                     "reputation": peer.reputation,
                     "layers": sorted(peer.layers),
                     "memory_layers": sorted(peer.layers_memory),
+                    "release_totals": dict(peer.release_totals),
+                    "release_shares": {
+                        key: round(float(value), 4)
+                        for key, value in peer.release_shares.items()
+                    },
+                    "release_memory_shares": {
+                        key: round(float(value), 4)
+                        for key, value in peer.release_memory_shares.items()
+                    },
+                    "failures": int(peer.failures),
                     "source": peer.source,
                     "last_reason": peer.last_reason,
                 }

@@ -405,6 +405,31 @@ class LayerNodeTests(unittest.TestCase):
             finally:
                 node.stop()
 
+    def test_forward_tokens_and_bandwidth_units(self) -> None:
+        from torr_ai.inference.node import LayerNodeServer, LayerSource, RemoteLayerClient, layer_sha256
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Settings(mesh_secret="tok", data_dir=tmp)
+            signer = Signer(Path(tmp) / "key.key")
+            manifest = small_manifest(signer)
+            for layer in manifest.layers:
+                layer.sha256 = layer_sha256(manifest.release_id, layer)
+            node = LayerNodeServer(
+                settings, "node-tok", {manifest.release_id: LayerSource(manifest)}
+            )
+            address = node.start(port=0)
+            client = RemoteLayerClient(settings)
+            try:
+                node._served_bytes = 1_000_000
+                node._started_at = time.time() - 2.0
+                telemetry = node.telemetry()
+                self.assertAlmostEqual(telemetry["bandwidth_mbps"], 4.0, delta=0.6)
+                client.forward(address, manifest.release_id, 0, [0.1, 0.2])
+                self.assertEqual(client.requested_tokens, 1)
+                self.assertGreaterEqual(node.telemetry()["served_tokens"], 1)
+            finally:
+                node.stop()
+
     def test_tls_pinned_channel(self) -> None:
         from torr_ai.inference.node import LayerNodeServer, LayerSource, NodeUnavailable, RemoteLayerClient
         from torr_ai.inference.tls import derive_certificate
@@ -5441,6 +5466,64 @@ class OrchestratorTests(unittest.TestCase):
             self.assertIsNotNone(choice)
             assert choice is not None
             self.assertEqual(choice.peer.address, "free:1")
+
+    def test_observe_resets_failures_and_ema_latency(self) -> None:
+        from torr_ai.inference.orchestrator import LayerOrchestrator
+
+        orch = LayerOrchestrator(Settings(mesh_secret="s"))
+        orch.observe(PeerInfo("peer:1", alive=False, failures=3, latency_ms=10.0))
+        orch.observe(PeerInfo("peer:1", alive=True, failures=0, latency_ms=20.0))
+        peer = orch.peer("peer:1")
+        assert peer is not None
+        self.assertEqual(peer.failures, 0)
+        self.assertAlmostEqual(peer.latency_ms, 15.0, places=2)
+
+    def test_publish_telemetry_uses_already_collected_memory_layers(self) -> None:
+        from torr_ai.inference.orchestrator import LayerOrchestrator
+
+        class Discovery:
+            def __init__(self) -> None:
+                self.calls: list[tuple[str, dict]] = []
+
+            def update_telemetry(self, address: str, **kwargs) -> None:
+                self.calls.append((address, kwargs))
+
+        orch = LayerOrchestrator(Settings(mesh_secret="s"))
+        discovery = Discovery()
+        orch.discovery = discovery
+        orch._publish_telemetry(
+            "peer:1",
+            {"_memory_layers": [9], "queue_depth": 1, "load": 0.5},
+            4.0,
+            memory_layers=[1, 2, 3],
+        )
+        self.assertEqual(discovery.calls[0][1]["layers_memory"], [1, 2, 3])
+
+    def test_layer_cost_accounts_for_model_share_and_bandwidth(self) -> None:
+        settings = Settings(mesh_secret="s")
+        full = PeerInfo(
+            "full:1",
+            layers=[0],
+            latency_ms=10.0,
+            release_shares={"release": 1.0},
+            bandwidth_mbps=100.0,
+        )
+        partial = PeerInfo(
+            "partial:1",
+            layers=[0],
+            latency_ms=10.0,
+            release_shares={"release": 0.25},
+            bandwidth_mbps=0.0,
+        )
+        self.assertGreater(
+            partial.layer_cost_ms(0, settings, "release"),
+            full.layer_cost_ms(0, settings, "release"),
+        )
+        slow = PeerInfo("slow:1", layers=[0], latency_ms=10.0, bandwidth_mbps=1.0)
+        self.assertGreater(
+            slow.layer_cost_ms(0, settings, "release"),
+            full.layer_cost_ms(0, settings, "release"),
+        )
 
 
 class LayerNodeConcurrencyTests(unittest.TestCase):

@@ -203,7 +203,7 @@ def build_plan(
             continue
 
         def candidate_cost(peer: PeerInfo) -> float:
-            cost = peer.layer_cost_ms(layer.index, settings)
+            cost = peer.layer_cost_ms(layer.index, settings, entry.id)
             previous_for_layer = _previous_node(previous, layer.index)
             if previous_for_layer and previous_for_layer == peer.address:
                 # R11: сохранить KV-кэш на активном узле, если это не дороже
@@ -265,7 +265,9 @@ def build_plan(
         candidates = _candidate_peers(
             entry.manifest.layers[index], peers, settings, failed
         )
-        candidates.sort(key=lambda p: (p.layer_cost_ms(index, settings), p.address))
+        candidates.sort(
+            key=lambda p: (p.layer_cost_ms(index, settings, entry.id), p.address)
+        )
         fallbacks[index] = [
             peer.address for peer in candidates if peer.address != item["node"]
         ][:3]

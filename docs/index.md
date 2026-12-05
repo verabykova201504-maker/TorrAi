@@ -26,6 +26,8 @@ TorrAi хранит, проверяет, раздаёт и запускает И
 - **BitTorrent storage** — sparse files, quotas, hardlink seeding, libtorrent 2.1 or simulation.
 - **Trust** — Ed25519 signatures, SHA-256 verification, quarantine, reputation, credits, R1–R33.
 - **Distributed inference** — local/remote layer planning, TLS + HMAC RPC, KV cache on the owner.
+- **Hybrid networking and onboarding** — LAN + DHT + web-seeds together, automatic rerouting and first-launch consent.
+- **RAM + HDD and tokens** — verified-layer cycle, "Ready OK" status, request/serve token counters.
 - **Bundles** — a model plus agent code in one signed release with component hashes.
 - **Local API** — `/v1/models`, `/v1/status`, `/v1/chat/completions` (SSE), images and audio.
 

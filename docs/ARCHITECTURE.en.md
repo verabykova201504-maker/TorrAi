@@ -83,7 +83,7 @@ flowchart TB
 
 | Component | Responsibility | Main files |
 |---|---|---|
-| `UI` | window, release table, details, chat, settings, statistics, rules | `torr_ai/ui/*` |
+| `UI` | onboarding, window, release table, details (including RAM + HDD), chat, settings, statistics, rules | `torr_ai/ui/*` |
 | `ApplicationService` | wires subsystems, catalog, settings, SQLite, background jobs | `torr_ai/app/service.py` |
 | `SwarmService` | download/seeding, download queue, priorities, seeding | `torr_ai/swarm/service.py` |
 | `ChatGateway` | sessions, streaming, cancellation, generation queue, metrics | `torr_ai/inference/gateway.py` |
@@ -126,15 +126,23 @@ against the signed manifest, and seeding/publishing happens only after a full ch
 
 `LayerOrchestrator` observes clone catalog for every layer: which nodes keep a layer on disk, which have it warm in RAM/VRAM, clone ping/queue/load, and how many live copies exist in the swarm. It:
 
-- computes replication target `layer_replication_target..max_target` and prioritizes rare/critical layers;
-- selects seeds by minimum cost `ping + queue + load + cold disk`, not randomly;
+- computes replication target `layer_replication_target..max_target` and prioritizes rare/critical layers plus demand-driven hot layers (`hot_layer_demand_threshold`) without confusing demand decay with system-clock precision;
+- selects seeds by minimum cost `ping + queue + load + cold disk + incomplete-model penalty` minus a bandwidth bonus, spreading load across equal clones (`seed_usage_penalty_ms`) and preferring RAM/VRAM;
+- tracks per-peer model completeness (`release_totals`, `release_shares`, `release_memory_shares`) from `/v1/node/info`, so a peer holding half the layers is not equal to a full copy;
 - builds inference routes with minimum total cost, preferring long local segments of already downloaded models;
 - checks `route_ping_budget_ms` against pure network RTT while queue/load/cold-disk penalties stay in `total_cost_ms`;
 - reroutes on clone failure or ping degradation above threshold while preserving working segments;
+- resets the failure counter and refreshes latency after a successful RPC (`mark_success`), while `observe` applies an EMA to `latency_ms`;
 - matches telemetry by exact `host:port` instead of merging nodes on the same host, and throttles replication per release;
-- exposes telemetry snapshot (clones, disk/RAM, pings, queues, routes, quotas, events) in `/v1/status`, `GET /v1/orchestrator/state`, and the UI "Orchestrator" tab.
+- exposes telemetry snapshot (clones, disk/RAM, model completeness, ping/RTT/bandwidth, load, queues, routes, quotas, tokens, events) in `/v1/status`, `GET /v1/orchestrator/state`, and the UI "Orchestrator" tab.
 
-Key settings: `max_hop_latency_ms`, `route_ping_budget_ms`, `route_transition_ms`, `queue_wait_ms`, `load_penalty_ms`, `cold_layer_penalty_ms`, `prefer_local_ping_ms`, `layer_replication_target`, `layer_replication_max_target`, `auto_replicate_layers`, `replication_interval_s`, `orchestrator_interval_s`, `ping_probe_timeout_ms`.
+Key settings: `max_hop_latency_ms`, `route_ping_budget_ms`, `route_transition_ms`, `queue_wait_ms`, `load_penalty_ms`, `cold_layer_penalty_ms`, `incomplete_model_penalty_ms`, `bandwidth_bonus_ms`, `reference_bandwidth_mbps`, `seed_usage_penalty_ms`, `hot_layer_demand_threshold`, `prefer_local_ping_ms`, `layer_replication_target`, `layer_replication_max_target`, `auto_replicate_layers`, `replication_interval_s`, `orchestrator_interval_s`, `ping_probe_timeout_ms`, `hybrid_network`.
+
+### 2.2. Onboarding, RAM + HDD and token counters
+
+Before `service.start()` the UI shows `WelcomeDialog` when `onboarding_accepted` is absent. The dialog blocks continuation without consent; accepting it stores `onboarding_accepted`, `hybrid_network`, `remote_nodes_allowed`, `discovery_enabled`, `layer_node_dht` and `webseeds_enabled`, then the engine starts. There is no manual LAN/Internet choice: `network_mode` in `ApplicationService` always reports the hybrid mode, while sources and the R16 route are selected automatically.
+
+The "RAM + HDD" tab uses `model_completeness()` and `local_ready_layers()`: the first bar covers verified layers on HDD, the second covers layers loaded into RAM/VRAM, and "Ready OK" requires a full check, `runtime_loaded` and matching warm/local counts. `token_counters()` combines `RemoteLayerClient.requested_tokens` (forward RPC to remote layers) and `LayerNodeServer.telemetry().served_tokens` (forward RPC served by your node); the values appear in the status bar, orchestrator summary, chat, statistics and heal window. Node telemetry reports `bandwidth_mbps` in Mbit/s and the UI converts it to bytes/s.
 
 ## 3. Inference path
 

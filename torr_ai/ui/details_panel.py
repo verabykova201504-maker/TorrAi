@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.models import PieceStatus, TorrentEntry
-from ..inference.planner import InferencePlan
+from ..inference.planner import InferencePlan, local_ready_layers, model_completeness
 from .theme import human_size, human_speed, human_time, make_scroll_area
 
 HEADERS = ["#", "Слой / тензор", "Размер", "Куски", "Держатели", "Состояние"]
@@ -39,6 +39,7 @@ class DetailsPanel(QWidget):
         self.trackers = QListWidget()
         self.trackers.setMinimumHeight(100)
         self.speed = self._speed_tab()
+        self.memory = self._memory_tab()
         self.inference = self._inference_tab()
         self.clones = self._clones_tab()
         self.tabs.addTab(self.general, "Общее")
@@ -47,6 +48,7 @@ class DetailsPanel(QWidget):
         self.tabs.addTab(self.peers, "Пиры")
         self.tabs.addTab(self.trackers, "Трекеры / Web-seeds")
         self.tabs.addTab(self.speed, "Скорость")
+        self.tabs.addTab(self.memory, "ОЗУ + HDD")
         self.tabs.addTab(self.inference, "Инференс")
         self.tabs.addTab(self.clones, "Клоны слоёв")
         layout = QVBoxLayout(self)
@@ -123,6 +125,84 @@ class DetailsPanel(QWidget):
         outer.addWidget(box)
         outer.addStretch(1)
         return make_scroll_area(w)
+
+    def _memory_tab(self) -> QWidget:
+        """Визуальный цикл ОЗУ + HDD: сеть → проверенный кэш → RAM/VRAM."""
+        w = QWidget()
+        outer = QVBoxLayout(w)
+        box = QGroupBox("ОЗУ + HDD: цикл проверенных слоёв")
+        layout = QVBoxLayout(box)
+
+        header = QHBoxLayout()
+        self.lbl_memory_summary = QLabel("—")
+        self.lbl_memory_summary.setStyleSheet("font-weight: bold;")
+        btn_help = QPushButton("?")
+        btn_help.setFixedWidth(30)
+        btn_help.setToolTip("Зачем ОЗУ и HDD работают вместе")
+        btn_help.clicked.connect(self.show_memory_help)
+        header.addWidget(self.lbl_memory_summary, 1)
+        header.addWidget(btn_help)
+        layout.addLayout(header)
+
+        layout.addWidget(QLabel("1. Скачивание проверенных слоёв в лимите ОЗУ"))
+        self.lbl_memory_download = QLabel("—")
+        self.lbl_memory_download.setWordWrap(True)
+        self.bar_memory_download = QProgressBar()
+        self.bar_memory_download.setMaximum(100)
+        layout.addWidget(self.lbl_memory_download)
+        layout.addWidget(self.bar_memory_download)
+
+        layout.addWidget(QLabel("2. Загрузка проверенных слоёв в ОЗУ / VRAM"))
+        self.lbl_memory_ram = QLabel("—")
+        self.lbl_memory_ram.setWordWrap(True)
+        self.bar_memory_ram = QProgressBar()
+        self.bar_memory_ram.setMaximum(100)
+        layout.addWidget(self.lbl_memory_ram)
+        layout.addWidget(self.bar_memory_ram)
+
+        self.lbl_memory_status = QLabel("—")
+        self.lbl_memory_status.setWordWrap(True)
+        self.lbl_memory_status.setStyleSheet("font-weight: bold;")
+        layout.addWidget(self.lbl_memory_status)
+
+        warning = QLabel(
+            "ОЗУ ускоряет работу, но стирается при выключении или перезагрузке. "
+            "Параллельно на HDD остаётся проверенная копия, поэтому после "
+            "перезапуска слои не скачиваются заново — они снова загружаются в ОЗУ "
+            "с диска. Если места мало, сначала освободите квоту в настройках."
+        )
+        warning.setObjectName("hint")
+        warning.setWordWrap(True)
+        layout.addWidget(warning)
+
+        outer.addWidget(box)
+        outer.addStretch(1)
+        return make_scroll_area(w)
+
+    def show_memory_help(self) -> None:
+        from .dialogs import HelpDialog
+
+        HelpDialog(
+            "ОЗУ + HDD: как читать цикл",
+            "<b>1. Скачивание в лимите ОЗУ</b><br>"
+            "Сначала слой приходит из сети (LAN, DHT, web-seeds, пиры) и "
+            "проверяется по SHA-256 из подписанного манифеста (R1). Только после "
+            "успешной проверки он попадает в кэш — непроверенные байты не "
+            "хранятся и не раздаются.<br><br>"
+            "<b>2. Загрузка в ОЗУ / VRAM</b><br>"
+            "Проверенные слои загружаются в память для быстрого запуска. "
+            "Пока модель не запущена (Run), прогресс второго шага равен нулю: "
+            "слои лежат на HDD и готовы к загрузке.<br><br>"
+            "<b>Готовность ОК</b><br>"
+            "Статус появляется, когда все слои проверены, копия на HDD "
+            "подтверждена и модель загружена в ОЗУ. После этого чат и запуск "
+            "модели доступны без повторного скачивания.<br><br>"
+            "<b>Почему ОЗУ нужно подтверждать</b><br>"
+            "ОЗУ очищается при выключении или перезагрузке. HDD хранит "
+            "проверенную копию, поэтому TorrAi не теряет скачанные слои и при "
+            "следующем запуске быстро поднимает их обратно в память.",
+            self,
+        ).exec()
 
     def _inference_tab(self) -> QWidget:
         w = QWidget()
@@ -219,6 +299,7 @@ class DetailsPanel(QWidget):
         self._fill_files(entry)
         self._fill_peers(entry)
         self._fill_clones(entry)
+        self._fill_memory(entry)
 
         self.trackers.clear()
         sources = ([m.magnet] if m.magnet else []) + list(
@@ -331,3 +412,60 @@ class DetailsPanel(QWidget):
                 if col == 2 and state.deficit > 0:
                     item.setForeground(QColor("#e0a45e"))
                 table.setItem(row, col, item)
+
+    def _fill_memory(self, entry: TorrentEntry) -> None:
+        """Показать два шага цикла: сеть → проверенный кэш на HDD → RAM/VRAM."""
+        completeness = model_completeness(entry)
+        total = int(completeness.get("layers_total", 0) or 0)
+        local = int(completeness.get("layers_local", 0) or 0)
+        warm = int(completeness.get("layers_warm", 0) or 0)
+        local_set = set(local_ready_layers(entry))
+        local_bytes = sum(
+            layer.size for layer in entry.manifest.layers if layer.index in local_set
+        )
+        download_pct = (
+            int(round(local / total * 100))
+            if total
+            else int(round(float(entry.progress) * 100))
+        )
+        self.bar_memory_download.setValue(max(0, min(100, download_pct)))
+        self.lbl_memory_download.setText(
+            f"Проверено {local}/{total} слоёв · {human_size(local_bytes)} из "
+            f"{human_size(entry.manifest.total_size)} · {download_pct}%"
+        )
+
+        ram_pct = int(round(warm / local * 100)) if local else 0
+        self.bar_memory_ram.setValue(max(0, min(100, ram_pct)))
+        self.lbl_memory_ram.setText(
+            f"В ОЗУ/VRAM {warm}/{local} проверенных слоёв · {ram_pct}%"
+            + ("" if entry.runtime_loaded else " · модель ещё не запущена (Run)")
+        )
+        self.lbl_memory_summary.setText(
+            f"Готовность модели: {local}/{total} слоёв на HDD · "
+            f"{warm}/{total} в ОЗУ/VRAM"
+        )
+
+        disk_ok = bool(completeness.get("complete")) or (
+            total > 0 and local == total
+        )
+        ram_ok = local > 0 and warm == local
+        if disk_ok and ram_ok:
+            text = (
+                "Готовность ОК: все слои проверены, копия на HDD подтверждена, "
+                "модель загружена в ОЗУ/VRAM. Можно открывать чат."
+            )
+            color = "#6cc06c"
+        elif disk_ok:
+            text = (
+                "Копия на HDD подтверждена. Нажмите «Запустить модель (Run)», "
+                "чтобы загрузить проверенные слои в ОЗУ/VRAM."
+            )
+            color = "#e0a45e"
+        else:
+            text = (
+                f"Идёт докачка: проверено {local}/{total} слоёв. "
+                "Проверенные слои уже лежат на HDD, непроверенные не раздаются."
+            )
+            color = "#e0a45e"
+        self.lbl_memory_status.setText(text)
+        self.lbl_memory_status.setStyleSheet(f"font-weight: bold; color: {color};")

@@ -83,7 +83,7 @@ flowchart TB
 
 | Компонент | Отвечает за | Основные файлы |
 |---|---|---|
-| `UI` | окно, таблица релизов, детали, чат, настройки, статистика, правила | `torr_ai/ui/*` |
+| `UI` | онбординг, окно, таблица релизов, детали (включая ОЗУ + HDD), чат, настройки, статистика, правила | `torr_ai/ui/*` |
 | `ApplicationService` | сборка подсистем, каталог, настройки, SQLite, фоновые задачи | `torr_ai/app/service.py` |
 | `SwarmService` | загрузка/раздача, очередь загрузок, приоритеты, сидинг | `torr_ai/swarm/service.py` |
 | `ChatGateway` | сессии, стриминг, отмена, очередь генерации, метрики | `torr_ai/inference/gateway.py` |
@@ -126,15 +126,23 @@ sequenceDiagram
 
 `LayerOrchestrator` наблюдает за каталогом клонов каждого слоя: какие узлы держат слой на диске, какие уже имеют его в RAM/VRAM, какой пинг/очередь/нагрузка у клона, сколько живых копий есть в рое. На основе этого он:
 
-- считает целевую репликацию `layer_replication_target..max_target` и поднимает приоритет редких/критических слоёв;
-- выбирает сид по минимальной стоимости `пинг + очередь + нагрузка + холодный диск`, а не случайно;
+- считает целевую репликацию `layer_replication_target..max_target` и поднимает приоритет редких/критических слоёв и горячих слоёв с высоким спросом (`hot_layer_demand_threshold`), не путая затухание спроса с точностью системных часов;
+- выбирает сид по минимальной стоимости `пинг + очередь + нагрузка + холодный диск + штраф за неполную модель` минус бонус за полосу, распределяя нагрузку между равными клонами (`seed_usage_penalty_ms`) и предпочитая RAM/VRAM;
+- учитывает долю готовой модели у пира (`release_totals`, `release_shares`, `release_memory_shares`) и обновляет её из `/v1/node/info`, поэтому узел с половиной слоёв не выглядит равным полной копии;
 - строит маршрут инференса с минимальной суммарной стоимостью, предпочитая длинные локальные сегменты уже скачанной модели;
 - считает `route_ping_budget_ms` по чистому сетевому RTT, а очередь/нагрузку/холодный диск учитывает отдельно в `total_cost_ms`;
 - перестраивает маршрут при отказе клона или деградации пинга выше порога, сохраняя работающие сегменты;
+- сбрасывает счётчик отказов и обновляет задержку после успешного RPC (`mark_success`), а `observe` применяет EMA к `latency_ms`;
 - сопоставляет телеметрию по точному `host:port`, не смешивая узлы на одном хосте, и троттлит репликацию отдельно для каждого релиза;
-- отдаёт снимок телеметрии (клоны, диск/RAM, пинги, очереди, маршруты, квоты, события) в `/v1/status`, `GET /v1/orchestrator/state` и во вкладку UI «Оркестратор».
+- отдаёт снимок телеметрии (клоны, диск/RAM, доля модели, пинги/RTT/полоса, нагрузка, очереди, маршруты, квоты, токены, события) в `/v1/status`, `GET /v1/orchestrator/state` и во вкладку UI «Оркестратор».
 
-Ключевые настройки: `max_hop_latency_ms`, `route_ping_budget_ms`, `route_transition_ms`, `queue_wait_ms`, `load_penalty_ms`, `cold_layer_penalty_ms`, `prefer_local_ping_ms`, `layer_replication_target`, `layer_replication_max_target`, `auto_replicate_layers`, `replication_interval_s`, `orchestrator_interval_s`, `ping_probe_timeout_ms`.
+Ключевые настройки: `max_hop_latency_ms`, `route_ping_budget_ms`, `route_transition_ms`, `queue_wait_ms`, `load_penalty_ms`, `cold_layer_penalty_ms`, `incomplete_model_penalty_ms`, `bandwidth_bonus_ms`, `reference_bandwidth_mbps`, `seed_usage_penalty_ms`, `hot_layer_demand_threshold`, `prefer_local_ping_ms`, `layer_replication_target`, `layer_replication_max_target`, `auto_replicate_layers`, `replication_interval_s`, `orchestrator_interval_s`, `ping_probe_timeout_ms`, `hybrid_network`.
+
+### 2.2. Онбординг, ОЗУ + HDD и счётчики токенов
+
+До `service.start()` UI показывает `WelcomeDialog`, если в настройках нет `onboarding_accepted`. Диалог не даёт продолжить без согласия, при принятии сохраняет `onboarding_accepted`, `hybrid_network`, `remote_nodes_allowed`, `discovery_enabled`, `layer_node_dht` и `webseeds_enabled`, после чего движок стартует. Ручного выбора LAN/Интернет нет: `network_mode` в `ApplicationService` всегда сообщает гибридный режим, а источники и R16-маршрут выбираются автоматически.
+
+Вкладка «ОЗУ + HDD» использует `model_completeness()` и `local_ready_layers()`: первый прогресс — проверенные слои на HDD, второй — загруженные в RAM/VRAM, статус «Готовность ОК» требует полной проверки, `runtime_loaded` и совпадения warm/local. Счётчики `token_counters()` складываются из `RemoteLayerClient.requested_tokens` (forward-RPC к удалённым слоям) и `LayerNodeServer.telemetry().served_tokens` (forward-RPC, обслуженные вашим узлом); они попадают в статус-бар, сводку оркестратора, чат, статистику и окно докачки. Телеметрия узла отдаёт `bandwidth_mbps` в Мбит/с, UI переводит её в байты/с.
 
 ## 3. Путь инференса
 

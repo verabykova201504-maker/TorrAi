@@ -119,6 +119,8 @@ class MainWindow(QMainWindow):
 
     def _make_status(self) -> None:
         self.lbl_dht = ElidedLabel("DHT: —")
+        self.lbl_network = ElidedLabel("Сеть: —")
+        self.lbl_tokens = ElidedLabel("Токены: —")
         self.lbl_disk = ElidedLabel("Свободно: —")
         self.lbl_speed = ElidedLabel("↓ — ↑ —")
         self.lbl_api = ElidedLabel(
@@ -127,6 +129,8 @@ class MainWindow(QMainWindow):
         self.lbl_api.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         for widget, stretch in (
             (self.lbl_dht, 0),
+            (self.lbl_network, 0),
+            (self.lbl_tokens, 0),
             (self.lbl_disk, 0),
             (self.lbl_speed, 0),
             (self.lbl_api, 1),
@@ -148,7 +152,13 @@ class MainWindow(QMainWindow):
                     self.service.log(f"R19: модель {entry.id} выгружена после простоя")
         dl = sum(e.dl_speed for e in entries)
         ul = sum(e.ul_speed for e in entries)
+        tokens = self.service.token_counters()
         self.lbl_dht.setText(f"DHT: {sum(e.seeds for e in entries)} сидов · {sum(e.peers for e in entries)} пиров")
+        self.lbl_network.setText(f"Сеть: {self.service.network_mode}")
+        self.lbl_tokens.setText(
+            f"Запрошено из сети (токенов): {tokens['requested']} · "
+            f"Отдано в сеть (токенов): {tokens['served']}"
+        )
         self.lbl_disk.setText(f"Свободно: {human_size(self.service.storage.free_bytes())}")
         self.lbl_speed.setText(f"↓ {human_speed(dl)}   ↑ {human_speed(ul)}")
 

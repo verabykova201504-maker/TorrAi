@@ -548,6 +548,141 @@ class NodesDialog(QDialog):
         self.btn_toggle.setText("Остановить свой узел" if self.service.layer_node.server else "Запустить свой узел")
 
 
+class HelpDialog(QDialog):
+    """Небольшое окно справки с прокручиваемым текстом."""
+
+    def __init__(self, title: str, text: str, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        fit_to_screen(self, 620, 480)
+        self.setMinimumSize(420, 300)
+        layout = QVBoxLayout(self)
+        label = QLabel(text)
+        label.setWordWrap(True)
+        label.setTextFormat(Qt.TextFormat.RichText)
+        label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout.addWidget(make_scroll_area(label), 1)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(self.reject)
+        buttons.accepted.connect(self.accept)
+        buttons.clicked.connect(self.accept)
+        layout.addWidget(buttons)
+
+
+class WelcomeDialog(QDialog):
+    """Первый запуск: компактно объясняет нагрузку и хранение данных.
+
+    Продолжить можно только после явного согласия: TorrAi использует CPU, GPU,
+    VRAM, ОЗУ, диск и сеть, а проверенные слои хранятся в ОЗУ и на HDD.
+    """
+
+    DETAILS = (
+        "<b>Что делает TorrAi</b><br>"
+        "Скачивает слои моделей по сети и запускает их локально. Слои, которые "
+        "уже проверены по SHA-256, хранятся в кэше на диске. Горячие слои "
+        "дополнительно загружаются в ОЗУ/VRAM, чтобы ускорить генерацию.<br><br>"
+        "<b>Нагрузка на компьютер</b><br>"
+        "• CPU/GPU — вычисления при генерации; во время простоя нагрузка "
+        "снижается, модель может выгружаться.<br>"
+        "• VRAM/ОЗУ — загруженные слои и KV-кэш; объём зависит от модели и "
+        "контекста. Нехватка памяти приводит к выгрузке или отказу запуска.<br>"
+        "• Диск — кэш проверенных слоёв и журналы. Квота ограничивает место; "
+        "старые данные можно удалить в настройках.<br>"
+        "• Сеть — LAN, DHT, пиры и web-seeds. TorrAi сам выбирает источник и "
+        "перестраивает маршрут при сбое узла.<br><br>"
+        "<b>ОЗУ и диск</b><br>"
+        "ОЗУ ускоряет работу, но стирается при выключении или перезагрузке. "
+        "Параллельно проверенная копия сохраняется на HDD, поэтому после "
+        "перезапуска слои не нужно скачивать заново — они снова загружаются в ОЗУ "
+        "с диска.<br><br>"
+        "<b>Безопасность</b><br>"
+        "Куски проверяются по SHA-1/SHA-256, манифесты — по Ed25519. "
+        "Непроверенные данные не попадают в кэш и не раздаются. Канал узлов "
+        "защищён TLS и HMAC, действуют квоты, карантин и правила репутации R1–R33."
+    )
+
+    def __init__(self, service, parent=None) -> None:
+        super().__init__(parent)
+        self.service = service
+        self.setWindowTitle("Добро пожаловать в TorrAi")
+        fit_to_screen(self, 640, 460)
+        self.setMinimumSize(460, 320)
+        layout = QVBoxLayout(self)
+        layout.setSpacing(10)
+
+        title = QLabel("TorrAi — локальный ИИ в стиле BitTorrent")
+        title.setStyleSheet("font-weight: bold; font-size: 16px;")
+        layout.addWidget(title)
+
+        intro = QLabel(
+            "TorrAi хранит проверенные слои моделей на диске и загружает горячие "
+            "слои в ОЗУ/VRAM. Сеть работает в едином гибридном режиме: "
+            "<b>LAN + Интернет (DHT, пиры, web-seeds)</b>. Переключение источников "
+            "и перестроение маршрута происходят автоматически."
+        )
+        intro.setWordWrap(True)
+        intro.setTextFormat(Qt.TextFormat.RichText)
+        layout.addWidget(intro)
+
+        brief = QLabel(
+            "Нагрузка: CPU/GPU/VRAM/ОЗУ — вычисления и кэш; диск — проверенные "
+            "слои и квоты; сеть — скачивание и раздача. ОЗУ ускоряет работу, но "
+            "стирается при выключении; на HDD остаётся проверенная копия."
+        )
+        brief.setWordWrap(True)
+        brief.setObjectName("hint")
+        layout.addWidget(brief)
+
+        buttons_row = QHBoxLayout()
+        btn_more = QPushButton("Подробнее")
+        btn_more.clicked.connect(self.show_details)
+        buttons_row.addWidget(btn_more)
+        buttons_row.addStretch(1)
+        layout.addLayout(buttons_row)
+
+        self.consent = QCheckBox(
+            "Я понимаю возможную нагрузку на ПК и условия хранения данных в ОЗУ и на диске"
+        )
+        layout.addWidget(self.consent)
+
+        self.buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Продолжить")
+        self.buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("Выход")
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        layout.addWidget(self.buttons)
+        self.consent.toggled.connect(self._sync)
+        self._sync(False)
+
+    def _sync(self, checked: bool) -> None:
+        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(bool(checked))
+
+    def show_details(self) -> None:
+        HelpDialog("Подробнее о нагрузке и данных", self.DETAILS, self).exec()
+
+    @property
+    def agreed(self) -> bool:
+        return self.consent.isChecked()
+
+    def accept(self) -> None:  # noqa: D102
+        if not self.consent.isChecked():
+            return
+        settings = self.service.settings
+        settings.onboarding_accepted = True
+        settings.hybrid_network = True
+        settings.remote_nodes_allowed = True
+        settings.discovery_enabled = True
+        settings.layer_node_dht = True
+        settings.webseeds_enabled = True
+        try:
+            self.service.save_settings()
+        except Exception:
+            pass
+        super().accept()
+
+
 class ConsentDialog(QDialog):
     """R3: explicit consent before public redistribution."""
 
@@ -561,7 +696,6 @@ class ConsentDialog(QDialog):
         label.setWordWrap(True)
         layout.addWidget(label)
         self.consent = QCheckBox("Я имею право распространять эти веса и понимаю, что они станут публичными")
-        self.consent.setWordWrap(True)
         layout.addWidget(self.consent)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
@@ -586,24 +720,27 @@ class IncompleteModelsDialog(QDialog):
         root.setContentsMargins(8, 8, 8, 8)
 
         hint = QLabel(
-            "Показывает релизы, у которых ещё не все куски проверены локально. "
-            "«Докачать» возобновляет загрузку и пробует Web-seed/BEP19 и DHT "
-            "только для слоёв с SHA-256 из подписанного манифеста (R1)."
+            "Показывает релизы, у которых ещё не все куски проверены локально, "
+            "и слои, которые уже видны в сети. «Докачать» возобновляет загрузку "
+            "и пробует Web-seed/BEP19, DHT и клоны LAN только для слоёв с "
+            "SHA-256 из подписанного манифеста (R1)."
         )
         hint.setWordWrap(True)
         hint.setObjectName("hint")
         root.addWidget(hint)
 
-        self.table = QTableWidget(0, 8)
+        self.table = QTableWidget(0, 10)
         self.table.setHorizontalHeaderLabels(
             [
                 "Название",
                 "Готовность",
                 "Недостаёт кусков",
                 "Слоёв",
+                "В сети",
                 "Статус",
                 "Приоритет",
                 "Источники",
+                "Токены ↓/↑",
                 "Release ID",
             ]
         )
@@ -613,9 +750,10 @@ class IncompleteModelsDialog(QDialog):
         self.table.verticalHeader().setVisible(False)
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        for column in range(1, 8):
+        for column in range(1, 10):
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
         self.table.doubleClicked.connect(self.heal_selected)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         root.addWidget(self.table, 1)
 
         self.status = QLabel("")
@@ -623,6 +761,10 @@ class IncompleteModelsDialog(QDialog):
         root.addWidget(self.status)
 
         buttons = QHBoxLayout()
+        btn_help = QPushButton("?")
+        btn_help.setFixedWidth(30)
+        btn_help.setToolTip("Как работает докачка из сети")
+        btn_help.clicked.connect(self.show_help)
         btn_refresh = QPushButton("Обновить")
         btn_refresh.clicked.connect(self.refresh)
         btn_heal = QPushButton("Докачать выбранную")
@@ -631,6 +773,7 @@ class IncompleteModelsDialog(QDialog):
         btn_heal_all.clicked.connect(self.heal_all)
         btn_close = QPushButton("Закрыть")
         btn_close.clicked.connect(self.accept)
+        buttons.addWidget(btn_help)
         buttons.addWidget(btn_refresh)
         buttons.addWidget(btn_heal)
         buttons.addWidget(btn_heal_all)
@@ -639,18 +782,56 @@ class IncompleteModelsDialog(QDialog):
         root.addLayout(buttons)
         self.refresh()
 
+    def show_help(self) -> None:
+        QMessageBox.information(
+            self,
+            "Докачка из сети",
+            "Сначала TorrAi проверяет локальный кэш и куски торрента. "
+            "Недостающие слои ищутся у пиров LAN, в DHT и по web-seeds. "
+            "Скачанный слой принимается только при совпадении SHA-256 из "
+            "подписанного манифеста (R1); иначе он не попадает в кэш и не "
+            "раздаётся.\n\n"
+            "«Запрошено из сети» — сколько токенов обработано удалёнными "
+            "слоями; «Отдано в сеть» — сколько токенов ваш узел отдал другим. "
+            "Если сеть недоступна, оставьте TorrAi включённым: клоны и "
+            "репликация подтянутся автоматически.",
+        )
+
+    def _network_layers(self, entry) -> tuple[int, str, int, int]:
+        try:
+            peers = self.service.peers_for(entry)
+        except Exception:
+            peers = []
+        layers: set[int] = set()
+        sources: set[str] = set()
+        for peer in peers:
+            if not getattr(peer, "alive", True):
+                continue
+            layers.update(int(value) for value in peer.layers)
+            layers.update(int(value) for value in peer.layers_memory)
+            if peer.source:
+                sources.add(str(peer.source))
+        tokens = self.service.token_counters()
+        return len(layers), ", ".join(sorted(sources)) or "—", tokens["requested"], tokens["served"]
+
     def _selected_release_id(self) -> str | None:
         row = self.table.currentRow()
         if row < 0:
             return None
-        item = self.table.item(row, 7)
+        item = self.table.item(row, 9)
         return item.text().strip() if item else None
 
     def refresh(self) -> None:
         entries = self.service.incomplete_entries()
         self.table.setRowCount(len(entries))
+        tokens = self.service.token_counters()
+        local_layers = 0
+        network_layers = 0
         for row, entry in enumerate(entries):
             missing = sum(1 for p in entry.pieces if p != PieceStatus.VERIFIED)
+            remote, remote_sources, _, _ = self._network_layers(entry)
+            network_layers += remote
+            local_layers += entry.layers_ready
             sources = []
             if getattr(self.service.settings, "webseeds_enabled", True) and (
                 entry.manifest.webseeds or getattr(self.service.settings, "webseed_urls", [])
@@ -658,28 +839,40 @@ class IncompleteModelsDialog(QDialog):
                 sources.append("web-seed")
             if getattr(self.service.settings, "layer_node_dht", False):
                 sources.append("DHT")
+            if remote:
+                sources.append("клоны LAN")
             sources.append("swarm")
             values = [
                 entry.manifest.name,
                 f"{entry.progress * 100:.1f}% ({human_size(entry.downloaded)} / {human_size(entry.manifest.total_size)})",
                 str(missing),
                 f"{entry.layers_ready}/{len(entry.manifest.layers)}",
+                str(remote),
                 entry.status.value,
                 str(entry.priority),
                 ", ".join(dict.fromkeys(sources)),
+                f"{tokens['requested']}/{tokens['served']}",
                 entry.id,
             ]
             for col, value in enumerate(values):
                 item = QTableWidgetItem(value)
-                if col in (1, 2, 3, 5):
+                if col in (1, 2, 3, 4, 6, 8):
                     item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 self.table.setItem(row, col, item)
         if entries:
-            self.status.setText(f"Недокачанных моделей: {len(entries)}")
+            self.status.setText(
+                f"Недокачанных моделей: {len(entries)} · локальных слоёв: "
+                f"{local_layers} · слоёв видно в сети: {network_layers} · "
+                f"запрошено из сети (токенов): {tokens['requested']} · "
+                f"отдано в сеть (токенов): {tokens['served']}"
+            )
             if self.table.currentRow() < 0:
                 self.table.selectRow(0)
         else:
-            self.status.setText("Все модели докачаны: недостающих кусков не найдено.")
+            self.status.setText(
+                "Все модели докачаны: недостающих кусков не найдено. "
+                f"Токенов запрошено: {tokens['requested']}, отдано: {tokens['served']}."
+            )
 
     def _report_heal(self, result: dict[str, object]) -> str:
         fetched = list(result.get("webseed_layers", [])) + list(result.get("dht_layers", []))

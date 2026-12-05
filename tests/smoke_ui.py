@@ -9,17 +9,26 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QDialogButtonBox
 
 from torr_ai.app.service import ApplicationService
 from torr_ai.ui.chat_view import ChatView
-from torr_ai.ui.dialogs import IncompleteModelsDialog
+from torr_ai.ui.dialogs import IncompleteModelsDialog, WelcomeDialog
 from torr_ai.ui.main_window import MainWindow
+from torr_ai.ui.orchestrator_view import NumericItem
 
 
 def main() -> int:
     app = QApplication(sys.argv)
     service = ApplicationService(data_dir=tempfile.mkdtemp(prefix="torrai-ui-"))
+    welcome = WelcomeDialog(service)
+    ok_button = welcome.buttons.button(QDialogButtonBox.StandardButton.Ok)
+    assert not ok_button.isEnabled(), "onboarding must require explicit consent"
+    assert not welcome.agreed
+    welcome.consent.setChecked(True)
+    assert ok_button.isEnabled()
+    welcome.close()
+    assert NumericItem("2 мс", 2.0) < NumericItem("10 мс", 10.0)
     service.start()
     window = MainWindow(service)
     window.show()

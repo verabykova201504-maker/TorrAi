@@ -27,7 +27,9 @@ uTorrent — список релизов, пиры, карта слоёв, ск�
 - **BitTorrent-хранилище** — sparse-файлы, квоты HDD/SSD, hardlink-сидинг, `libtorrent 2.1` или встроенная симуляция, DHT, web-seeds и BEP19.
 - **Доверие** — подписи Ed25519, SHA-256 файлов/кусков/слоёв, карантин, вердикты, репутация, кредиты и правила R1–R33.
 - **Распределённый инференс** — планировщик делит слои на локальные и удалённые, RPC идёт по TLS + HMAC, KV-кэш живёт на владельце слоя.
-- **Логический оркестратор** — клоны слоёв на диске и в RAM/VRAM, пинг/очередь/нагрузка, репликация редких слоёв, выбор сида и перестроение маршрута R16; наблюдение в UI и `/v1/orchestrator/state`.
+- **Логический оркестратор** — клоны слоёв на диске и в RAM/VRAM, доля готовой модели у пира, пинг/RTT/полоса/очередь/нагрузка, репликация редких и горячих слоёв, выбор сида и перестроение маршрута R16; наблюдение в UI и `/v1/orchestrator/state`.
+- **Гибридная сеть и онбординг** — при первом запуске компактное окно с описанием нагрузки на CPU/GPU/VRAM/ОЗУ/диск/сеть и обязательным согласием; LAN и Интернет (DHT, пиры, web-seeds) работают вместе, источники и маршрут переключаются автоматически.
+- **ОЗУ + HDD и токены** — вкладка с двумя прогрессами (проверенные слои на диске → загрузка в ОЗУ/VRAM), статус «Готовность ОК», предупреждение об энергозависимости ОЗУ и счётчики «Запрошено из сети / Отдано в сеть (токенов)».
 - **Бандлы** — модель и код агента упаковываются в один подписанный релиз с хешами компонентов и `.torrent`.
 - **Локальный API** — `/v1/models`, `/v1/status`, `/v1/orchestrator/state`, `/v1/chat/completions` (SSE), `/v1/images/generations`, `/v1/audio/speech`.
 - **Демо-режим** — проверка UI, стриминга, API и статистики без настоящих весов.
@@ -45,6 +47,9 @@ python run.py
 
 При первом запуске создаётся `~/.torrai` с моделями, торрентами, ключами, каталогом и SQLite.
 Демо-релиз добавляется автоматически, поэтому интерфейс и чат можно проверить сразу.
+Перед стартапом TorrAi показывает компактное окно о нагрузке на ПК и хранении данных:
+продолжить можно только после согласия, режимы сети вручную не выбираются — по умолчанию
+включён гибридный «LAN + Интернет (DHT/пиры/web-seeds)».
 
 ### Проверка
 
@@ -90,7 +95,9 @@ map, speeds, seeding and a streaming chat.
 - **BitTorrent storage** — sparse files, HDD/SSD quotas, hardlink seeding, `libtorrent 2.1` or the built-in simulation, DHT, web-seeds and BEP19.
 - **Trust** — Ed25519 signatures, SHA-256 for files, pieces and layers, quarantine, verdicts, reputation, credits and rules R1–R33.
 - **Distributed inference** — the planner splits layers into local and remote ones, RPC uses TLS + HMAC, and the KV cache stays on the layer owner.
-- **Logical orchestrator** — layer clones on disk and in RAM/VRAM, ping/queue/load telemetry, rare-layer replication, seed choice and R16 rerouting; visible in the UI and `/v1/orchestrator/state`.
+- **Logical orchestrator** — layer clones on disk and in RAM/VRAM, per-peer model completeness, ping/RTT/bandwidth/queue/load telemetry, replication of rare and hot layers, seed choice and R16 rerouting; visible in the UI and `/v1/orchestrator/state`.
+- **Hybrid network and onboarding** — the first launch shows a compact notice about CPU/GPU/VRAM/RAM/disk/network load with mandatory consent; LAN and Internet (DHT, peers, web-seeds) work together and sources/routes switch automatically.
+- **RAM + HDD and tokens** — a tab with two progress bars (verified layers on disk → load into RAM/VRAM), a "Ready OK" status, a RAM volatility warning and "Requested from network / Served to network (tokens)" counters.
 - **Bundles** — a model plus agent code packed into one signed release with component hashes and a `.torrent`.
 - **Local API** — `/v1/models`, `/v1/status`, `/v1/orchestrator/state`, `/v1/chat/completions` (SSE), `/v1/images/generations`, `/v1/audio/speech`.
 - **Demo mode** — exercise the UI, streaming, API and statistics without real weights.
@@ -107,7 +114,10 @@ python run.py
 Windows shortcut: `run.bat`.
 
 The first launch creates `~/.torrai` with models, torrents, keys, the catalog and SQLite.
-A demo release is added automatically, so the UI and chat work immediately.
+A demo release is added automatically, so the UI and chat work immediately. Before startup
+TorrAi shows a compact notice about PC load and data storage: continuing requires consent, and
+network modes are not chosen manually — the default is hybrid "LAN + Internet
+(DHT/peers/web-seeds)".
 
 ### Tests
 
@@ -158,7 +168,9 @@ MIT — см. [LICENSE](LICENSE). / MIT — see [LICENSE](LICENSE).
 TorrAi, torrent AI models, P2P LLM, distributed inference, distributed AI, local AI, local LLM,
 GGUF, llama.cpp, BitTorrent for models, DHT BEP44, Ed25519, OpenAI-compatible API, PySide6, Qt,
 Python, decentralized AI, peer-to-peer inference, model distribution, uTorrent-style UI,
-layer orchestration, rare-layer replication, ping-based routing,
+layer orchestration, rare-layer replication, hot-layer replication, ping-based routing,
+hybrid LAN and DHT networking, RAM and HDD layer cache, token counters,
 распределённый запуск ИИ-моделей, торрент-раздача моделей, локальные LLM, P2P-инференс,
-оркестратор слоёв, репликация редких слоёв, маршрутизация по пингу.
+оркестратор слоёв, репликация редких и горячих слоёв, маршрутизация по пингу,
+гибридная сеть LAN + DHT, кэш слоёв в ОЗУ и на HDD, счётчики токенов.
 

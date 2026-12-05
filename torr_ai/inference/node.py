@@ -365,6 +365,7 @@ class LayerNodeServer:
         self._in_flight = 0
         self._served_requests = 0
         self._served_bytes = 0
+        self._served_tokens = 0
         self._failed_requests = 0
         self.server: ThreadingHTTPServer | None = None
         self.thread: threading.Thread | None = None
@@ -391,10 +392,15 @@ class LayerNodeServer:
                     self._in_flight = max(0, self._in_flight - 1)
                 self._request_slots.release()
 
-    def _record_served(self, release_id: str, index: int, size: int) -> None:
+    def _record_served(
+        self, release_id: str, index: int, size: int, *, forward: bool = False
+    ) -> None:
         with self._lock:
             self._served_requests += 1
             self._served_bytes += max(0, int(size))
+            if forward:
+                # Один forward-RPC соответствует одному токену на удалённом слое.
+                self._served_tokens += 1
         if self.ledger is None:
             return
         try:
@@ -421,6 +427,7 @@ class LayerNodeServer:
             in_flight = self._in_flight
             served = self._served_requests
             served_bytes = self._served_bytes
+            served_tokens = self._served_tokens
             failed = self._failed_requests
             uptime = max(0.0, time.time() - self._started_at)
         return {
@@ -429,10 +436,12 @@ class LayerNodeServer:
             "in_flight": int(in_flight),
             "max_concurrency": int(self._max_concurrency),
             "load": round(min(1.0, in_flight / max(1, self._max_concurrency)), 3),
+            # Мбит/с, а не МиБ/с: UI переводит обратно в байты делением на 8.
             "bandwidth_mbps": round(
-                served_bytes / max(1.0, uptime) / (1024 * 1024), 3
+                served_bytes * 8.0 / max(1.0, uptime) / 1_000_000.0, 3
             ),
             "served_requests": served,
+            "served_tokens": served_tokens,
             "failed_requests": failed,
             "uptime_s": round(uptime, 1),
             "alive": True,
@@ -447,6 +456,13 @@ class LayerNodeServer:
                 "memory": source.layers_memory(),
             }
         return details
+
+    def release_totals(self) -> dict[str, int]:
+        """Общее число слоёв каждого релиза: основа доли готовности у пира."""
+        return {
+            release_id: len(source.manifest.layers)
+            for release_id, source in self.sources.items()
+        }
 
     def _consume_nonce(self, ts: str, nonce: str) -> bool:
         try:
@@ -610,6 +626,7 @@ class LayerNodeServer:
                             for rid, state in details.items()
                         },
                         "layers": details,
+                        "release_totals": outer.release_totals(),
                         "forward": True,
                     }
                     self._send(200, canonical_json(payload))
@@ -841,7 +858,9 @@ class LayerNodeServer:
                             response_data["credit_receipt"] = json.loads(receipt)
                         body = canonical_json(response_data)
                         self._send(200, body)
-                        outer._record_served(release_id, index, len(body))
+                        outer._record_served(
+                            release_id, index, len(body), forward=True
+                        )
                 except (ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
                     outer._forget_nonce(nonce)
                     self._send(400, canonical_json({"error": str(exc)}))
@@ -899,6 +918,14 @@ class RemoteLayerClient:
         self.observer_key = observer_key
         self.credit_checkpoint_publisher = credit_checkpoint_publisher
         self._ssl_context = None
+        # Счётчик токенов, запрошенных у удалённых слоёв (forward-RPC).
+        self._requested_tokens = 0
+        self._token_lock = threading.Lock()
+
+    @property
+    def requested_tokens(self) -> int:
+        with self._token_lock:
+            return self._requested_tokens
 
     def _ssl(self):
         if not self.settings.layer_node_tls:
@@ -1011,6 +1038,9 @@ class RemoteLayerClient:
         release_id: str = "",
         layer_index: int = -1,
     ) -> None:
+        if forward:
+            with self._token_lock:
+                self._requested_tokens += 1
         if self.ledger is None:
             return
         try:

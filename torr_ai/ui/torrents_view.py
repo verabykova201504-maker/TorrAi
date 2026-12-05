@@ -168,6 +168,7 @@ class TorrentsView(QWidget):
         self.toolbar.addAction("⬇ Web-seed/BEP19", self.download_webseed)
         self.toolbar.addAction("⇩ DHT", self.download_dht)
         self.toolbar.addAction("🩹 Докачка", self.show_incomplete)
+        self.toolbar.addAction("?", self.help_incomplete)
         self.toolbar.addAction("♻ Сидить из кэша", self.seed_from_cache)
         self.toolbar.addAction("📤 Опубликовать", self.publish)
         self.toolbar.addAction("💬 Чат", self._open_chat)
@@ -189,13 +190,20 @@ class TorrentsView(QWidget):
     def refresh(self) -> None:
         self.model.refresh()
         entry = self.selected
+        if entry is None and self.service.entries:
+            entry = self.service.entries[0]
+            self._selected = entry.id
         if entry:
+            # «Оркестратор» и «Чат» смотрят на выбранный релиз, а не на случайный.
+            self.service.set_selected_release(entry.id)
             plan = build_plan(entry, self.service.peers_for(entry), self.service.settings)
             self.details.update(entry, plan)
 
     def _on_select(self, index: QModelIndex) -> None:
         entry = self.model.entry_at(index.row())
         self._selected = entry.id if entry else None
+        if entry:
+            self.service.set_selected_release(entry.id)
         self.refresh()
 
     def _on_double_click(self, index: QModelIndex) -> None:
@@ -307,6 +315,27 @@ class TorrentsView(QWidget):
         dialog = IncompleteModelsDialog(self.service, self)
         dialog.exec()
         self.refresh()
+
+    def help_incomplete(self) -> None:
+        from .dialogs import HelpDialog
+
+        HelpDialog(
+            "Докачка из сети",
+            "<b>Как работает докачка</b><br>"
+            "TorrAi сначала проверяет локальный кэш и куски торрента. Недостающие "
+            "слои ищутся у пиров LAN, в DHT и по web-seeds.<br><br>"
+            "Скачанный слой принимается только при совпадении SHA-256 из "
+            "подписанного манифеста (R1). Непроверенные байты не попадают в кэш "
+            "и не раздаются другим узлам.<br><br>"
+            "<b>Токены</b><br>"
+            "«Запрошено из сети (токенов)» — сколько раз ваш компьютер обратился "
+            "к удалённым слоям. «Отдано в сеть (токенов)» — сколько запросов "
+            "обслужил ваш узел для других участников.<br><br>"
+            "Если сеть недоступна, оставьте TorrAi включённым: клоны и репликация "
+            "подтянутся автоматически, а LAN и Интернет переключаются без "
+            "ручного выбора режима.",
+            self,
+        ).exec()
 
     def seed_from_cache(self) -> None:
         if entry := self.selected:

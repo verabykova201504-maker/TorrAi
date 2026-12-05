@@ -233,6 +233,17 @@ class ChatView(QWidget):
 
         route_group = QGroupBox("Маршрут слоёв (R11)")
         route_layout = QVBoxLayout(route_group)
+        route_header_row = QHBoxLayout()
+        route_hint = QLabel("Пинг, очередь, нагрузка и RAM/VRAM")
+        route_hint.setObjectName("hint")
+        route_hint.setWordWrap(True)
+        btn_route_help = QPushButton("?")
+        btn_route_help.setFixedWidth(30)
+        btn_route_help.setToolTip("Как строится маршрут и почему он меняется")
+        btn_route_help.clicked.connect(self.show_route_help)
+        route_header_row.addWidget(route_hint, 1)
+        route_header_row.addWidget(btn_route_help)
+        route_layout.addLayout(route_header_row)
         self.route_tree = QTreeWidget()
         self.route_tree.setHeaderLabels(["Узел", "Слои", "Задержка"])
         route_header = self.route_tree.header()
@@ -243,16 +254,23 @@ class ChatView(QWidget):
         route_layout.addWidget(self.route_tree)
         outer.addWidget(route_group)
 
-        perf_group = QGroupBox("Скорость")
+        perf_group = QGroupBox("Скорость и сеть")
         perf_layout = QFormLayout(perf_group)
         self.lbl_ttft = QLabel("—")
         self.lbl_tps = QLabel("—")
         self.lbl_tokens = QLabel("—")
         self.lbl_mode = QLabel(self.service.gateway.mode_label)
+        self.lbl_network = QLabel(self.service.network_mode)
+        self.lbl_network.setWordWrap(True)
+        self.lbl_requested_tokens = QLabel("—")
+        self.lbl_served_tokens = QLabel("—")
         perf_layout.addRow("First token:", self.lbl_ttft)
         perf_layout.addRow("Токен/с:", self.lbl_tps)
-        perf_layout.addRow("Токенов:", self.lbl_tokens)
+        perf_layout.addRow("Токенов ответа:", self.lbl_tokens)
         perf_layout.addRow("Рантайм:", self.lbl_mode)
+        perf_layout.addRow("Сеть:", self.lbl_network)
+        perf_layout.addRow("Запрошено из сети (токенов):", self.lbl_requested_tokens)
+        perf_layout.addRow("Отдано в сеть (токенов):", self.lbl_served_tokens)
         outer.addWidget(perf_group)
         btn_export = QPushButton("Экспорт чата .md")
         btn_export.clicked.connect(self.export)
@@ -263,6 +281,29 @@ class ChatView(QWidget):
         return area
 
     # ---------- helpers ----------
+    def show_route_help(self) -> None:
+        from .dialogs import HelpDialog
+
+        HelpDialog(
+            "Маршрут слоёв (R8–R11, R16)",
+            "<b>Как выбирается узел</b><br>"
+            "Для каждого слоя TorrAi сравнивает доступные копии по пингу, длине "
+            "очереди, загрузке, полосе, репутации и по тому, лежит слой уже в "
+            "RAM/VRAM или только на диске. RAM/VRAM быстрее, поэтому такой клон "
+            "предпочтительнее.<br><br>"
+            "<b>Критические слои</b><br>"
+            "R8–R11: критичные слои должны быть локальными или у надёжных пиров. "
+            "Удалённый узел получает только активации, промпты не передаются.<br><br>"
+            "<b>Автоматическое перестроение</b><br>"
+            "Если узел перестал отвечать, вырос пинг или сменился спрос, маршрут "
+            "перестраивается на запасной клон без ручного выбора LAN или "
+            "Интернета (R16).<br><br>"
+            "<b>Токены</b><br>"
+            "«Запрошено из сети» — обращения к удалённым слоям, «Отдано в сеть» — "
+            "запросы, которые обслужил ваш узел для других участников.",
+            self,
+        ).exec()
+
     def reload_models(self) -> None:
         self.model_combo.blockSignals(True)
         self.model_combo.clear()
@@ -764,4 +805,8 @@ class ChatView(QWidget):
     def refresh(self) -> None:
         self.reload_models()
         self.lbl_mode.setText(self.service.gateway.mode_label)
+        self.lbl_network.setText(self.service.network_mode)
+        tokens = self.service.token_counters()
+        self.lbl_requested_tokens.setText(str(tokens["requested"]))
+        self.lbl_served_tokens.setText(str(tokens["served"]))
         self._update_capabilities()

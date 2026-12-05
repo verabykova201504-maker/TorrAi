@@ -116,6 +116,9 @@ class ApplicationService:
         self.gateway.set_discovery(self.discovery)
         self.gateway.set_orchestrator(self.orchestrator)
         self.gateway.orchestrator_state_provider = self.orchestrator_status
+        # Выбранный в UI релиз: вкладки «Оркестратор» и «Чат» смотрят на него,
+        # а не на случайный «самый приоритетный» релиз.
+        self.selected_release_id = ""
         self._ad_stop = threading.Event()
         self._ad_thread: threading.Thread | None = None
         self._gossip_stop = threading.Event()
@@ -182,6 +185,30 @@ class ApplicationService:
 
     def entry(self, release_id: str) -> TorrentEntry | None:
         return self.swarm.entries.get(release_id)
+
+    def set_selected_release(self, release_id: str | None) -> None:
+        self.selected_release_id = str(release_id or "")
+
+    def token_counters(self) -> dict[str, int]:
+        """Счётчики токенов: сколько запрошено у сети и отдано в сеть."""
+        served = 0
+        try:
+            served = int(self.layer_node.telemetry().get("served_tokens", 0) or 0)
+        except Exception:
+            served = 0
+        return {
+            "requested": int(self.remote_layers.requested_tokens),
+            "served": served,
+        }
+
+    @property
+    def network_mode(self) -> str:
+        """Единый гибридный режим: LAN + Интернет включаются автоматически."""
+        if getattr(self.settings, "hybrid_network", True):
+            return "LAN + Интернет (DHT/пиры/web-seeds)"
+        if getattr(self.settings, "layer_node_dht", False):
+            return "Интернет (DHT/web-seeds)"
+        return "Только LAN"
 
     def verify(self, manifest) -> VerificationVerdict:
         verdict = verify_manifest(manifest, self.settings.pinned_public_keys, self.signer)
@@ -1162,6 +1189,14 @@ class ApplicationService:
         )
         snapshot["node"] = self.layer_node.telemetry()
         snapshot["storage"] = self.storage_status()
+        snapshot["tokens"] = self.token_counters()
+        snapshot["network"] = {
+            "mode": self.network_mode,
+            "hybrid": bool(getattr(self.settings, "hybrid_network", True)),
+            "lan": bool(getattr(self.settings, "discovery_enabled", True)),
+            "dht": bool(getattr(self.settings, "layer_node_dht", True)),
+            "webseeds": bool(getattr(self.settings, "webseeds_enabled", True)),
+        }
         snapshot["download_queue"] = [
             {
                 "release_id": item.id,

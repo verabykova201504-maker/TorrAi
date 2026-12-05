@@ -30,6 +30,45 @@ from ..core.multimodal import CAPABILITY_MODES
 from ..core.rules import RULES
 from .theme import make_scroll_area
 
+SECURITY_HELP = (
+    "<b>Проверка данных (R1, R2, R4)</b><br>"
+    "Каждый кусок проверяется по SHA-1 из .torrent и по SHA-256 из подписанного "
+    "манифеста. Слои и компоненты (токенизатор, конфиг, квантование) "
+    "проверяются теми же правилами. Непроверенные байты попадают в карантин, "
+    "не пишутся в рабочий кэш и не раздаются; кнопка Run остаётся неактивной.<br><br>"
+    "<b>Подписи Ed25519 (R3, R12, R25–R28)</b><br>"
+    "Манифесты и объявления узлов подписываются Ed25519. Ключ каталога зашит в "
+    "конфиг, публикация требует явного согласия, а node_id может быть "
+    "самосертифицирующимся (выводится из публичного ключа).<br><br>"
+    "<b>Квоты и диск (R5–R7)</b><br>"
+    "Действуют общая квота, квоты HDD/SSD, лимит на релиз и очередь загрузок. "
+    "Запись идёт только в sandbox; раздача — через hardlink/read-only view и "
+    "только после полной проверки.<br><br>"
+    "<b>Канал узлов: TLS + HMAC (R9)</b><br>"
+    "RPC удалённых слоёв защищён HMAC-SHA256 (timestamp + nonce от повторов) и "
+    "опционально TLS с закреплённым сертификатом. Порт узла не выставляется "
+    "наружу по умолчанию.<br><br>"
+    "<b>Приватность (R10, R11, R18)</b><br>"
+    "Удалённым узлам передаются только активации, промпты не уходят в "
+    "каталог/телеметрию. KV-кэш остаётся на узле-владельце диапазона, план "
+    "слоёв фиксируется на запрос, действуют бюджеты задержки и лимит "
+    "remote-переходов.<br><br>"
+    "<b>Репутация и наблюдатели (R12, R20–R24, R29)</b><br>"
+    "Голоса наблюдателей принимаются по Ed25519-подписи, с учётом закреплённых "
+    "ключей, бан-листа, кворума, TTL challenge, PoW и подтверждённой раздачи. "
+    "Чужие хеши и фальшивые объявления ведут к бану; лицензии уважаются.<br><br>"
+    "<b>Кредиты и ваучеры (R31–R33)</b><br>"
+    "Кредиты сидинга можно подтверждать подписанными ваучерами, чекпоинтами в "
+    "DHT и квитанциями списания у провайдера. Баланс и квитанции проверяются "
+    "подписью, а не доверием на слово.<br><br>"
+    "<b>Доступность (R13–R19)</b><br>"
+    "Чат доступен только для ГОТОВОЙ модели с проверенной подписью. Stop "
+    "прерывает генерацию, потеря узла помечает ответ неполным, простой "
+    "выгружает модель, а смена модели начинает новую сессию.<br><br>"
+    "<b>R1–R33</b><br>"
+    "Полный список нормативных правил открыт на вкладке «Правила R1–R33»."
+)
+
 
 class SettingsView(QWidget):
     def __init__(self, service, main_window=None) -> None:
@@ -93,6 +132,20 @@ class SettingsView(QWidget):
         simple_form.addRow("Режим:", self.simple_mode)
         simple_form.addRow("", self.simple_remote)
         simple_form.addRow("", self.simple_api)
+        security_row = QHBoxLayout()
+        security_hint = QLabel(
+            "Проверка SHA-256/SHA-1, подписи Ed25519, карантин, квоты, TLS+HMAC, "
+            "репутация и кредиты R1–R33."
+        )
+        security_hint.setWordWrap(True)
+        security_hint.setObjectName("hint")
+        btn_security = QPushButton("?")
+        btn_security.setFixedWidth(30)
+        btn_security.setToolTip("Полное описание безопасности и хранения данных")
+        btn_security.clicked.connect(self.show_security_help)
+        security_row.addWidget(security_hint, 1)
+        security_row.addWidget(btn_security)
+        simple_form.addRow("Безопасность:", security_row)
         simple_form.addRow("", self.lbl_auto)
         form_all.addWidget(simple)
 
@@ -375,6 +428,22 @@ class SettingsView(QWidget):
         form3.addRow("Квитанции списания провайдера (R33):", self.credit_spend_receipts)
         advanced_layout.addWidget(trust)
 
+        security = QGroupBox("Безопасность и хранение (R1–R33)")
+        security_layout = QVBoxLayout(security)
+        security_text = QLabel(
+            "SHA-1/SHA-256 для кусков и слоёв, Ed25519 для манифестов и "
+            "наблюдателей, карантин непроверенных данных, квоты диска, "
+            "TLS + HMAC для узлов, правила репутации, кредитов, ваучеров и "
+            "квитанций. Непроверенное не попадает в кэш и не раздаётся."
+        )
+        security_text.setWordWrap(True)
+        security_text.setObjectName("hint")
+        security_layout.addWidget(security_text)
+        btn_security_advanced = QPushButton("? Полное описание безопасности")
+        btn_security_advanced.clicked.connect(self.show_security_help)
+        security_layout.addWidget(btn_security_advanced)
+        advanced_layout.addWidget(security)
+
         form_all.addWidget(self.advanced)
         self.btn_advanced = QPushButton("Дополнительные настройки ▸")
         self.btn_advanced.clicked.connect(self._toggle_advanced)
@@ -467,6 +536,11 @@ class SettingsView(QWidget):
         self.simple_api.setChecked(True)
         self.chk_auto.setChecked(True)
         self.save()
+
+    def show_security_help(self) -> None:
+        from .dialogs import HelpDialog
+
+        HelpDialog("Безопасность TorrAi (R1–R33)", SECURITY_HELP, self).exec()
 
     def _pick_server(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Путь к llama-server")

@@ -9,8 +9,11 @@ quota, seeding, trust and a separate streaming chat tab.
 ## Contents
 
 - [Quick start](#quick-start)
+- [First launch and hybrid network](#first-launch-and-hybrid-network)
 - [Simple start](#simple-start)
+- [RAM + HDD, healing and tokens](#ram--hdd-healing-and-tokens)
 - [Integrity checks (R1/R5/R6)](#integrity-checks-r1r5r6)
+- [Security and storage](#security-and-storage)
 - [Model + agent bundle](#model--agent-bundle)
 - [Resources, GPU and queues](#resources-gpu-and-queues)
 - [What works today](#what-works-today)
@@ -54,6 +57,20 @@ demo mode it is considered ready immediately (real weights are not downloaded), 
 once; in other modes progress starts from zero. Demo replies are synthetic diagnostics of
 streaming/UI, not answers from a real language model.
 
+## First launch and hybrid network
+
+Before the engine starts, TorrAi shows a compact **Welcome** window. It briefly explains that the
+app uses CPU/GPU/VRAM/RAM, disk space for verified layers and the network for download and seeding;
+**More details** opens the full text about load, data storage, RAM volatility and security. The
+**Continue** button stays disabled until the mandatory consent checkbox is ticked; **Exit** quits
+without starting the engine.
+
+Network modes are not chosen on first launch. The default is one hybrid mode, **"LAN + Internet
+(DHT/peers/web-seeds)"** (`hybrid_network`): the app searches the local network, the public DHT and
+web-seeds at the same time, switches between available sources and rebuilds the route when a node
+fails or degrades (R16). Consent is saved in `~/.torrai/settings.json` (`onboarding_accepted`), so
+the window does not appear on every start.
+
 ## Simple start
 
 The **Settings** tab works in automatic mode by default: the model directory, speed, memory and
@@ -76,6 +93,32 @@ If a saved manifest was once corrupted by a local priority mutation (causing
 the local catalog at startup. Piece priorities no longer modify the signed manifest, so the error
 does not recur.
 
+## RAM + HDD, healing and tokens
+
+The **RAM + HDD** tab in the release card shows the verified-layer cycle in two steps:
+
+1. **Download within the RAM budget** — verified layers on disk (`local/total`, bytes and percent).
+   A layer reaches the cache only after a SHA-256 check against the signed manifest (R1); unverified
+   bytes are neither stored nor served.
+2. **Load into RAM/VRAM** — how many verified layers are already warm in memory (`warm/local`).
+   Until the model is started with Run, the second bar stays at zero: layers rest on HDD and are
+   ready to load.
+
+The **"Ready OK"** status appears when all layers are verified, the HDD copy is confirmed and the
+model is loaded into RAM/VRAM; chat and launch are then available without downloading again. A
+nearby warning explains that RAM is volatile and clears on shutdown/reboot, while the verified HDD
+copy persists, so layers are reloaded from disk instead of being downloaded again. The **?** button
+explains both steps and the status. The same help is available for the layer route, clones/load,
+healing and the security block in settings.
+
+**Healing** (**🩹 Heal** on the Torrents tab) lists incomplete models plus layers already visible on
+the network. The table shows readiness, missing pieces, local and network layers, sources, priority
+and token counters; **Heal selected** / **Heal all** tries web-seed/BEP19, DHT and LAN clones. The
+**"Requested from network (tokens)"** and **"Served to network (tokens)"** counters appear in the
+status bar, orchestrator summary, chat metrics, statistics and the heal window. The first counts
+calls to remote layers, the second counts requests your node served for other participants; both
+grow during distributed inference and layer seeding.
+
 ## Integrity checks (R1/R5/R6)
 
 When a `.torrent` is imported, its piece hashes (SHA-1) go into the signed manifest. The
@@ -89,6 +132,34 @@ without a SHA-256 in the signed manifest is disabled by default (`require_layer_
 models without such hashes use `.torrent` + libtorrent, which verifies pieces itself. Hardlink
 seeding is created only after a full check and license check; manifest file paths cannot escape
 the release directory. See [RULES.md](RULES.md) for details.
+
+## Security and storage
+
+The full security description is available from the **?** button in simple settings and in the
+**"Security and storage (R1–R33)"** group in advanced settings:
+
+- **Integrity (R1/R2/R4).** Pieces are checked by SHA-1 from `.torrent` and SHA-256 from the signed
+  manifest; bundle files, layers and components use SHA-256. Unverified bytes go to quarantine,
+  never enter the working cache and are never served, and the Run button stays disabled. A network
+  layer without a SHA-256 in the manifest is rejected by default (`require_layer_sha256`).
+- **Signatures (R3/R12/R25–R30).** Manifests and node announcements are signed with Ed25519; the
+  catalog key lives in `~/.torrai/trust/dev_key.key`, and publishing requires explicit consent.
+  `node_id` can be a self-certified derivative of the public key, and reputation observers are
+  pinned by HEX keys. `Verified` means verified integrity/provenance, not "safe to run": the launch
+  decision remains with the user.
+- **Quotas and disk (R5–R7).** A global quota, separate HDD/SSD quotas, a per-release limit and a
+  download queue apply. Writes stay inside the sandbox directory; seeding uses a hardlink/read-only
+  view and is allowed only after a full check.
+- **Node channel (R9).** Remote-layer RPC is protected by HMAC-SHA256 (timestamp + nonce against
+  replay) and TLS with a certificate derived from the network secret; the node port is not exposed
+  without explicitly enabling the public DHT.
+- **Privacy (R10/R11/R14/R18).** Remote nodes receive activations only; prompts do not go into the
+  catalog or telemetry. The KV cache stays on the range owner within one generation, the layer plan
+  is fixed per request, and a network-RTT budget plus a remote-hop limit apply.
+- **Reputation, credits and vouchers (R12/R20–R33).** Observer votes are accepted by signature with
+  pinned keys, a ban list, quorum, challenge TTL, PoW and confirmed service. R31–R33 add signed
+  vouchers, DHT checkpoints and provider receipts; balances and receipts are verified by signature,
+  not by trust. The full normative rule list is in [RULES.en.md](RULES.en.md).
 
 ## Model + agent bundle
 
@@ -128,20 +199,21 @@ bombs. Provenance (`source_url`, `archive_sha256`) goes into the signed manifest
   limits for all requests and per session, cancellation of a waiting request via Stop, and a cap
   on concurrent RPCs per layer node. Queue state is exposed in `/v1/status`
   (`generation_queue`); request priority is a chat parameter.
-- The logical orchestrator snapshot (layer clones, disk/RAM readiness, pings, queues,
-  routes, quotas, events) is exposed in `/v1/status` and `GET /v1/orchestrator/state`,
-  and in the UI "Orchestrator" tab.
+- The logical orchestrator snapshot (layer clones, disk/RAM readiness, per-peer model
+  completeness, ping/RTT/bandwidth, load, queues, routes, quotas, tokens, events) is exposed in
+  `/v1/status` and `GET /v1/orchestrator/state`, and in the UI "Orchestrator" tab. Tables sort
+  numerically, and bandwidth is shown in bytes/s after conversion from Mbit/s.
 - **Heal incomplete downloads:** the **🩹 Heal** button on the Torrents tab opens a window with
-  all models that have unverified pieces. The table shows readiness, missing pieces, layers,
-  status, priority and available sources; **Heal selected** / **Heal all** resumes downloading
-  and tries Web-seed/BEP19 and DHT in order. Network layers are accepted only with a SHA-256 from
-  the signed manifest (R1).
+  all models that have unverified pieces and layers already visible on the network. The table
+  shows readiness, missing pieces, layers, status, priority, available sources and tokens;
+  **Heal selected** / **Heal all** resumes downloading and tries Web-seed/BEP19, DHT and LAN
+  clones in order. Network layers are accepted only with a SHA-256 from the signed manifest (R1).
 
 ## What works today
 
 | Subsystem | State |
 |---|---|
-| uTorrent-like UI | toolbar, 13-column table, bottom tabs Overview / Layers / Files / Peers / Trackers / Speed / Inference, status bar, log |
+| uTorrent-like UI | onboarding with mandatory consent, toolbar, 13-column table, bottom tabs Overview / Layers / Files / Peers / Trackers / Speed / RAM + HDD / Inference, status bar with network and tokens, log |
 | Add torrent | magnet/name/size/layers/piece dialog + manifest signing |
 | Model + agent bundle | `kind=bundle` packer: model + code in one signed release, SHA-256 of files/pieces/components, seeding and publishing |
 | Storage | quota (global, HDD/SSD and per model including used space), sparse allocation, hardlink seeding, GGUF v3 parser (tensor offsets → layers) |
@@ -151,7 +223,8 @@ bombs. Provenance (`source_url`, `archive_sha256`) goes into the signed manifest
 | Distributed RPC | `distributed` mode: activations are computed by local layers and remote nodes over signed `POST /v1/forward` via TLS; the node response is checked by signature and hash, the route comes from the planner |
 | GGUF kernel | GGUF v3 tensor loader (F32/F16/BF16/Q4_0/Q8_0, K-quants Q4_K/Q5_K/Q6_K including Q4_K_M/Q5_K_M/Q6_K) and a real RMSNorm → attention (RoPE + GQA) → SwiGLU block; enabled automatically when a node has a real `.gguf`, otherwise a deterministic stub runs |
 | KV cache | the layer owner receives KV in the request and returns the updated sliding window; format `{"k": [...], "v": [...]}` with legacy list KV for compatibility, separate K/V are SHA-256 checked and live only inside one generation (R14) |
-| Planner | critical path + rarest-first, route grouping by node, piece priority R7, Run gate R8, automatic GPU layer selection by VRAM |
+| Planner | critical path + rarest-first, route grouping by node, piece priority R7, Run gate R8, automatic GPU layer selection by VRAM; clone choice by RTT, bandwidth, queue, load, reputation and per-peer model completeness |
+| Orchestrator | clones on disk/in RAM/VRAM, demand-driven hot layers, load spreading across clones, replication of overloaded layers, token counters and automatic R16 rerouting |
 | Queues | downloads: active limit, manual priority 0–9, auto-pause separate from user pause; generation: priority/FIFO, limits for all requests and per session, cancel waiting requests, RPC semaphore per node |
 | Chat | three columns (sessions/models · dialog · parameters and metrics), streaming, Stop, SQLite history, `.md` export, delete via **🗑 Delete** or the session context menu (with confirmation, generation stop and history cleanup); the last session opens at startup instead of creating a new one; automatic model capability detection and adaptive attachment/generation buttons |
 | Reliability | a watcher interrupts generation if a layer node disappears (R16); auto-unload after idle (R19); startup failures (R13/R4) and Stop always finish generation even if an adapter sends no final chunk — chat never stays in "Generating…" |
