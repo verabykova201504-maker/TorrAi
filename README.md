@@ -62,6 +62,7 @@ $env:PYTHONPATH='.'; python tests/simulate_process.py  # end-to-end simulation
 | Подробное описание | [docs/README.ru.md](docs/README.ru.md) | [docs/README.en.md](docs/README.en.md) |
 | Архитектура и схемы | [docs/ARCHITECTURE.ru.md](docs/ARCHITECTURE.ru.md) | [docs/ARCHITECTURE.en.md](docs/ARCHITECTURE.en.md) |
 | Правила R1–R33 и W1–W6 | [docs/RULES.md](docs/RULES.md) | [docs/RULES.en.md](docs/RULES.en.md) |
+| История изменений | [CHANGELOG.md](CHANGELOG.md) | [CHANGELOG.md](CHANGELOG.md) |
 | GitHub Pages | [docs/index.md](docs/index.md) | [docs/index.md](docs/index.md) |
 | Участие и безопасность | [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) | [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) |
 
@@ -124,6 +125,7 @@ $env:PYTHONPATH='.'; python tests/simulate_process.py  # end-to-end simulation
 | Detailed guide | [docs/README.ru.md](docs/README.ru.md) | [docs/README.en.md](docs/README.en.md) |
 | Architecture and diagrams | [docs/ARCHITECTURE.ru.md](docs/ARCHITECTURE.ru.md) | [docs/ARCHITECTURE.en.md](docs/ARCHITECTURE.en.md) |
 | Rules R1–R33 and W1–W6 | [docs/RULES.md](docs/RULES.md) | [docs/RULES.en.md](docs/RULES.en.md) |
+| Changelog | [CHANGELOG.md](CHANGELOG.md) | [CHANGELOG.md](CHANGELOG.md) |
 | GitHub Pages | [docs/index.md](docs/index.md) | [docs/index.md](docs/index.md) |
 | Contributing and security | [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) | [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) |
 
