@@ -849,11 +849,10 @@ class ChatView(QWidget):
             self.lbl_state.setText("Остановлено")
 
     def _append_token(self, text: str) -> None:
-        if not text or not self.handle:
+        if not text or not self._bubble:
             return
         self._answer += text
-        if self._bubble:
-            self._bubble.setText(html.escape(self._answer).replace("\n", "<br>"))
+        self._bubble.setText(html.escape(self._answer).replace("\n", "<br>"))
         self.scroll.verticalScrollBar().setValue(self.scroll.verticalScrollBar().maximum())
 
     def _finish(self, chunk: GenerationChunk) -> None:

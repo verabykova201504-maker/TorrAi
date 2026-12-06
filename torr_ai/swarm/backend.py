@@ -72,28 +72,15 @@ class SimulatedSwarm(SwarmBackend):
     def add(self, entry: TorrentEntry) -> None:
         if entry.id in self._items:
             return
-        rnd = random.Random(entry.id)
         piece_count = max(1, math.ceil(entry.manifest.total_size / max(entry.manifest.piece_size, 1)))
-        seeds = rnd.randint(3, 12)
+        # Симуляция без реального libtorrent: не выдумываем fake-пиров.
+        # Реальные пиры приходят из libtorrent/DHT/LAN discovery.
         peer_list: list[PeerInfo] = []
-        for i in range(seeds + rnd.randint(1, 8)):
-            held = sorted(rnd.sample(range(piece_count), k=min(piece_count, rnd.randint(piece_count // 3, piece_count))))
-            peer_list.append(
-                PeerInfo(
-                    address=f"192.168.1.{20 + i}:6881",
-                    client="TorrAi/0.1" if i % 3 else "libtorrent/2.1",
-                    layers=held,
-                    dl_speed=rnd.uniform(0.2, 3.0) * 1024 * 1024,
-                    ul_speed=rnd.uniform(0.5, 8.0) * 1024 * 1024,
-                    latency_ms=rnd.uniform(0.3, 8.0),
-                    reputation=rnd.randint(-2, 10),
-                )
-            )
         self._items[entry.id] = {
             "entry": entry,
             "piece_count": piece_count,
             "peers": peer_list,
-            "seeds": seeds,
+            "seeds": 0,
             "paused": False,
             "last": time.time(),
             "extra_upload": 0.0,
@@ -129,11 +116,21 @@ class SimulatedSwarm(SwarmBackend):
             item["last"] = now
             entry: TorrentEntry = item["entry"]
             peers = item["peers"]
-            item["seeds"] = max(1, int(item["seeds"]))
+            item["seeds"] = max(0, int(item["seeds"]))
             if item["paused"] or entry.progress >= 1.0:
                 entry.dl_speed = 0.0
-                entry.ul_speed = 0.0 if item["paused"] else self.settings.upload_limit_kbps * 1024 / 8 or 3.2 * 1024 * 1024
-                entry.uploaded += int(entry.ul_speed * dt)
+                entry.ul_speed = 0.0
+                entry.seeds = item["seeds"]
+                entry.peers = len(peers)
+                entry.peer_list = peers[: self.settings.max_peers]
+                continue
+            # ??? ???????? ????? ????????? ?? ?????????? ????????/????????.
+            if not peers:
+                entry.dl_speed = 0.0
+                entry.ul_speed = 0.0
+                entry.seeds = item["seeds"]
+                entry.peers = 0
+                entry.peer_list = []
                 continue
             limit = self.settings.download_limit_kbps * 1024 / 8
             speed = min(sum(p.ul_speed for p in peers[: max(4, len(peers) // 2)]) * 0.12, 48 * 1024 * 1024)
@@ -154,8 +151,7 @@ class SimulatedSwarm(SwarmBackend):
             entry.ul_speed = min(4.1 * 1024 * 1024, ul_limit if ul_limit > 0 else 4.1 * 1024 * 1024)
             entry.uploaded += int(entry.ul_speed * dt)
             if entry.progress >= 1.0:
-                entry.status = "сидирую"
-
+                entry.status = "?????"
     def snapshot(self, release_id: str) -> SwarmSnapshot:
         item = self._items.get(release_id)
         if not item:
