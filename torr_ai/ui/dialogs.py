@@ -301,18 +301,17 @@ class ImportModelUrlDialog(QDialog):
         self.progress.setRange(0, 100)
         self.progress.setValue(100)
         magnet = getattr(getattr(entry, "manifest", None), "magnet", "")
-        self.status.setText(
-            "Готово. Релиз добавлен" + (" и опубликован." if self.auto_publish.isChecked() else ".")
-            + (f"\nMagnet: {magnet}" if magnet else "")
-        )
+        self.status.setText("Готово. Релиз добавлен в список моделей.")
         self.start_btn.setEnabled(True)
         self.cancel_btn.setEnabled(False)
         self.close_btn.setEnabled(True)
-        QMessageBox.information(
-            self,
-            "TorrAi",
-            "Модель импортирована. Поделитесь .torrent/magnet со вторым ПК, чтобы он смог докачать недостающие части.",
-        )
+        if magnet:
+            # Magnet остаётся в логе/деталях релиза; окно закрываем после успешного импорта.
+            try:
+                self.service.log(f"Magnet для шаринга: {magnet}")
+            except Exception:
+                pass
+        self.accept()
 
     def _on_failed(self, message: str) -> None:
         self.progress.setRange(0, 100)
