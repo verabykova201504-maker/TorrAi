@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -23,6 +24,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QSlider,
     QSpinBox,
     QSplitter,
     QTreeWidget,
@@ -200,18 +202,72 @@ class ChatView(QWidget):
         form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
-        self.spin_temp = QDoubleSpinBox()
-        self.spin_temp.setRange(0, 2)
-        self.spin_temp.setSingleStep(0.05)
-        self.spin_top_p = QDoubleSpinBox()
-        self.spin_top_p.setRange(0, 1)
-        self.spin_top_p.setSingleStep(0.05)
-        self.spin_max = QSpinBox()
+
+        hint = QLabel("Включите «Авто» — TorrAi подберёт значение сам. Или выключите «Авто» и настройте ползунком.")
+        hint.setWordWrap(True)
+        hint.setObjectName("hint")
+        form.addRow(hint)
+
+        self.auto_temp = QCheckBox("Авто")
+        self.auto_temp.setToolTip("Автоматически: 0.7 — сбалансированный ответ.")
+        self.spin_temp = QSlider(Qt.Orientation.Horizontal)
+        self.spin_temp.setRange(0, 200)  # *0.01
+        self.spin_temp.setSingleStep(5)
+        self.spin_temp.setPageStep(10)
+        self.lbl_temp = QLabel("0.70")
+        self.lbl_temp.setMinimumWidth(42)
+        row_temp = self._slider_row(self.auto_temp, self.spin_temp, self.lbl_temp, self._sync_temp_label)
+        form.addRow(self._param_label("Температура:", "Насколько свободно модель отвечает. Ниже — точнее, выше — творчеснее."), row_temp)
+
+        self.auto_top_p = QCheckBox("Авто")
+        self.auto_top_p.setToolTip("Автоматически: 0.9 — хороший баланс качества и разнообразия.")
+        self.spin_top_p = QSlider(Qt.Orientation.Horizontal)
+        self.spin_top_p.setRange(0, 100)  # *0.01
+        self.spin_top_p.setSingleStep(5)
+        self.spin_top_p.setPageStep(10)
+        self.lbl_top_p = QLabel("0.90")
+        self.lbl_top_p.setMinimumWidth(42)
+        row_top_p = self._slider_row(self.auto_top_p, self.spin_top_p, self.lbl_top_p, self._sync_top_p_label)
+        form.addRow(self._param_label("Разнообразие (Top-P):", "Сколько вариантов слов учитывает модель. Меньше — строже, больше — разнообразнее."), row_top_p)
+
+        self.auto_max = QCheckBox("Авто")
+        self.auto_max.setToolTip("Автоматически: 512 токенов (примерно абзац-страница текста).")
+        self.spin_max = QSlider(Qt.Orientation.Horizontal)
         self.spin_max.setRange(32, 32768)
-        self.spin_context = QSpinBox()
+        self.spin_max.setSingleStep(32)
+        self.spin_max.setPageStep(256)
+        self.lbl_max = QLabel("512")
+        self.lbl_max.setMinimumWidth(42)
+        row_max = self._slider_row(self.auto_max, self.spin_max, self.lbl_max, self._sync_max_label)
+        form.addRow(self._param_label("Длина ответа:", "Максимальная длина ответа в токенах (примерно: 1 токен ≈ часть слова)."), row_max)
+
+        self.auto_context = QCheckBox("Авто")
+        self.auto_context.setToolTip("Автоматически: 8192 токена — подходит большинству моделей.")
+        self.spin_context = QSlider(Qt.Orientation.Horizontal)
         self.spin_context.setRange(1024, 131072)
+        self.spin_context.setSingleStep(1024)
+        self.spin_context.setPageStep(4096)
+        self.lbl_context = QLabel("8192")
+        self.lbl_context.setMinimumWidth(42)
+        row_context = self._slider_row(self.auto_context, self.spin_context, self.lbl_context, self._sync_context_label)
+        form.addRow(self._param_label("Память контекста:", "Сколько текста модель держит в памяти в рамках диалога. Больше — дольше думает."), row_context)
+
+        self.auto_seed = QCheckBox("Авто")
+        self.auto_seed.setToolTip("Автоматически: случайный seed — ответы будут разными.")
         self.spin_seed = QSpinBox()
-        self.spin_seed.setRange(-1, 2_000_000_000)
+        self.spin_seed.setRange(0, 2_000_000_000)
+        self.spin_seed.setToolTip("Фиксированный номер для воспроизводимого ответа. Работает, когда «Авто» выключено.")
+        self.lbl_seed = QLabel("случайный")
+        row_seed = QWidget()
+        row_seed_l = QHBoxLayout(row_seed)
+        row_seed_l.setContentsMargins(0, 0, 0, 0)
+        row_seed_l.addWidget(self.auto_seed)
+        row_seed_l.addWidget(self.spin_seed, 1)
+        row_seed_l.addWidget(self.lbl_seed)
+        self.auto_seed.toggled.connect(self._sync_seed)
+        self.spin_seed.valueChanged.connect(self._sync_seed)
+        form.addRow(self._param_label("Seed:", "Номер случайности. Авто — каждый раз по-разному. Фиксированный — повторяемый результат."), row_seed)
+
         self.spin_priority = QSpinBox()
         self.spin_priority.setRange(0, 9)
         self.spin_priority.setValue(5)
@@ -221,11 +277,7 @@ class ChatView(QWidget):
         self.chk_local = QCheckBox("Только локальные слои (R9)")
         self.system = QPlainTextEdit()
         self.system.setFixedHeight(64)
-        form.addRow("Temperature:", self.spin_temp)
-        form.addRow("Top-P:", self.spin_top_p)
-        form.addRow("Max tokens:", self.spin_max)
-        form.addRow("Контекст:", self.spin_context)
-        form.addRow("Seed:", self.spin_seed)
+        self.system.setPlaceholderText("Инструкция для модели. Оставьте как есть, если не уверены.")
         form.addRow("Приоритет:", self.spin_priority)
         form.addRow("", self.chk_local)
         form.addRow("System prompt:", self.system)
@@ -281,6 +333,48 @@ class ChatView(QWidget):
         return area
 
     # ---------- helpers ----------
+
+    def _param_label(self, title: str, description: str) -> QLabel:
+        label = QLabel(f"<b>{html.escape(title)}</b><br><span style='color:#8a98aa;'>{html.escape(description)}</span>")
+        label.setWordWrap(True)
+        label.setTextFormat(Qt.TextFormat.RichText)
+        return label
+
+    def _slider_row(self, auto: QCheckBox, slider: QSlider, value_label: QLabel, sync) -> QWidget:
+        row = QWidget()
+        layout = QHBoxLayout(row)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(auto)
+        layout.addWidget(slider, 1)
+        layout.addWidget(value_label)
+        auto.toggled.connect(lambda _checked: sync())
+        slider.valueChanged.connect(lambda _value: sync())
+        return row
+
+    def _sync_temp_label(self) -> None:
+        auto = self.auto_temp.isChecked()
+        self.spin_temp.setEnabled(not auto)
+        self.lbl_temp.setText("авто (0.70)" if auto else f"{self.spin_temp.value() * 0.01:.2f}")
+
+    def _sync_top_p_label(self) -> None:
+        auto = self.auto_top_p.isChecked()
+        self.spin_top_p.setEnabled(not auto)
+        self.lbl_top_p.setText("авто (0.90)" if auto else f"{self.spin_top_p.value() * 0.01:.2f}")
+
+    def _sync_max_label(self) -> None:
+        auto = self.auto_max.isChecked()
+        self.spin_max.setEnabled(not auto)
+        self.lbl_max.setText("авто (512)" if auto else str(int(self.spin_max.value())))
+
+    def _sync_context_label(self) -> None:
+        auto = self.auto_context.isChecked()
+        self.spin_context.setEnabled(not auto)
+        self.lbl_context.setText("авто (8192)" if auto else str(int(self.spin_context.value())))
+
+    def _sync_seed(self) -> None:
+        auto = self.auto_seed.isChecked()
+        self.spin_seed.setEnabled(not auto)
+        self.lbl_seed.setText("случайный" if auto else "фиксированный")
     def show_route_help(self) -> None:
         from .dialogs import HelpDialog
 
@@ -533,24 +627,44 @@ class ChatView(QWidget):
 
     def _params(self) -> ChatParams:
         return ChatParams(
-            temperature=self.spin_temp.value(),
-            top_p=self.spin_top_p.value(),
-            max_tokens=self.spin_max.value(),
-            context=self.spin_context.value(),
-            system_prompt=self.system.toPlainText() or "Ты полезный локальный ИИ-помощник TorrAi.",
-            seed=self.spin_seed.value(),
+            temperature=0.7 if self.auto_temp.isChecked() else round(self.spin_temp.value() * 0.01, 2),
+            top_p=0.9 if self.auto_top_p.isChecked() else round(self.spin_top_p.value() * 0.01, 2),
+            max_tokens=512 if self.auto_max.isChecked() else int(self.spin_max.value()),
+            context=8192 if self.auto_context.isChecked() else int(self.spin_context.value()),
+            system_prompt=self.system.toPlainText() or ChatParams().system_prompt,
+            seed=-1 if self.auto_seed.isChecked() else int(self.spin_seed.value()),
             priority=self.spin_priority.value(),
             local_only=self.chk_local.isChecked()
             or not getattr(self.service.settings, "remote_nodes_allowed", True),
+            auto_temperature=self.auto_temp.isChecked(),
+            auto_top_p=self.auto_top_p.isChecked(),
+            auto_max_tokens=self.auto_max.isChecked(),
+            auto_context=self.auto_context.isChecked(),
+            auto_seed=self.auto_seed.isChecked(),
         )
 
     def _load_params(self) -> None:
         p = self.session.params
-        self.spin_temp.setValue(p.temperature)
-        self.spin_top_p.setValue(p.top_p)
-        self.spin_max.setValue(p.max_tokens)
-        self.spin_context.setValue(p.context)
-        self.spin_seed.setValue(p.seed)
+        self.auto_temp.setChecked(getattr(p, "auto_temperature", True))
+        self.spin_temp.setValue(int(round(float(p.temperature) * 100)))
+        self._sync_temp_label()
+
+        self.auto_top_p.setChecked(getattr(p, "auto_top_p", True))
+        self.spin_top_p.setValue(int(round(float(p.top_p) * 100)))
+        self._sync_top_p_label()
+
+        self.auto_max.setChecked(getattr(p, "auto_max_tokens", True))
+        self.spin_max.setValue(int(p.max_tokens))
+        self._sync_max_label()
+
+        self.auto_context.setChecked(getattr(p, "auto_context", True))
+        self.spin_context.setValue(int(p.context))
+        self._sync_context_label()
+
+        self.auto_seed.setChecked(getattr(p, "auto_seed", True) or int(p.seed) < 0)
+        self.spin_seed.setValue(max(0, int(p.seed)))
+        self._sync_seed()
+
         self.spin_priority.setValue(int(getattr(p, "priority", 5)))
         self.chk_local.setChecked(p.local_only)
         self.system.setPlainText(p.system_prompt)

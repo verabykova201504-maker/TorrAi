@@ -88,6 +88,8 @@ available, the input field and send button are disabled and chat explains the re
 step. Only a connected OpenAI-compatible server or distributed mode with real GGUF weights returns
 a real answer; otherwise chat text is a diagnostic stub, not a model reply.
 
+Chat generation parameters are simplified: temperature, diversity (Top-P), answer length, context memory, and seed have an **Auto** mode and sliders. Auto is enabled by default (recommended values), and each parameter has a short description of what it does.
+
 If a saved manifest was once corrupted by a local priority mutation (causing
 `R13: model without a verified signature` after restart), the app restores the signed copy from
 the local catalog at startup. Piece priorities no longer modify the signed manifest, so the error

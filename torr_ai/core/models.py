@@ -334,6 +334,13 @@ class ChatParams:
     context_policy: str = "скользящее окно"
     priority: int = 5  # 0 = низший, 9 = высший приоритет в очереди генерации
 
+    # Авто-режимы: когда True, приложение использует рекомендуемое значение.
+    auto_temperature: bool = True
+    auto_top_p: bool = True
+    auto_max_tokens: bool = True
+    auto_context: bool = True
+    auto_seed: bool = True
+
 
 @dataclass
 class ChatSession:

@@ -94,6 +94,29 @@ class StateStore:
         )
         self.conn.commit()
 
+    @staticmethod
+    def _normalize_params(raw: dict) -> dict:
+        """Backward compat: старые сессии без auto_* полей."""
+        defaults = ChatParams()
+        mapping = {
+            "auto_temperature": ("temperature", defaults.temperature),
+            "auto_top_p": ("top_p", defaults.top_p),
+            "auto_max_tokens": ("max_tokens", defaults.max_tokens),
+            "auto_context": ("context", defaults.context),
+            "auto_seed": ("seed", defaults.seed),
+        }
+        for auto_key, (value_key, default) in mapping.items():
+            if auto_key not in raw:
+                value = raw.get(value_key, default)
+                if value_key == "seed":
+                    raw[auto_key] = int(value) < 0
+                else:
+                    try:
+                        raw[auto_key] = abs(float(value) - float(default)) < 1e-6
+                    except (TypeError, ValueError):
+                        raw[auto_key] = True
+        return raw
+
     def list_sessions(self) -> list[ChatSession]:
         rows = self.conn.execute("SELECT * FROM sessions ORDER BY created_at DESC").fetchall()
         return [
@@ -101,7 +124,7 @@ class StateStore:
                 id=r["id"],
                 title=r["title"],
                 release_id=r["release_id"],
-                params=ChatParams(**json.loads(r["params"])),
+                params=ChatParams(**self._normalize_params(json.loads(r["params"]))),
                 created_at=r["created_at"],
             )
             for r in rows
