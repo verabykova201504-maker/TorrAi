@@ -437,68 +437,238 @@ class ApplicationService:
         cancel_cb=None,
         status_cb=None,
     ) -> TorrentEntry:
-        """?????????? ??????: URL -> ?????????? -> ????? -> (???????????) ??????????."""
+        """Упрощённый импорт: URL -> скачивание -> манифест/торрент -> (опционально) публикация.
+
+        Если лимит места меньше размера модели, поток читается полностью (чтобы вычислить
+        хеши всех кусков для полного манифеста), но на диск сохраняется только выделенный
+        префикс. Релиз получает статус «недокачанная» и может ждать докачки от других сидов.
+        """
+        from urllib.parse import unquote, urlparse
+        from urllib.request import Request, urlopen
+
         url = str(url or "").strip()
         if not url:
-            raise RuntimeError("??????? ?????? ?? ??????")
+            raise RuntimeError("Укажите ссылку на модель")
+        if not url.lower().startswith(("http://", "https://")):
+            raise RuntimeError("Поддерживаются только HTTP(S) ссылки")
         if status_cb:
-            status_cb("???????? ??????...")
-        model_path, downloaded, total, partial = self.download_model_from_url(
-            url,
-            max_size_gb=max_size_gb,
-            allow_partial=allow_partial,
-            progress_cb=progress_cb,
-            cancel_cb=cancel_cb,
-        )
-        safe = "".join(ch if ch.isalnum() else "-" for ch in Path(model_path).stem.lower()).strip("-")
+            status_cb("Загрузка модели...")
+
+        keep_limit = int(max(0.0, float(max_size_gb)) * 1024**3)
+        parsed = urlparse(url)
+        fname = Path(unquote(parsed.path)).name or "model.gguf"
+        if not fname.lower().endswith(".gguf"):
+            fname = fname + ".gguf"
+        safe_name = "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in fname).strip("._") or "model.gguf"
+        safe = "".join(ch if ch.isalnum() else "-" for ch in Path(safe_name).stem.lower()).strip("-")
         release_id = str(release_id or "").strip() or f"local/url/{safe[:40] or uuid.uuid4().hex[:8]}"
-        name = str(name or "").strip() or Path(model_path).stem
-        agent_name = safe[:40] or uuid.uuid4().hex[:8]
-        agent_dir = Path(self.storage.root) / "state" / "agents" / agent_name
-        agent_dir.mkdir(parents=True, exist_ok=True)
-        readme = agent_dir / "README.md"
-        if not readme.exists():
-            readme.write_text(
-                f"# Agent for {name}\n\n??????????? agent-???????? ??? ??????????? ??????? ?????? ?? ??????.\n",
-                encoding="utf-8",
-            )
-        if status_cb:
-            status_cb("?????? ??????...")
-        desc = f"????????????? ?? ??????: {url}"
+        name = str(name or "").strip() or Path(safe_name).stem
+
+        existing = self.entry(release_id)
+        if existing is not None and not (existing.status == ModelStatus.DOWNLOADING and not existing.manifest.files):
+            raise RuntimeError("такой релиз уже добавлен")
+        # remove placeholder if present
+        self._entries = [e for e in self._entries if e.id != release_id]
+
+        download_dir = Path(self.storage.root) / "downloads"
+        download_dir.mkdir(parents=True, exist_ok=True)
+        source_part = download_dir / (safe_name + ".part")
+        source_final = download_dir / safe_name
+
+        req = Request(url, headers={"User-Agent": "TorrAi/0.1"})
+        piece_size = max(1, int(piece_mb)) * 1024 * 1024
+        layer_count = max(1, int(layers))
+        total = 0
+        downloaded = 0
+        kept = 0
+        file_hasher = hashlib.sha256()
+        piece_hashes: list[str] = []
+        sha1_piece_hashes: list[str] = []
+        piece_hasher = hashlib.sha256()
+        sha1_hasher = hashlib.sha1()
+        piece_bytes = 0
+        started = time.monotonic()
+        with urlopen(req, timeout=30) as resp:  # noqa: S310 - user-provided model URL
+            total = int(resp.headers.get("Content-Length") or 0)
+            if total <= 0:
+                raise RuntimeError("Сервер не сообщил размер файла (Content-Length). Нужна прямая ссылка на .gguf")
+            if keep_limit and keep_limit < total and not allow_partial:
+                raise RuntimeError(
+                    f"Файл слишком большой ({total / 1024**3:.2f} ГБ), лимит {max_size_gb:.2f} ГБ"
+                )
+            reserve = keep_limit if (keep_limit and keep_limit < total) else total
+            ok, reason = self.storage.quota_ok(reserve)
+            if not ok:
+                raise RuntimeError(reason)
+            with open(source_part, "wb") as fh:
+                while True:
+                    if cancel_cb and cancel_cb():
+                        raise RuntimeError("Загрузка отменена")
+                    chunk = resp.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    downloaded += len(chunk)
+                    file_hasher.update(chunk)
+                    # hash full stream by pieces (for manifest SHA-256 and torrent SHA-1)
+                    offset = 0
+                    while offset < len(chunk):
+                        take = min(piece_size - piece_bytes, len(chunk) - offset)
+                        part = chunk[offset:offset + take]
+                        piece_hasher.update(part)
+                        sha1_hasher.update(part)
+                        piece_bytes += take
+                        offset += take
+                        if piece_bytes == piece_size:
+                            piece_hashes.append(piece_hasher.hexdigest())
+                            sha1_piece_hashes.append(sha1_hasher.hexdigest())
+                            piece_hasher = hashlib.sha256()
+                            sha1_hasher = hashlib.sha1()
+                            piece_bytes = 0
+                    # keep only allocated prefix on disk
+                    if keep_limit <= 0 or kept < keep_limit:
+                        can_write = len(chunk) if keep_limit <= 0 else min(len(chunk), keep_limit - kept)
+                        if can_write > 0:
+                            fh.write(chunk[:can_write])
+                            kept += can_write
+                    if progress_cb:
+                        elapsed = max(time.monotonic() - started, 0.001)
+                        progress_cb({
+                            "downloaded": downloaded,
+                            "total": total,
+                            "speed": downloaded / elapsed,
+                            "path": str(source_part),
+                            "partial": bool(keep_limit and keep_limit < total),
+                        })
+        if downloaded <= 0:
+            source_part.unlink(missing_ok=True)
+            raise RuntimeError("Пустой ответ при загрузке модели")
+        if downloaded != total:
+            source_part.unlink(missing_ok=True)
+            raise RuntimeError("Загрузка прервана: размер файла не совпадает")
+        if piece_bytes > 0:
+            piece_hashes.append(piece_hasher.hexdigest())
+            sha1_piece_hashes.append(sha1_hasher.hexdigest())
+        source_part.replace(source_final)
+        partial = bool(keep_limit and keep_limit < total)
         if partial:
-            desc += f" (????????: {downloaded / 1024**3:.2f} ?? ?? {total / 1024**3:.2f} ??)"
-        entry = self.pack_bundle(
+            self.log(f"Поток прочитан полностью (хеши получены). На диске сохранено {kept / 1024**3:.2f} ГБ из {total / 1024**3:.2f} ГБ")
+        else:
+            self.log(f"Модель скачана по ссылке: {source_final} ({downloaded / 1024**3:.2f} ГБ)")
+
+        if status_cb:
+            status_cb("Сборка манифеста...")
+        root = self.storage.release_dir(release_id)
+        if root.exists() and any(root.iterdir()):
+            shutil.rmtree(root, ignore_errors=True)
+        (root / "model").mkdir(parents=True, exist_ok=True)
+
+        model_rel = f"model/{safe_name}"
+        model_target = root / "model" / safe_name
+        # copy only kept prefix to release dir
+        with open(source_final, "rb") as src, open(model_target, "wb") as dst:
+            remaining = kept if partial else total
+            while remaining > 0:
+                block = src.read(min(1024 * 1024, remaining))
+                if not block:
+                    break
+                dst.write(block)
+                remaining -= len(block)
+
+        # build full manifest (describes full model size/hash/pieces)
+        from ..storage.cache import build_synthetic_layer_map
+        from ..trust.signing import sign_manifest
+
+        manifest = Manifest(
             release_id=release_id,
             name=name,
-            model_path=model_path,
-            agent_path=agent_dir,
             family="llama",
             license="unknown",
             version="1",
-            agent_version="1",
             quantization=quantization,
-            piece_mb=piece_mb,
-            layers=layers,
-            description=desc,
+            total_size=total,
+            piece_size=piece_size,
+            files=[FileInfo(path=model_rel, size=total, sha256=file_hasher.hexdigest())],
+            layers=build_synthetic_layer_map(total, piece_size, layer_count),
+            piece_hashes=piece_hashes,
+            piece_hash_alg="sha256",
+            kind="model",
+            description=f"Импортировано по ссылке: {url}" + (f" (на диске {kept / 1024**3:.2f} ГБ из {total / 1024**3:.2f} ГБ, ожидание докачки)" if partial else ""),
         )
+        # sign manifest
+        manifest = sign_manifest(manifest, self.signer)
+
+        # build torrent manually (single-file) so we don't need full file on disk
+        from ..pack.bencode import encode_bencode
+        info = {
+            b"name": release_id.encode("utf-8"),
+            b"piece length": int(piece_size),
+            b"pieces": b"".join(bytes.fromhex(h) for h in sha1_piece_hashes),
+            b"length": int(total),
+        }
+        torrent_obj = {b"info": info}
+        torrent_bytes = encode_bencode(torrent_obj)
+        manifest.infohash = hashlib.sha1(encode_bencode(info)).hexdigest()
+
+        # save manifest.json
+        manifest_path = root / "manifest.json"
+        manifest_path.write_text(__import__("json").dumps(manifest.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+
+        # create entry with partial pieces
+        entry = TorrentEntry(manifest=manifest, path=str(root), status=ModelStatus.CHECKING)
+        piece_count = len(piece_hashes)
+        entry.pieces = [PieceStatus.MISSING] * piece_count
+        kept_pieces = min(piece_count, (kept + piece_size - 1) // piece_size) if piece_count else 0
+        if not partial:
+            kept_pieces = piece_count
+        for i in range(min(kept_pieces, piece_count)):
+            # last kept piece may be partial; mark as MISSING unless fully kept
+            if partial and i == kept_pieces - 1:
+                full_bytes_before = i * piece_size
+                bytes_in_piece = min(piece_size, total - full_bytes_before)
+                have_in_piece = max(0, min(bytes_in_piece, kept - full_bytes_before))
+                if have_in_piece >= bytes_in_piece:
+                    entry.pieces[i] = PieceStatus.VERIFIED
+                else:
+                    entry.pieces[i] = PieceStatus.MISSING
+            else:
+                entry.pieces[i] = PieceStatus.VERIFIED
+        entry.downloaded = min(kept, total)
+        entry.progress = entry.downloaded / max(total, 1)
         if partial:
+            entry.verification = VerificationVerdict(False, ["частичная загрузка: ожидается докачка от других сидов"], [])
             entry.status = ModelStatus.PARTIAL
             entry.last_error = (
-                f"????????? ?????? ?????????? ?????: {downloaded / 1024**3:.2f} ?? ?? {total / 1024**3:.2f} ??. "
-                "??????????? ????? ????? ???????? ?????? ????????? ????? ??????????."
+                f"Загружена только выделенная часть: {kept / 1024**3:.2f} ГБ из {total / 1024**3:.2f} ГБ. "
+                "Недостающую часть могут докачать другие участники после публикации."
             )
-            self.store.save_torrent(entry)
-            self.bus.publish("torrents", self.entries)
+        else:
+            entry.verification = self.verify(manifest)
+            entry.status = ModelStatus.READY if entry.verification.ok else ModelStatus.UNVERIFIED
+
+        self._entries = [e for e in self._entries if e.id != entry.id] + [entry]
+        self.storage.save_torrent_bytes(manifest.release_id, torrent_bytes)
+        self.store.save_torrent(entry)
+        manifests = [item for item in self.catalog.load() if item.release_id != entry.manifest.release_id] + [entry.manifest]
+        self.catalog.save(manifests)
+        self.swarm.add(entry)
+        self.bus.publish("torrents", self.entries)
+        self.log(f"Релиз добавлен: {name} ({entry.status})")
+
         if auto_publish:
             if status_cb:
-                status_cb("??????????...")
-            self.publish_release(entry.id)
-            entry = self.entry(entry.id) or entry
+                status_cb("Публикация...")
+            try:
+                self.publish_release(entry.id)
+                entry = self.entry(entry.id) or entry
+            except Exception as exc:
+                # partial release can still be local; keep it visible
+                self.log(f"Публикация частичного релиза не завершена: {exc}")
+                entry = self.entry(entry.id) or entry
             if partial:
                 entry.status = ModelStatus.PARTIAL
                 entry.last_error = (
-                    f"????????? ?????? ?????????? ?????: {downloaded / 1024**3:.2f} ?? ?? {total / 1024**3:.2f} ??. "
-                    "??????????? ????? ????? ???????? ?????? ?????????."
+                    f"Загружена только выделенная часть: {kept / 1024**3:.2f} ГБ из {total / 1024**3:.2f} ГБ. "
+                    "Недостающую часть могут докачать другие участники."
                 )
                 self.store.save_torrent(entry)
                 self.bus.publish("torrents", self.entries)
