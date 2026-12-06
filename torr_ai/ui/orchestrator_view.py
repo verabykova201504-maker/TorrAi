@@ -209,7 +209,12 @@ class OrchestratorView(QWidget):
                 if column == 5 and float(layer.get("deficit", 0)) > 0:
                     item.setForeground(QColor("#e0a45e"))
                 if column == 7 and layer.get("hot"):
-                    item.setToolTip("Горячий слой: спрос выше порога репликации")
+                    reason = (
+                        "спрос и нагрузка выше порогов"
+                        if layer.get("overloaded")
+                        else "спрос выше порога"
+                    )
+                    item.setToolTip(f"Горячий слой: {reason} репликации")
                 self.layers.setItem(row, column, item)
         self.layers.setSortingEnabled(True)
 

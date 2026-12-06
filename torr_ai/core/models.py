@@ -424,6 +424,7 @@ class Settings:
     reference_bandwidth_mbps: float = 100.0  # полоса, дающая полный бонус
     seed_usage_penalty_ms: float = 2.0  # распределение нагрузки между клонами
     hot_layer_demand_threshold: float = 2.0  # с какого спроса слой считается горячим
+    hot_layer_load_threshold: float = 0.75  # с какой нагрузки клонов слой перегружен
     prefer_local_ping_ms: float = 80.0  # выше этого пинга локальные слои выгоднее
     layer_replication_target: int = 2  # минимальное число живых клонов слоя
     layer_replication_max_target: int = 8

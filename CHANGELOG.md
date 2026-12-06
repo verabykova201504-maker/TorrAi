@@ -25,8 +25,8 @@ Behavior, API and architecture details live in the bilingual documentation:
   queues, speeds, quotas and reroute events.
 - Per-peer model completeness (`release_totals`, `release_shares`,
   `release_memory_shares`) from `/v1/node/info`, used by seed and route costs.
-- Demand-driven hot-layer replication, load spreading between equal clones and a
-  bandwidth-aware clone cost.
+- Demand-driven hot-layer and overloaded-clone replication, load spreading between
+  equal clones and a bandwidth-aware clone cost.
 - First-launch onboarding with mandatory consent, a "More details" screen and no
   manual network-mode selection; the default is hybrid LAN + Internet.
 - "RAM + HDD" details tab with download/load progress, "Ready OK" status and a RAM

@@ -5385,6 +5385,28 @@ class OrchestratorTests(unittest.TestCase):
             result = orch.auto_replicate(entry, peers, fetcher=fetcher, max_layers=2, force=True)
             self.assertIn(3, result["fetched"])
 
+    def test_overloaded_layer_gets_replication_target(self) -> None:
+        from torr_ai.inference.orchestrator import LayerOrchestrator
+
+        with tempfile.TemporaryDirectory() as tmp:
+            signer = Signer(Path(tmp) / "key.key")
+            entry = self._entry(signer, layers=2)
+            settings = Settings(
+                mesh_secret="s",
+                layer_replication_target=2,
+                hot_layer_load_threshold=0.75,
+            )
+            orch = LayerOrchestrator(settings)
+            peers = [
+                PeerInfo("busy1:1", layers=[0, 1], latency_ms=1.0, load=0.9),
+                PeerInfo("busy2:1", layers=[0, 1], latency_ms=2.0, load=0.8),
+            ]
+            states = orch.clone_states(entry, peers)
+            self.assertTrue(all(state.overloaded for state in states))
+            self.assertTrue(all(state.deficit > 0 for state in states))
+            candidates = orch.replication_candidates(entry, peers)
+            self.assertTrue(candidates)
+
     def test_replication_throttle_is_per_release(self) -> None:
         from torr_ai.inference.orchestrator import LayerOrchestrator
 

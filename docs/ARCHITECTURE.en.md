@@ -126,7 +126,7 @@ against the signed manifest, and seeding/publishing happens only after a full ch
 
 `LayerOrchestrator` observes clone catalog for every layer: which nodes keep a layer on disk, which have it warm in RAM/VRAM, clone ping/queue/load, and how many live copies exist in the swarm. It:
 
-- computes replication target `layer_replication_target..max_target` and prioritizes rare/critical layers plus demand-driven hot layers (`hot_layer_demand_threshold`) without confusing demand decay with system-clock precision;
+- computes replication target `layer_replication_target..max_target` and prioritizes rare/critical layers, demand-driven hot layers (`hot_layer_demand_threshold`) and overloaded clones (`hot_layer_load_threshold`) without confusing demand decay with system-clock precision;
 - selects seeds by minimum cost `ping + queue + load + cold disk + incomplete-model penalty` minus a bandwidth bonus, spreading load across equal clones (`seed_usage_penalty_ms`) and preferring RAM/VRAM;
 - tracks per-peer model completeness (`release_totals`, `release_shares`, `release_memory_shares`) from `/v1/node/info`, so a peer holding half the layers is not equal to a full copy;
 - builds inference routes with minimum total cost, preferring long local segments of already downloaded models;
@@ -136,7 +136,7 @@ against the signed manifest, and seeding/publishing happens only after a full ch
 - matches telemetry by exact `host:port` instead of merging nodes on the same host, and throttles replication per release;
 - exposes telemetry snapshot (clones, disk/RAM, model completeness, ping/RTT/bandwidth, load, queues, routes, quotas, tokens, events) in `/v1/status`, `GET /v1/orchestrator/state`, and the UI "Orchestrator" tab.
 
-Key settings: `max_hop_latency_ms`, `route_ping_budget_ms`, `route_transition_ms`, `queue_wait_ms`, `load_penalty_ms`, `cold_layer_penalty_ms`, `incomplete_model_penalty_ms`, `bandwidth_bonus_ms`, `reference_bandwidth_mbps`, `seed_usage_penalty_ms`, `hot_layer_demand_threshold`, `prefer_local_ping_ms`, `layer_replication_target`, `layer_replication_max_target`, `auto_replicate_layers`, `replication_interval_s`, `orchestrator_interval_s`, `ping_probe_timeout_ms`, `hybrid_network`.
+Key settings: `max_hop_latency_ms`, `route_ping_budget_ms`, `route_transition_ms`, `queue_wait_ms`, `load_penalty_ms`, `cold_layer_penalty_ms`, `incomplete_model_penalty_ms`, `bandwidth_bonus_ms`, `reference_bandwidth_mbps`, `seed_usage_penalty_ms`, `hot_layer_demand_threshold`, `hot_layer_load_threshold`, `prefer_local_ping_ms`, `layer_replication_target`, `layer_replication_max_target`, `auto_replicate_layers`, `replication_interval_s`, `orchestrator_interval_s`, `ping_probe_timeout_ms`, `hybrid_network`.
 
 ### 2.2. Onboarding, RAM + HDD and token counters
 

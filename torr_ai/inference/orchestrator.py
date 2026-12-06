@@ -46,6 +46,7 @@ class CloneState:
     # реплицировать раньше, даже если клонов формально хватает.
     load: float = 0.0
     hot: bool = False
+    overloaded: bool = False
 
     @property
     def priority_score(self) -> float:
@@ -56,6 +57,7 @@ class CloneState:
             + self.demand * 25.0
             + (8.0 if self.critical and not self.local else 0.0)
             + (6.0 if self.hot else 0.0)
+            + (4.0 if self.overloaded else 0.0)
             + self.load * 12.0
             - min(self.clones, 10)
         )
@@ -79,6 +81,7 @@ class CloneState:
             "best_cost_ms": round(self.best_cost_ms, 3),
             "load": round(self.load, 3),
             "hot": self.hot,
+            "overloaded": self.overloaded,
             "priority": round(self.priority_score, 3),
         }
 
@@ -478,6 +481,9 @@ class LayerOrchestrator:
         hot_threshold = float(
             getattr(self.settings, "hot_layer_demand_threshold", 2.0) or 0.0
         )
+        load_threshold = float(
+            getattr(self.settings, "hot_layer_load_threshold", 0.75) or 0.0
+        )
         states: list[CloneState] = []
         for layer, holders in per_layer:
             sorted_holders = sorted(
@@ -493,25 +499,30 @@ class LayerOrchestrator:
             ]
             clones = len(holders) + (1 if layer.index in local else 0)
             demand = self._demand_for(entry.id, layer.index)
-            hot = (
+            demand_hot = (
                 hot_threshold > 0
                 and self._demand_count(entry.id, layer.index) >= hot_threshold
             )
-            # Горячий слой получает повышенную цель репликации: спрос важнее
-            # формального равенства клонов, но не выше максимума настроек.
-            target = base_target
-            if hot:
-                target = min(
-                    maximum,
-                    base_target + max(1, int(math.ceil(demand / 2.0))),
-                )
-            target = max(minimum, target)
             mean_load = (
                 sum(max(0.0, min(1.0, float(peer.load or 0.0))) for peer in holders)
                 / len(holders)
                 if holders
                 else 0.0
             )
+            overloaded = load_threshold > 0 and mean_load >= load_threshold
+            # Горячий слой получает повышенную цель репликации: спрос и
+            # перегрузка важнее формального равенства клонов, но не выше
+            # максимума настроек.
+            target = base_target
+            if demand_hot or overloaded:
+                demand_boost = (
+                    max(1, int(math.ceil(demand / 2.0))) if demand_hot else 0
+                )
+                target = min(
+                    maximum,
+                    base_target + max(1, demand_boost),
+                )
+            target = max(minimum, target)
             states.append(
                 CloneState(
                     index=layer.index,
@@ -535,7 +546,8 @@ class LayerOrchestrator:
                         else 0.0
                     ),
                     load=mean_load,
-                    hot=hot,
+                    hot=demand_hot or overloaded,
+                    overloaded=overloaded,
                 )
             )
         return states

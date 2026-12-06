@@ -126,7 +126,7 @@ sequenceDiagram
 
 `LayerOrchestrator` наблюдает за каталогом клонов каждого слоя: какие узлы держат слой на диске, какие уже имеют его в RAM/VRAM, какой пинг/очередь/нагрузка у клона, сколько живых копий есть в рое. На основе этого он:
 
-- считает целевую репликацию `layer_replication_target..max_target` и поднимает приоритет редких/критических слоёв и горячих слоёв с высоким спросом (`hot_layer_demand_threshold`), не путая затухание спроса с точностью системных часов;
+- считает целевую репликацию `layer_replication_target..max_target` и поднимает приоритет редких/критических слоёв, горячих слоёв с высоким спросом (`hot_layer_demand_threshold`) и перегруженных клонов (`hot_layer_load_threshold`), не путая затухание спроса с точностью системных часов;
 - выбирает сид по минимальной стоимости `пинг + очередь + нагрузка + холодный диск + штраф за неполную модель` минус бонус за полосу, распределяя нагрузку между равными клонами (`seed_usage_penalty_ms`) и предпочитая RAM/VRAM;
 - учитывает долю готовой модели у пира (`release_totals`, `release_shares`, `release_memory_shares`) и обновляет её из `/v1/node/info`, поэтому узел с половиной слоёв не выглядит равным полной копии;
 - строит маршрут инференса с минимальной суммарной стоимостью, предпочитая длинные локальные сегменты уже скачанной модели;
@@ -136,7 +136,7 @@ sequenceDiagram
 - сопоставляет телеметрию по точному `host:port`, не смешивая узлы на одном хосте, и троттлит репликацию отдельно для каждого релиза;
 - отдаёт снимок телеметрии (клоны, диск/RAM, доля модели, пинги/RTT/полоса, нагрузка, очереди, маршруты, квоты, токены, события) в `/v1/status`, `GET /v1/orchestrator/state` и во вкладку UI «Оркестратор».
 
-Ключевые настройки: `max_hop_latency_ms`, `route_ping_budget_ms`, `route_transition_ms`, `queue_wait_ms`, `load_penalty_ms`, `cold_layer_penalty_ms`, `incomplete_model_penalty_ms`, `bandwidth_bonus_ms`, `reference_bandwidth_mbps`, `seed_usage_penalty_ms`, `hot_layer_demand_threshold`, `prefer_local_ping_ms`, `layer_replication_target`, `layer_replication_max_target`, `auto_replicate_layers`, `replication_interval_s`, `orchestrator_interval_s`, `ping_probe_timeout_ms`, `hybrid_network`.
+Ключевые настройки: `max_hop_latency_ms`, `route_ping_budget_ms`, `route_transition_ms`, `queue_wait_ms`, `load_penalty_ms`, `cold_layer_penalty_ms`, `incomplete_model_penalty_ms`, `bandwidth_bonus_ms`, `reference_bandwidth_mbps`, `seed_usage_penalty_ms`, `hot_layer_demand_threshold`, `hot_layer_load_threshold`, `prefer_local_ping_ms`, `layer_replication_target`, `layer_replication_max_target`, `auto_replicate_layers`, `replication_interval_s`, `orchestrator_interval_s`, `ping_probe_timeout_ms`, `hybrid_network`.
 
 ### 2.2. Онбординг, ОЗУ + HDD и счётчики токенов
 
