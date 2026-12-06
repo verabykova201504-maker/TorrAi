@@ -188,11 +188,15 @@ bombs. Provenance (`source_url`, `archive_sha256`) goes into the signed manifest
 ### Simplified model import by URL
 
 The **🔗 By link** button in the Torrents section opens a simple flow: provide an HTTP(S) link to a
-`.gguf`, a name and a disk-space limit (GB). TorrAi downloads the file with a progress bar, checks
-the limit/quota, automatically packs a signed bundle (with a minimal agent stub), verifies pieces
-and, if enabled, publishes the release. After that you can copy the magnet/`.torrent` and share it
-with a second PC: the other node adds it and downloads missing pieces/layers, resuming where it
-stopped. When the local copy becomes fully verified, TorrAi offers to open chat.
+`.gguf`, a name and a disk-space limit (GB). You can download with a progress bar or click
+**Download in background** — the dialog closes and the release appears in the torrent list with a
+downloading status. TorrAi checks the limit/quota, automatically packs a signed bundle (with a
+minimal agent stub), verifies pieces and, if enabled, publishes the release. If the allocated limit
+is smaller than the model size, only the allocated part is downloaded and the release gets a
+`partial` status (it can be published and completed from other nodes). After that you can copy the
+magnet/`.torrent` and share it with a second PC: the other node adds it and downloads missing
+pieces/layers, resuming where it stopped. When the local copy becomes fully verified, TorrAi offers
+to open chat.
 
 ## Resources, GPU and queues
 

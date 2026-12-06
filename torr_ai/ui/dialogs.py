@@ -239,24 +239,27 @@ class ImportModelUrlDialog(QDialog):
 
         buttons = QHBoxLayout()
         self.start_btn = QPushButton("Скачать и подготовить")
+        self.bg_btn = QPushButton("Загрузить в фоне")
         self.cancel_btn = QPushButton("Отмена")
         self.close_btn = QPushButton("Закрыть")
         self.close_btn.setEnabled(False)
         self.start_btn.clicked.connect(self.start)
+        self.bg_btn.clicked.connect(self.start_background)
         self.cancel_btn.clicked.connect(self.cancel)
         self.close_btn.clicked.connect(self.accept)
         buttons.addStretch(1)
         buttons.addWidget(self.start_btn)
+        buttons.addWidget(self.bg_btn)
         buttons.addWidget(self.cancel_btn)
         buttons.addWidget(self.close_btn)
         root.addLayout(buttons)
 
-    def start(self) -> None:
+    def _options(self) -> dict | None:
         url = self.url.text().strip()
         if not url:
             QMessageBox.warning(self, "TorrAi", "Укажите ссылку на модель")
-            return
-        options = {
+            return None
+        return {
             "url": url,
             "name": self.name.text().strip(),
             "max_size_gb": float(self.space_gb.value()),
@@ -265,7 +268,13 @@ class ImportModelUrlDialog(QDialog):
             "layers": int(self.layers.value()),
             "auto_publish": self.auto_publish.isChecked(),
         }
+
+    def start(self) -> None:
+        options = self._options()
+        if options is None:
+            return
         self.start_btn.setEnabled(False)
+        self.bg_btn.setEnabled(False)
         self.cancel_btn.setEnabled(True)
         self.close_btn.setEnabled(False)
         self.status.setText("Загрузка модели...")
@@ -275,6 +284,28 @@ class ImportModelUrlDialog(QDialog):
         self.worker.finished_ok.connect(self._on_done)
         self.worker.failed.connect(self._on_failed)
         self.worker.start()
+
+    def start_background(self) -> None:
+        options = self._options()
+        if options is None:
+            return
+        self.service.start_url_import_background(
+            options["url"],
+            name=options.get("name", ""),
+            max_size_gb=float(options.get("max_size_gb", 0.0) or 0.0),
+            quantization=options.get("quantization", "Q4_K_M"),
+            piece_mb=int(options.get("piece_mb", 16) or 16),
+            layers=int(options.get("layers", 24) or 24),
+            auto_publish=bool(options.get("auto_publish", False)),
+            allow_partial=True,
+        )
+        self.result_entry = None
+        QMessageBox.information(
+            self,
+            "TorrAi",
+            "Загрузка запущена в фоне. Модель появится в списке торрентов со статусом загрузки.",
+        )
+        self.accept()
 
     def cancel(self) -> None:
         if self.worker and self.worker.isRunning():
@@ -317,6 +348,7 @@ class ImportModelUrlDialog(QDialog):
         self.progress.setRange(0, 100)
         self.status.setText(f"Ошибка: {message}")
         self.start_btn.setEnabled(True)
+        self.bg_btn.setEnabled(True)
         self.cancel_btn.setEnabled(False)
         self.close_btn.setEnabled(True)
         QMessageBox.critical(self, "TorrAi", message)

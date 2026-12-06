@@ -19,6 +19,7 @@ class ModelStatus(str, Enum):
     READY = "готов"
     RUNNING = "инференс"
     UNVERIFIED = "без подписи"
+    PARTIAL = "недокачанная"
     ERROR = "ошибка"
 
 

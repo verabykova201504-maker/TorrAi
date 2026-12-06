@@ -324,16 +324,22 @@ class ApplicationService:
         *,
         dest_dir: str | Path | None = None,
         max_size_gb: float = 0.0,
+        allow_partial: bool = False,
         progress_cb=None,
         cancel_cb=None,
-    ) -> Path:
-        """Скачать модель по HTTP(S) ссылке с лимитом места и прогрессом."""
+    ) -> tuple[Path, int, int, bool]:
+        """??????? ?????? ?? HTTP(S) ?????? ? ??????? ????? ? ??????????.
+
+        ?????????? (path, downloaded_bytes, total_bytes, partial).
+        ???? allow_partial=True ? ????? ?????? ??????? ?????, ??????????? ??????
+        ?????????? ?????, ? ????? ????? ???????? ??? ????????????.
+        """
         from urllib.parse import unquote, urlparse
         from urllib.request import Request, urlopen
 
         url = str(url or "").strip()
         if not url.lower().startswith(("http://", "https://")):
-            raise RuntimeError("Поддерживаются только HTTP(S) ссылки")
+            raise RuntimeError("?????????????? ?????? HTTP(S) ??????")
         limit_bytes = int(max(0.0, float(max_size_gb)) * 1024**3)
         parsed = urlparse(url)
         name = Path(unquote(parsed.path)).name or "model.gguf"
@@ -346,14 +352,23 @@ class ApplicationService:
         part = target.with_suffix(target.suffix + ".part")
 
         req = Request(url, headers={"User-Agent": "TorrAi/0.1"})
+        partial = False
         with urlopen(req, timeout=30) as resp:  # noqa: S310 - user-provided model URL
             total = int(resp.headers.get("Content-Length") or 0)
-            if limit_bytes and total > limit_bytes:
-                raise RuntimeError(
-                    f"Файл слишком большой ({total / 1024**3:.2f} ГБ), лимит {max_size_gb:.2f} ГБ"
+            target_bytes = total or limit_bytes
+            if limit_bytes and total and total > limit_bytes:
+                if not allow_partial:
+                    raise RuntimeError(
+                        f"???? ??????? ??????? ({total / 1024**3:.2f} ??), ????? {max_size_gb:.2f} ??"
+                    )
+                target_bytes = limit_bytes
+                partial = True
+                self.log(
+                    f"????? ????? {max_size_gb:.2f} ?? ?????? ??????? ?????? {total / 1024**3:.2f} ??: "
+                    "????? ????????? ?????? ?????????? ?????."
                 )
-            if total > 0:
-                ok, reason = self.storage.quota_ok(total)
+            if target_bytes > 0:
+                ok, reason = self.storage.quota_ok(target_bytes)
                 if not ok:
                     raise RuntimeError(reason)
             downloaded = 0
@@ -361,16 +376,20 @@ class ApplicationService:
             with open(part, "wb") as fh:
                 while True:
                     if cancel_cb and cancel_cb():
-                        raise RuntimeError("Загрузка отменена")
-                    chunk = resp.read(1024 * 1024)
+                        raise RuntimeError("???????? ????????")
+                    want = 1024 * 1024
+                    if limit_bytes:
+                        remaining = limit_bytes - downloaded
+                        if remaining <= 0:
+                            partial = bool(total == 0 or downloaded < total)
+                            break
+                        want = min(want, remaining)
+                    chunk = resp.read(want)
                     if not chunk:
                         break
                     fh.write(chunk)
                     downloaded += len(chunk)
-                    if limit_bytes and downloaded > limit_bytes:
-                        raise RuntimeError(f"Превышен лимит места ({max_size_gb:.2f} ГБ)")
-                    if total <= 0:
-                        # Без Content-Length проверяем квоту по факту.
+                    if target_bytes <= 0:
                         ok, reason = self.storage.quota_ok(downloaded)
                         if not ok:
                             raise RuntimeError(reason)
@@ -379,20 +398,28 @@ class ApplicationService:
                         progress_cb(
                             {
                                 "downloaded": downloaded,
-                                "total": total,
+                                "total": total or target_bytes,
                                 "speed": downloaded / elapsed,
                                 "path": str(part),
+                                "partial": partial,
                             }
                         )
         if downloaded <= 0:
             part.unlink(missing_ok=True)
-            raise RuntimeError("Пустой ответ при загрузке модели")
-        if total > 0 and downloaded != total:
+            raise RuntimeError("?????? ????? ??? ???????? ??????")
+        if total > 0 and downloaded < total and not allow_partial:
             part.unlink(missing_ok=True)
-            raise RuntimeError("Загрузка прервана: размер файла не совпадает")
+            raise RuntimeError("???????? ????????: ?????? ????? ?? ?????????")
+        if total > 0 and downloaded < total:
+            partial = True
         part.replace(target)
-        self.log(f"Модель скачана по ссылке: {target} ({downloaded / 1024**3:.2f} ГБ)")
-        return target
+        if partial:
+            self.log(
+                f"?????? ??????? ????????: {target} ({downloaded / 1024**3:.2f} ?? ?? {(total / 1024**3):.2f} ??)"
+            )
+        else:
+            self.log(f"?????? ??????? ?? ??????: {target} ({downloaded / 1024**3:.2f} ??)")
+        return target, downloaded, (total or downloaded), partial
 
     def import_model_from_url(
         self,
@@ -405,16 +432,21 @@ class ApplicationService:
         piece_mb: int = 16,
         layers: int = 24,
         auto_publish: bool = False,
+        allow_partial: bool = True,
         progress_cb=None,
         cancel_cb=None,
+        status_cb=None,
     ) -> TorrentEntry:
-        """Упрощённый импорт: URL -> скачивание -> бандл -> (опционально) публикация."""
+        """?????????? ??????: URL -> ?????????? -> ????? -> (???????????) ??????????."""
         url = str(url or "").strip()
         if not url:
-            raise RuntimeError("Укажите ссылку на модель")
-        model_path = self.download_model_from_url(
+            raise RuntimeError("??????? ?????? ?? ??????")
+        if status_cb:
+            status_cb("???????? ??????...")
+        model_path, downloaded, total, partial = self.download_model_from_url(
             url,
             max_size_gb=max_size_gb,
+            allow_partial=allow_partial,
             progress_cb=progress_cb,
             cancel_cb=cancel_cb,
         )
@@ -427,9 +459,14 @@ class ApplicationService:
         readme = agent_dir / "README.md"
         if not readme.exists():
             readme.write_text(
-                f"# Agent for {name}\n\nМинимальный agent-заглушка для упрощённого импорта модели по ссылке.\n",
+                f"# Agent for {name}\n\n??????????? agent-???????? ??? ??????????? ??????? ?????? ?? ??????.\n",
                 encoding="utf-8",
             )
+        if status_cb:
+            status_cb("?????? ??????...")
+        desc = f"????????????? ?? ??????: {url}"
+        if partial:
+            desc += f" (????????: {downloaded / 1024**3:.2f} ?? ?? {total / 1024**3:.2f} ??)"
         entry = self.pack_bundle(
             release_id=release_id,
             name=name,
@@ -442,12 +479,110 @@ class ApplicationService:
             quantization=quantization,
             piece_mb=piece_mb,
             layers=layers,
-            description=f"Импортировано по ссылке: {url}",
+            description=desc,
         )
+        if partial:
+            entry.status = ModelStatus.PARTIAL
+            entry.last_error = (
+                f"????????? ?????? ?????????? ?????: {downloaded / 1024**3:.2f} ?? ?? {total / 1024**3:.2f} ??. "
+                "??????????? ????? ????? ???????? ?????? ????????? ????? ??????????."
+            )
+            self.store.save_torrent(entry)
+            self.bus.publish("torrents", self.entries)
         if auto_publish:
+            if status_cb:
+                status_cb("??????????...")
             self.publish_release(entry.id)
             entry = self.entry(entry.id) or entry
+            if partial:
+                entry.status = ModelStatus.PARTIAL
+                entry.last_error = (
+                    f"????????? ?????? ?????????? ?????: {downloaded / 1024**3:.2f} ?? ?? {total / 1024**3:.2f} ??. "
+                    "??????????? ????? ????? ???????? ?????? ?????????."
+                )
+                self.store.save_torrent(entry)
+                self.bus.publish("torrents", self.entries)
         return entry
+
+    def start_url_import_background(
+        self,
+        url: str,
+        *,
+        name: str = "",
+        max_size_gb: float = 0.0,
+        quantization: str = "Q4_K_M",
+        piece_mb: int = 16,
+        layers: int = 24,
+        auto_publish: bool = False,
+        allow_partial: bool = True,
+    ) -> str:
+        """????????? ?????? ?? ?????? ? ???? ? ??????? release_id-????????."""
+        safe = "".join(ch if ch.isalnum() else "-" for ch in (name or "url-model").lower()).strip("-") or uuid.uuid4().hex[:8]
+        release_id = f"local/url/{safe[:32]}-{uuid.uuid4().hex[:6]}"
+        title = name or url.rsplit("/", 1)[-1] or "???????? ?? ??????"
+
+        placeholder = Manifest(
+            release_id=release_id,
+            name=title,
+            family="llama",
+            license="unknown",
+            quantization=quantization,
+            total_size=0,
+            piece_size=max(1, int(piece_mb)) * 1024 * 1024,
+            files=[],
+            layers=[],
+            kind="bundle",
+            description=f"?????? ?? ??????: {url}",
+        )
+        entry = TorrentEntry(manifest=placeholder, path="", status=ModelStatus.DOWNLOADING, progress=0.0)
+        entry.last_error = "?????????? ????????..."
+        self._entries.append(entry)
+        self.store.save_torrent(entry)
+        self.bus.publish("torrents", self.entries)
+        self.log(f"??????? ???????? ????????: {title}")
+
+        def progress_cb(data: dict) -> None:
+            downloaded = int(data.get("downloaded", 0) or 0)
+            total = int(data.get("total", 0) or 0)
+            entry.downloaded = downloaded
+            if total > 0:
+                entry.manifest.total_size = total
+                entry.progress = min(downloaded / max(total, 1), 0.99)
+            else:
+                entry.manifest.total_size = downloaded
+                entry.progress = 0.0
+            entry.status = ModelStatus.DOWNLOADING
+            entry.last_error = ""
+            self.bus.publish("torrents", self.entries)
+
+        def worker() -> None:
+            try:
+                real_entry = self.import_model_from_url(
+                    url,
+                    name=name,
+                    release_id=release_id,
+                    max_size_gb=max_size_gb,
+                    quantization=quantization,
+                    piece_mb=piece_mb,
+                    layers=layers,
+                    auto_publish=auto_publish,
+                    allow_partial=allow_partial,
+                    progress_cb=progress_cb,
+                    status_cb=lambda msg: setattr(entry, "last_error", msg),
+                )
+                # import_model_from_url ?????? ????? entry; ??????? ????????.
+                if real_entry.id != entry.id:
+                    self._entries = [e for e in self._entries if e.id != entry.id]
+                self.bus.publish("torrents", self.entries)
+            except Exception as exc:
+                entry.status = ModelStatus.ERROR
+                entry.last_error = str(exc)
+                self.store.save_torrent(entry)
+                self.bus.publish("torrents", self.entries)
+                self.log(f"?????? ??????? ????????: {exc}")
+
+        threading.Thread(target=worker, daemon=True, name="torrai-url-import").start()
+        return release_id
 
     def pack_bundle(
         self,
@@ -483,9 +618,11 @@ class ApplicationService:
             raise RuntimeError("release_id не может быть пустым")
         if not name:
             raise RuntimeError("название бандла не может быть пустым")
-        if self.entry(release_id):
-            raise RuntimeError("такой релиз уже добавлен")
-
+        existing = self.entry(release_id)
+        if existing is not None:
+            if not (existing.status == ModelStatus.DOWNLOADING and not existing.manifest.files):
+                raise RuntimeError("????? ????? ??? ????????")
+            self._entries = [item for item in self._entries if item.id != release_id]
         source_url = str(agent_url or "").strip()
         archive_sha256 = str(agent_sha256 or "").strip().lower()
         if source_url:
