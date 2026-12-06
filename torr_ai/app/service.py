@@ -318,6 +318,137 @@ class ApplicationService:
         manifest = self.catalog.sample_manifest(f"hf/demo/{uuid.uuid4().hex[:8]}")
         return self.add_torrent(manifest, initial_progress=self._initial_progress(manifest))
 
+    def download_model_from_url(
+        self,
+        url: str,
+        *,
+        dest_dir: str | Path | None = None,
+        max_size_gb: float = 0.0,
+        progress_cb=None,
+        cancel_cb=None,
+    ) -> Path:
+        """Скачать модель по HTTP(S) ссылке с лимитом места и прогрессом."""
+        from urllib.parse import unquote, urlparse
+        from urllib.request import Request, urlopen
+
+        url = str(url or "").strip()
+        if not url.lower().startswith(("http://", "https://")):
+            raise RuntimeError("Поддерживаются только HTTP(S) ссылки")
+        limit_bytes = int(max(0.0, float(max_size_gb)) * 1024**3)
+        parsed = urlparse(url)
+        name = Path(unquote(parsed.path)).name or "model.gguf"
+        if not name.lower().endswith(".gguf"):
+            name = name + ".gguf"
+        safe_name = "".join(ch if (ch.isalnum() or ch in "._-") else "_" for ch in name).strip("._") or "model.gguf"
+        target_dir = Path(dest_dir) if dest_dir else (Path(self.storage.root) / "downloads")
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target = target_dir / safe_name
+        part = target.with_suffix(target.suffix + ".part")
+
+        req = Request(url, headers={"User-Agent": "TorrAi/0.1"})
+        with urlopen(req, timeout=30) as resp:  # noqa: S310 - user-provided model URL
+            total = int(resp.headers.get("Content-Length") or 0)
+            if limit_bytes and total > limit_bytes:
+                raise RuntimeError(
+                    f"Файл слишком большой ({total / 1024**3:.2f} ГБ), лимит {max_size_gb:.2f} ГБ"
+                )
+            if total > 0:
+                ok, reason = self.storage.quota_ok(total)
+                if not ok:
+                    raise RuntimeError(reason)
+            downloaded = 0
+            started = time.monotonic()
+            with open(part, "wb") as fh:
+                while True:
+                    if cancel_cb and cancel_cb():
+                        raise RuntimeError("Загрузка отменена")
+                    chunk = resp.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    downloaded += len(chunk)
+                    if limit_bytes and downloaded > limit_bytes:
+                        raise RuntimeError(f"Превышен лимит места ({max_size_gb:.2f} ГБ)")
+                    if total <= 0:
+                        # Без Content-Length проверяем квоту по факту.
+                        ok, reason = self.storage.quota_ok(downloaded)
+                        if not ok:
+                            raise RuntimeError(reason)
+                    if progress_cb:
+                        elapsed = max(time.monotonic() - started, 0.001)
+                        progress_cb(
+                            {
+                                "downloaded": downloaded,
+                                "total": total,
+                                "speed": downloaded / elapsed,
+                                "path": str(part),
+                            }
+                        )
+        if downloaded <= 0:
+            part.unlink(missing_ok=True)
+            raise RuntimeError("Пустой ответ при загрузке модели")
+        if total > 0 and downloaded != total:
+            part.unlink(missing_ok=True)
+            raise RuntimeError("Загрузка прервана: размер файла не совпадает")
+        part.replace(target)
+        self.log(f"Модель скачана по ссылке: {target} ({downloaded / 1024**3:.2f} ГБ)")
+        return target
+
+    def import_model_from_url(
+        self,
+        url: str,
+        *,
+        name: str = "",
+        release_id: str = "",
+        max_size_gb: float = 0.0,
+        quantization: str = "Q4_K_M",
+        piece_mb: int = 16,
+        layers: int = 24,
+        auto_publish: bool = False,
+        progress_cb=None,
+        cancel_cb=None,
+    ) -> TorrentEntry:
+        """Упрощённый импорт: URL -> скачивание -> бандл -> (опционально) публикация."""
+        url = str(url or "").strip()
+        if not url:
+            raise RuntimeError("Укажите ссылку на модель")
+        model_path = self.download_model_from_url(
+            url,
+            max_size_gb=max_size_gb,
+            progress_cb=progress_cb,
+            cancel_cb=cancel_cb,
+        )
+        safe = "".join(ch if ch.isalnum() else "-" for ch in Path(model_path).stem.lower()).strip("-")
+        release_id = str(release_id or "").strip() or f"local/url/{safe[:40] or uuid.uuid4().hex[:8]}"
+        name = str(name or "").strip() or Path(model_path).stem
+        agent_name = safe[:40] or uuid.uuid4().hex[:8]
+        agent_dir = Path(self.storage.root) / "state" / "agents" / agent_name
+        agent_dir.mkdir(parents=True, exist_ok=True)
+        readme = agent_dir / "README.md"
+        if not readme.exists():
+            readme.write_text(
+                f"# Agent for {name}\n\nМинимальный agent-заглушка для упрощённого импорта модели по ссылке.\n",
+                encoding="utf-8",
+            )
+        entry = self.pack_bundle(
+            release_id=release_id,
+            name=name,
+            model_path=model_path,
+            agent_path=agent_dir,
+            family="llama",
+            license="unknown",
+            version="1",
+            agent_version="1",
+            quantization=quantization,
+            piece_mb=piece_mb,
+            layers=layers,
+            description=f"Импортировано по ссылке: {url}",
+        )
+        if auto_publish:
+            self.publish_release(entry.id)
+            entry = self.entry(entry.id) or entry
+        return entry
+
     def pack_bundle(
         self,
         *,

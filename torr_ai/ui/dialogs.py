@@ -4,7 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QSpinBox,
     QTableWidget,
@@ -135,6 +136,191 @@ class AddTorrentDialog(QDialog):
             webseeds=webseeds,
             description="Добавлено пользователем через диалог TorrAi",
         )
+
+
+class _ImportUrlWorker(QThread):
+    progress = Signal(dict)
+    finished_ok = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, service, options: dict) -> None:
+        super().__init__()
+        self.service = service
+        self.options = options
+        self._cancelled = False
+
+    def cancel(self) -> None:
+        self._cancelled = True
+
+    def run(self) -> None:
+        try:
+            entry = self.service.import_model_from_url(
+                self.options["url"],
+                name=self.options.get("name", ""),
+                max_size_gb=float(self.options.get("max_size_gb", 0.0) or 0.0),
+                quantization=self.options.get("quantization", "Q4_K_M"),
+                piece_mb=int(self.options.get("piece_mb", 16) or 16),
+                layers=int(self.options.get("layers", 24) or 24),
+                auto_publish=bool(self.options.get("auto_publish", False)),
+                progress_cb=lambda data: self.progress.emit(data),
+                cancel_cb=lambda: self._cancelled,
+            )
+            self.finished_ok.emit(entry)
+        except Exception as exc:  # pragma: no cover - UI thread boundary
+            self.failed.emit(str(exc))
+
+
+class ImportModelUrlDialog(QDialog):
+    """Упрощённый импорт модели по ссылке с лимитом места и прогрессом."""
+
+    def __init__(self, service, parent=None) -> None:
+        super().__init__(parent)
+        self.service = service
+        self.worker: _ImportUrlWorker | None = None
+        self.result_entry = None
+        self.setWindowTitle("Добавить модель по ссылке")
+        fit_to_screen(self, 760, 520)
+        self.setMinimumSize(520, 380)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(8, 8, 8, 8)
+
+        content = QWidget()
+        layout = QFormLayout(content)
+        layout.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        layout.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+        layout.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+
+        self.url = QLineEdit()
+        self.url.setPlaceholderText("https://.../model.gguf")
+        self.name = QLineEdit()
+        self.name.setPlaceholderText("Например: Qwen2.5-7B-Instruct")
+        self.space_gb = QSpinBox()
+        self.space_gb.setRange(1, 4096)
+        self.space_gb.setValue(16)
+        self.space_gb.setSuffix(" ГБ")
+        self.quantization = QLineEdit("Q4_K_M")
+        self.piece_mb = QSpinBox()
+        self.piece_mb.setRange(1, 128)
+        self.piece_mb.setValue(16)
+        self.piece_mb.setSuffix(" МБ")
+        self.layers = QSpinBox()
+        self.layers.setRange(1, 256)
+        self.layers.setValue(24)
+        self.auto_publish = QCheckBox("Опубликовать после загрузки и проверки")
+        self.auto_publish.setChecked(True)
+
+        layout.addRow("Ссылка на модель:", self.url)
+        layout.addRow("Название:", self.name)
+        layout.addRow("Лимит места:", self.space_gb)
+        layout.addRow("Квантование:", self.quantization)
+        layout.addRow("Размер куска:", self.piece_mb)
+        layout.addRow("Слои:", self.layers)
+        layout.addRow("", self.auto_publish)
+
+        hint = QLabel(
+            "Упрощённый сценарий: TorrAi скачает GGUF по ссылке, проверит лимит места, "
+            "соберёт подписанный бандл, проверит куски и (по желанию) опубликует релиз. "
+            "После публикации поделитесь magnet/.torrent со вторым ПК — он сможет докачать "
+            "недостающие части и продолжить загрузку с того места, где остановился."
+        )
+        hint.setObjectName("hint")
+        hint.setWordWrap(True)
+        layout.addRow("", hint)
+
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 100)
+        self.progress.setValue(0)
+        self.status = QLabel("Ожидание")
+        self.status.setWordWrap(True)
+        layout.addRow("Прогресс:", self.progress)
+        layout.addRow("Статус:", self.status)
+
+        root.addWidget(make_scroll_area(content), 1)
+
+        buttons = QHBoxLayout()
+        self.start_btn = QPushButton("Скачать и подготовить")
+        self.cancel_btn = QPushButton("Отмена")
+        self.close_btn = QPushButton("Закрыть")
+        self.close_btn.setEnabled(False)
+        self.start_btn.clicked.connect(self.start)
+        self.cancel_btn.clicked.connect(self.cancel)
+        self.close_btn.clicked.connect(self.accept)
+        buttons.addStretch(1)
+        buttons.addWidget(self.start_btn)
+        buttons.addWidget(self.cancel_btn)
+        buttons.addWidget(self.close_btn)
+        root.addLayout(buttons)
+
+    def start(self) -> None:
+        url = self.url.text().strip()
+        if not url:
+            QMessageBox.warning(self, "TorrAi", "Укажите ссылку на модель")
+            return
+        options = {
+            "url": url,
+            "name": self.name.text().strip(),
+            "max_size_gb": float(self.space_gb.value()),
+            "quantization": self.quantization.text().strip() or "Q4_K_M",
+            "piece_mb": int(self.piece_mb.value()),
+            "layers": int(self.layers.value()),
+            "auto_publish": self.auto_publish.isChecked(),
+        }
+        self.start_btn.setEnabled(False)
+        self.cancel_btn.setEnabled(True)
+        self.close_btn.setEnabled(False)
+        self.status.setText("Загрузка модели...")
+        self.progress.setValue(0)
+        self.worker = _ImportUrlWorker(self.service, options)
+        self.worker.progress.connect(self._on_progress)
+        self.worker.finished_ok.connect(self._on_done)
+        self.worker.failed.connect(self._on_failed)
+        self.worker.start()
+
+    def cancel(self) -> None:
+        if self.worker and self.worker.isRunning():
+            self.worker.cancel()
+            self.status.setText("Отмена...")
+            self.cancel_btn.setEnabled(False)
+
+    def _on_progress(self, data: dict) -> None:
+        downloaded = int(data.get("downloaded", 0) or 0)
+        total = int(data.get("total", 0) or 0)
+        speed = float(data.get("speed", 0.0) or 0.0)
+        if total > 0:
+            self.progress.setRange(0, 100)
+            self.progress.setValue(min(100, int(downloaded * 100 / total)))
+            self.status.setText(
+                f"Скачано {human_size(downloaded)} из {human_size(total)} ({human_size(speed)}/с)"
+            )
+        else:
+            self.progress.setRange(0, 0)
+            self.status.setText(f"Скачано {human_size(downloaded)} ({human_size(speed)}/с)")
+
+    def _on_done(self, entry) -> None:
+        self.result_entry = entry
+        self.progress.setRange(0, 100)
+        self.progress.setValue(100)
+        magnet = getattr(getattr(entry, "manifest", None), "magnet", "")
+        self.status.setText(
+            "Готово. Релиз добавлен" + (" и опубликован." if self.auto_publish.isChecked() else ".")
+            + (f"\nMagnet: {magnet}" if magnet else "")
+        )
+        self.start_btn.setEnabled(True)
+        self.cancel_btn.setEnabled(False)
+        self.close_btn.setEnabled(True)
+        QMessageBox.information(
+            self,
+            "TorrAi",
+            "Модель импортирована. Поделитесь .torrent/magnet со вторым ПК, чтобы он смог докачать недостающие части.",
+        )
+
+    def _on_failed(self, message: str) -> None:
+        self.progress.setRange(0, 100)
+        self.status.setText(f"Ошибка: {message}")
+        self.start_btn.setEnabled(True)
+        self.cancel_btn.setEnabled(False)
+        self.close_btn.setEnabled(True)
+        QMessageBox.critical(self, "TorrAi", message)
 
 
 class BundleDialog(QDialog):

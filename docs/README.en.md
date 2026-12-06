@@ -185,6 +185,15 @@ URL is accepted only over `http(s)` and only with a mandatory archive SHA-256; t
 downloaded to the cache, hash-checked and unpacked without absolute paths, `..`, symlinks or zip
 bombs. Provenance (`source_url`, `archive_sha256`) goes into the signed manifest.
 
+### Simplified model import by URL
+
+The **🔗 By link** button in the Torrents section opens a simple flow: provide an HTTP(S) link to a
+`.gguf`, a name and a disk-space limit (GB). TorrAi downloads the file with a progress bar, checks
+the limit/quota, automatically packs a signed bundle (with a minimal agent stub), verifies pieces
+and, if enabled, publishes the release. After that you can copy the magnet/`.torrent` and share it
+with a second PC: the other node adds it and downloads missing pieces/layers, resuming where it
+stopped. When the local copy becomes fully verified, TorrAi offers to open chat.
+
 ## Resources, GPU and queues
 
 - **Disk (R5):** advanced settings let you choose a shared cache directory or separate HDD/SSD

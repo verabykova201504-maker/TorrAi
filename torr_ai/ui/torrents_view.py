@@ -16,7 +16,13 @@ from PySide6.QtWidgets import (
 from ..core.models import TorrentEntry
 from ..inference.planner import build_plan
 from .details_panel import DetailsPanel
-from .dialogs import AddTorrentDialog, BundleDialog, ConsentDialog, IncompleteModelsDialog
+from .dialogs import (
+    AddTorrentDialog,
+    BundleDialog,
+    ConsentDialog,
+    ImportModelUrlDialog,
+    IncompleteModelsDialog,
+)
 from .theme import human_size, human_speed, human_time
 
 COLUMNS = [
@@ -127,6 +133,8 @@ class TorrentsView(QWidget):
     def __init__(self, service) -> None:
         super().__init__()
         self.service = service
+        self._ready_notified: set[str] = set()
+        self._ready_seen: set[str] = set()
         self.model = TorrentTableModel(
             lambda: service.entries,
             lambda entry, value: service.set_torrent_priority(entry.id, value),
@@ -157,6 +165,7 @@ class TorrentsView(QWidget):
 
         self.toolbar = QToolBar("Торренты")
         self.toolbar.addAction("＋ Добавить", self.add_torrent)
+        self.toolbar.addAction("🔗 По ссылке", self.import_from_url)
         self.toolbar.addAction("📦 Собрать бандл", self.pack_bundle)
         self.toolbar.addAction("★ Демо-модель", self.add_demo)
         self.toolbar.addSeparator()
@@ -198,6 +207,37 @@ class TorrentsView(QWidget):
             self.service.set_selected_release(entry.id)
             plan = build_plan(entry, self.service.peers_for(entry), self.service.settings)
             self.details.update(entry, plan)
+        self._notify_ready_transitions()
+
+    def _notify_ready_transitions(self) -> None:
+        ready_now: set[str] = set()
+        for item in self.service.entries:
+            is_ready = item.progress >= 1.0 and item.verification is not None and item.verification.ok
+            if is_ready:
+                ready_now.add(item.id)
+        # Первый проход: запоминаем уже готовые релизы, чтобы не открывать чат при старте.
+        if not self._ready_seen:
+            self._ready_seen = set(ready_now)
+            self._ready_notified = set(ready_now)
+            return
+        for item in self.service.entries:
+            if item.id not in ready_now or item.id in self._ready_notified:
+                continue
+            if item.id in self._ready_seen:
+                continue
+            self._ready_notified.add(item.id)
+            self._ready_seen.add(item.id)
+            self._selected = item.id
+            self.service.set_selected_release(item.id)
+            answer = QMessageBox.question(
+                self,
+                "Модель готова",
+                f"Релиз «{item.manifest.name}» полностью скачан и проверен. Открыть чат?",
+            )
+            if answer == QMessageBox.StandardButton.Yes:
+                self.open_chat_requested.emit()
+            break
+        self._ready_seen.update(ready_now)
 
     def _on_select(self, index: QModelIndex) -> None:
         entry = self.model.entry_at(index.row())
@@ -228,6 +268,24 @@ class TorrentsView(QWidget):
                 self.service.add_torrent(manifest, torrent_bytes=dialog.torrent_data)
             except Exception as exc:
                 QMessageBox.warning(self, "Ошибка", str(exc))
+        self.refresh()
+
+    def import_from_url(self) -> None:
+        dialog = ImportModelUrlDialog(self.service, self)
+        dialog.exec()
+        entry = getattr(dialog, "result_entry", None)
+        if entry is not None:
+            self._selected = entry.id
+            self.details.set_entry(entry)
+            # После полной проверки/публикации предлагаем открыть чат.
+            if entry.progress >= 1.0 and entry.verification and entry.verification.ok:
+                answer = QMessageBox.question(
+                    self,
+                    "Модель готова",
+                    "Модель загружена и проверена. Открыть чат сейчас?",
+                )
+                if answer == QMessageBox.StandardButton.Yes:
+                    self.open_chat_requested.emit()
         self.refresh()
 
     def pack_bundle(self) -> None:
