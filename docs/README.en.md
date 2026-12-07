@@ -90,7 +90,7 @@ depend on torrent release progress. While the required model is not available, t
 send button are disabled and chat explains the reason and the next step. Only a connected OpenAI-compatible server or distributed mode with real GGUF weights returns
 a real answer; otherwise chat text is a diagnostic stub, not a model reply.
 
-Chat generation parameters are simplified: temperature, diversity (Top-P), answer length, context memory, and seed have an **Auto** mode and sliders. Auto is enabled by default (recommended values), and each parameter has a short description of what it does.
+Chat generation parameters use a compact table ("name · Auto · control · value"): temperature, diversity (Top-P), answer length, context memory, and seed each have an **Auto** checkbox. Auto is enabled by default — the slider is hidden and the value is calculated and applied automatically (temperature 0.7, Top-P 0.9, answer length up to 512 tokens depending on context, context chosen from RAM and the resource profile, random seed). Each parameter's description lives in its tooltip; clear **Auto** to reveal the slider and set it manually.
 
 If a saved manifest was once corrupted by a local priority mutation (causing
 `R13: model without a verified signature` after restart), the app restores the signed copy from
@@ -189,7 +189,7 @@ bombs. Provenance (`source_url`, `archive_sha256`) goes into the signed manifest
 
 ### Startup and torrent verification
 
-Saved torrents are no longer verified synchronously in the UI thread on startup: the window opens immediately while SHA-256 verification runs in the background. Partial releases stay in the `partial` state and do not block startup; once peers appear, completion resumes automatically.
+Saved torrents are no longer verified synchronously in the UI thread on startup: the window opens immediately while SHA-256 verification runs in the background. Partial releases stay in the `partial` state and do not block startup; once peers appear, completion resumes automatically. Progress and piece state are not stored separately in the database, so at startup they are rebuilt from the signed manifest and the verified files: a fully downloaded local release becomes `ready` after background verification with 100% and all pieces `verified`, and chat works again without re-downloading.
 
 ### Simplified model import by URL
 

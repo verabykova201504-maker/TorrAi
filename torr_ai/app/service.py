@@ -12,7 +12,7 @@ from pathlib import Path
 from ..core.events import EventBus
 from ..core.models import Manifest, ModelStatus, PieceStatus, Settings, TorrentEntry, VerificationVerdict
 from ..core.paths import safe_relative_path
-from ..core.pieces import piece_indices
+from ..core.pieces import piece_count, piece_indices
 from ..core.rules import can_seed, check_license
 from ..inference.adapters import RuntimeManager
 from ..inference.api import ApiServer
@@ -296,6 +296,53 @@ class ApplicationService:
                 return True
         return False
 
+    def _ensure_piece_slots(self, entry: TorrentEntry) -> None:
+        """Привести список кусков к длине, которую описывает манифест.
+
+        ``progress`` и куски не сохраняются в SQLite: после перезапуска запись
+        создаётся заново, и без явной инициализации ``pieces`` остаётся пустым.
+        Тогда ``local_ready_layers`` не находит ни одного локального слоя, а
+        чат блокируется, хотя файлы уже полностью лежат на диске.
+        """
+        expected = piece_count(entry.manifest.total_size, entry.manifest.piece_size)
+        if expected <= 0:
+            return
+        if len(entry.pieces) != expected:
+            entry.pieces = [PieceStatus.MISSING] * expected
+
+    def _sync_local_pieces(self, entry: TorrentEntry) -> bool:
+        """Отметить куски полностью проверенного локального релиза как готовые.
+
+        Вызывается после успешной проверки подписи/файлов. Если у манифеста
+        есть хеши кусков и нет готовых хешей файлов, куски дополнительно
+        сверяются с подписью; иначе доверяем уже выполненной ``verify_release``.
+        """
+        if entry.verification is None or not entry.verification.ok:
+            return False
+        if not entry.manifest.files:
+            return False
+        root = Path(entry.path) if entry.path else self.storage.release_dir(entry.id)
+        self._ensure_piece_slots(entry)
+        if self._has_partial_local_files(entry.manifest, root):
+            return False
+        file_hashes = all(bool(info.sha256) for info in entry.manifest.files)
+        if entry.manifest.piece_hashes and not file_hashes:
+            ok, errors = verify_manifest_pieces(root, entry.manifest)
+            if not ok:
+                entry.verification = VerificationVerdict(
+                    "Invalid",
+                    entry.verification.signer,
+                    False,
+                    entry.verification.origin,
+                    entry.verification.provenance,
+                    list(errors),
+                )
+                return False
+        entry.pieces = [PieceStatus.VERIFIED] * len(entry.pieces)
+        entry.downloaded = int(entry.manifest.total_size)
+        entry.progress = 1.0
+        return True
+
     def _background_verify_loop(self) -> None:
         """Проверяет загруженные при старте релизы вне UI-потока."""
         self.log("Фоновая проверка торрентов запущена")
@@ -316,10 +363,13 @@ class ApplicationService:
                     entry.last_error = "Недокачанная: ожидание других сидов."
                 else:
                     entry.verification = self.verify(entry.manifest)
-                    entry.status = (
-                        ModelStatus.READY if entry.verification.ok else ModelStatus.UNVERIFIED
-                    )
-                    entry.last_error = ""
+                    self._sync_local_pieces(entry)
+                    if entry.verification.ok:
+                        entry.status = ModelStatus.READY
+                        entry.last_error = ""
+                    else:
+                        entry.status = ModelStatus.UNVERIFIED
+                        entry.last_error = "; ".join(entry.verification.reasons[:2])
                 self.store.save_torrent(entry)
                 self.bus.publish("torrents", self.entries)
                 self.log(f"Проверка завершена: {entry.manifest.name} ({entry.status.value})")
@@ -379,6 +429,7 @@ class ApplicationService:
             verification=verdict,
             priority=max(0, min(9, int(priority))),
         )
+        self._ensure_piece_slots(entry)
         self.swarm.add(entry)
         self._dht_cache.pop(entry.id, None)
         try:
@@ -387,11 +438,9 @@ class ApplicationService:
             self.log(f"не удалось выставить приоритеты слоёв: {exc}")
         self.store.save_torrent(entry)
         if initial_progress > 0:
-            piece_count = len(entry.pieces)
-            done = int(piece_count * initial_progress)
+            count = len(entry.pieces)
+            done = count if initial_progress >= 0.999 else int(count * initial_progress)
             for i, piece in enumerate(entry.pieces):
-                from ..core.models import PieceStatus
-
                 entry.pieces[i] = PieceStatus.VERIFIED if i < done else PieceStatus.MISSING
             entry.downloaded = int(entry.manifest.total_size * initial_progress)
             entry.progress = initial_progress

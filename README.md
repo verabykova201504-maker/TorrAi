@@ -35,7 +35,7 @@ uTorrent — список релизов, пиры, карта слоёв, ск�
 - **Локальный API** — `/v1/models`, `/v1/status`, `/v1/orchestrator/state`, `/v1/chat/completions` (SSE), `/v1/images/generations`, `/v1/audio/speech`.
 - **Демо-режим** — проверка UI, стриминга, API и статистики без настоящих весов.
 
-- **Параметры генерации в чате** — ползунки с режимом «Авто» для температуры, Top-P, длины ответа, контекста и seed; у каждого параметра есть короткое описание.
+- **Параметры генерации в чате** — компактная таблица с флажком «Авто» для температуры, Top-P, длины ответа, контекста и seed; при включённом «Авто» ползунок скрыт, значение подставляется автоматически, описание доступно в подсказке.
 
 ### Быстрый старт
 
@@ -106,7 +106,7 @@ map, speeds, seeding and a streaming chat.
 - **Local API** — `/v1/models`, `/v1/status`, `/v1/orchestrator/state`, `/v1/chat/completions` (SSE), `/v1/images/generations`, `/v1/audio/speech`.
 - **Demo mode** — exercise the UI, streaming, API and statistics without real weights.
 
-- **Chat generation parameters** — sliders with an **Auto** mode for temperature, Top-P, answer length, context, and seed; each parameter has a short description.
+- **Chat generation parameters** — a compact table with an **Auto** checkbox for temperature, Top-P, answer length, context, and seed; with Auto on, the slider is hidden and the value is applied automatically, while the description is available as a tooltip.
 
 ### Quick start
 

@@ -4076,6 +4076,48 @@ class ChatTests(unittest.TestCase):
             store.close()
             service.shutdown()
 
+    def test_startup_verification_marks_downloaded_model_ready(self) -> None:
+        """Полностью скачанная модель должна стать готовой после рестарта.
+
+        ``progress`` и куски не хранятся в SQLite, поэтому при старте их нужно
+        восстановить из файлов: иначе R13/R8 блокируют чат при 0% прогресса.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            service = ApplicationService(data_dir=tmp)
+            manifest = small_manifest(service.signer)
+            entry = service.add_torrent(manifest, defer_verify=True)
+            self.assertEqual(entry.progress, 0.0)
+            self.assertEqual(len(entry.pieces), 8)
+            self.assertTrue(all(piece == PieceStatus.MISSING for piece in entry.pieces))
+
+            service._verify_queue = [entry.id]
+            service._background_verify_loop()
+
+            self.assertTrue(entry.verification.ok, entry.verification.reasons)
+            self.assertEqual(entry.status, ModelStatus.READY)
+            self.assertGreaterEqual(entry.progress, 0.999)
+            self.assertTrue(all(piece == PieceStatus.VERIFIED for piece in entry.pieces))
+            plan = build_plan(entry, [], service.settings)
+            self.assertTrue(plan.ready, plan.reason)
+            service.shutdown()
+
+    def test_startup_verification_keeps_partial_model_blocked(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            service = ApplicationService(data_dir=tmp)
+            manifest = small_manifest(service.signer)
+            entry = service.add_torrent(manifest, defer_verify=True)
+            target = Path(entry.path) / manifest.files[0].path
+            target.write_bytes(b"\0" * (manifest.total_size // 2))
+
+            service._verify_queue = [entry.id]
+            service._background_verify_loop()
+
+            self.assertFalse(entry.verification.ok)
+            self.assertEqual(entry.status, ModelStatus.PARTIAL)
+            self.assertLess(entry.progress, 0.999)
+            self.assertFalse(build_plan(entry, [], service.settings).ready)
+            service.shutdown()
+
     def test_pending_url_import_is_visible_and_removable(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             service = ApplicationService(data_dir=tmp)
