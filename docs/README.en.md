@@ -194,7 +194,8 @@ downloading status. TorrAi checks the limit/quota, automatically builds a signed
 verifies pieces and, if enabled, publishes the release. If the allocated limit is smaller than the
 model size, TorrAi reads the full stream to compute hashes for a complete manifest but keeps only
 the allocated part on disk; the release gets a `partial` status and waits for other seeds to
-complete it (after publish/magnet). When the local copy becomes fully verified, TorrAi offers to
+complete it (after publish/magnet). For background partial imports, the release is automatically
+put on hold and resumes completion when a peer/seed appears. When the local copy becomes fully verified, TorrAi offers to
 open chat.
 
 ## Resources, GPU and queues

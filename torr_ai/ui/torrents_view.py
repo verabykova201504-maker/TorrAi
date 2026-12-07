@@ -197,6 +197,10 @@ class TorrentsView(QWidget):
         return None
 
     def refresh(self) -> None:
+        try:
+            self.service.poll_waiting_partials()
+        except Exception:
+            pass
         self.model.refresh()
         entry = self.selected
         if entry is None and self.service.entries:

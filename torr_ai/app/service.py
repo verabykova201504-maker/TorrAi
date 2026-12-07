@@ -126,6 +126,8 @@ class ApplicationService:
         self._orch_stop = threading.Event()
         self._orch_thread: threading.Thread | None = None
         self._dht_cache: dict[str, tuple[float, list]] = {}
+        # Partial URL imports waiting for peers to appear before resuming.
+        self._wait_for_peers: set[str] = set()
         self.bus.subscribe("log", self.log)
 
     def start(self) -> None:
@@ -743,6 +745,9 @@ class ApplicationService:
                 # import_model_from_url ?????? ????? entry; ??????? ????????.
                 if real_entry.id != entry.id:
                     self._entries = [e for e in self._entries if e.id != entry.id]
+                # Для частичной фоновой загрузки: ждём пиров/сидов, затем авто-продолжаем.
+                if real_entry.status == ModelStatus.PARTIAL:
+                    self.wait_for_peers(real_entry.id)
                 self.bus.publish("torrents", self.entries)
             except Exception as exc:
                 entry.status = ModelStatus.ERROR
@@ -955,10 +960,51 @@ class ApplicationService:
         self.log(f"удалён релиз {release_id}")
 
     def pause(self, release_id: str) -> None:
+        self._wait_for_peers.discard(release_id)
         self.swarm.pause(release_id)
 
     def resume(self, release_id: str) -> None:
+        self._wait_for_peers.discard(release_id)
         self.swarm.resume(release_id)
+
+    def wait_for_peers(self, release_id: str) -> None:
+        """Поставить частичную закачку в ожидание появления сидов/пиров."""
+        entry = self.entry(release_id)
+        if entry is None:
+            return
+        self._wait_for_peers.add(release_id)
+        try:
+            self.swarm.pause(release_id)
+        except Exception:
+            pass
+        entry.status = ModelStatus.PARTIAL
+        entry.last_error = "Ожидание других сидов/пиров для докачки..."
+        self.store.save_torrent(entry)
+        self.bus.publish("torrents", self.entries)
+
+    def poll_waiting_partials(self) -> None:
+        """Авто-продолжение частичных закачек при появлении пиров/сидов."""
+        if not self._wait_for_peers:
+            return
+        for release_id in list(self._wait_for_peers):
+            entry = self.entry(release_id)
+            if entry is None:
+                self._wait_for_peers.discard(release_id)
+                continue
+            if entry.status not in (ModelStatus.PARTIAL, ModelStatus.DOWNLOADING, ModelStatus.PAUSED, ModelStatus.QUEUED):
+                self._wait_for_peers.discard(release_id)
+                continue
+            if entry.peers > 0 or entry.seeds > 0:
+                self._wait_for_peers.discard(release_id)
+                try:
+                    self.swarm.resume(release_id)
+                except Exception:
+                    pass
+                entry.status = ModelStatus.DOWNLOADING
+                entry.last_error = "Подключён пир/сид — продолжается докачка."
+                self.store.save_torrent(entry)
+                self.bus.publish("torrents", self.entries)
+                self.log(f"Докачка возобновлена после появления пира: {entry.manifest.name}")
 
     def set_torrent_priority(self, release_id: str, priority: int) -> None:
         """Ручной приоритет в очереди загрузок; сохраняется между запусками."""
