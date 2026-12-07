@@ -792,8 +792,10 @@ class LayerNodeServer:
                             params.get("voucher"), params.get("release", ""), index
                         )
                         extra = {"X-TorrAi-Credit-Receipt": receipt} if receipt else None
-                        self._send(200, data, "application/octet-stream", headers=extra)
+                        # Учитываем отдачу до записи ответа: клиент, получивший
+                        # байты, должен сразу видеть их в телеметрии и балансе.
                         outer._record_served(params.get("release", ""), index, len(data))
+                        self._send(200, data, "application/octet-stream", headers=extra)
                     return
                 self._send(404, b'{"error":"not found"}')
 
@@ -857,10 +859,12 @@ class LayerNodeServer:
                         if receipt:
                             response_data["credit_receipt"] = json.loads(receipt)
                         body = canonical_json(response_data)
-                        self._send(200, body)
+                        # См. GET-ветку: запись до ответа убирает гонку, когда
+                        # клиент опрашивает телеметрию сразу после получения.
                         outer._record_served(
                             release_id, index, len(body), forward=True
                         )
+                        self._send(200, body)
                 except (ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
                     outer._forget_nonce(nonce)
                     self._send(400, canonical_json({"error": str(exc)}))
