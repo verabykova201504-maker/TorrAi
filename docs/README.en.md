@@ -185,6 +185,10 @@ URL is accepted only over `http(s)` and only with a mandatory archive SHA-256; t
 downloaded to the cache, hash-checked and unpacked without absolute paths, `..`, symlinks or zip
 bombs. Provenance (`source_url`, `archive_sha256`) goes into the signed manifest.
 
+### Startup and torrent verification
+
+Saved torrents are no longer verified synchronously in the UI thread on startup: the window opens immediately while SHA-256 verification runs in the background. Partial releases stay in the `partial` state and do not block startup; once peers appear, completion resumes automatically.
+
 ### Simplified model import by URL
 
 The **🔗 By link** button in the Torrents section opens a simple flow: provide an HTTP(S) link to a

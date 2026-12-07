@@ -128,6 +128,10 @@ class ApplicationService:
         self._dht_cache: dict[str, tuple[float, list]] = {}
         # Partial URL imports waiting for peers to appear before resuming.
         self._wait_for_peers: set[str] = set()
+        # Startup verification is deferred to a background thread so the UI opens instantly.
+        self._verify_queue: list[str] = []
+        self._verify_stop = threading.Event()
+        self._verify_thread: threading.Thread | None = None
         self.bus.subscribe("log", self.log)
 
     def start(self) -> None:
@@ -163,14 +167,21 @@ class ApplicationService:
         else:
             for manifest in manifests:
                 try:
-                    repaired = self._repair_manifest(manifest)
                     self.add_torrent(
-                        repaired,
-                        initial_progress=self._initial_progress(repaired),
-                        priority=priorities.get(repaired.release_id, 5),
+                        manifest,
+                        initial_progress=self._initial_progress(manifest),
+                        priority=priorities.get(manifest.release_id, 5),
+                        defer_verify=True,
                     )
                 except Exception as exc:
-                    self.log(f"не удалось восстановить {manifest.release_id}: {exc}")
+                    self.log(f"Не удалось загрузить торрент {manifest.release_id}: {exc}")
+        if self._verify_queue:
+            self._verify_thread = threading.Thread(
+                target=self._background_verify_loop,
+                name="torr-ai-startup-verify",
+                daemon=True,
+            )
+            self._verify_thread.start()
         self.log("TorrAi готов. Локальный API: " f"http://{self.settings.api_host}:{self.settings.api_port}/v1")
 
     def log(self, message: str) -> None:
@@ -261,12 +272,60 @@ class ApplicationService:
             return 1.0
         return 0.0
 
+    def _has_partial_local_files(self, manifest, root: str | Path) -> bool:
+        """Быстрая проверка: есть ли файл меньше заявленного в манифесте размера."""
+        base = Path(root)
+        for info in getattr(manifest, "files", []):
+            try:
+                target = safe_relative_path(base, info.path)
+            except ValueError:
+                continue
+            if not target.exists() or target.stat().st_size < max(0, int(info.size)):
+                return True
+        return False
+
+    def _background_verify_loop(self) -> None:
+        """Проверяет загруженные при старте релизы вне UI-потока."""
+        self.log("Фоновая проверка торрентов запущена")
+        while not self._verify_stop.is_set():
+            try:
+                release_id = self._verify_queue.pop(0)
+            except IndexError:
+                break
+            entry = self.entry(release_id)
+            if entry is None:
+                continue
+            try:
+                if self._has_partial_local_files(entry.manifest, entry.path):
+                    entry.verification = VerificationVerdict(
+                        False, ["частичная загрузка: ожидается докачка"], []
+                    )
+                    entry.status = ModelStatus.PARTIAL
+                    entry.last_error = "Недокачанная: ожидание других сидов."
+                else:
+                    entry.verification = self.verify(entry.manifest)
+                    entry.status = (
+                        ModelStatus.READY if entry.verification.ok else ModelStatus.UNVERIFIED
+                    )
+                    entry.last_error = ""
+                self.store.save_torrent(entry)
+                self.bus.publish("torrents", self.entries)
+                self.log(f"Проверка завершена: {entry.manifest.name} ({entry.status.value})")
+            except Exception as exc:
+                entry.verification = VerificationVerdict(False, [str(exc)], [])
+                entry.status = ModelStatus.UNVERIFIED
+                entry.last_error = str(exc)
+                self.store.save_torrent(entry)
+                self.bus.publish("torrents", self.entries)
+                self.log(f"Ошибка проверки {release_id}: {exc}")
+
     def add_torrent(
         self,
         manifest,
         initial_progress: float = 0.0,
         torrent_bytes: bytes | None = None,
         priority: int = 5,
+        defer_verify: bool = False,
     ) -> TorrentEntry:
         summary = None
         if torrent_bytes is not None:
@@ -285,11 +344,26 @@ class ApplicationService:
         if torrent_bytes is not None:
             self.storage.save_torrent_bytes(manifest.release_id, torrent_bytes)
         path = self.storage.reserve(manifest)
-        verdict = self.verify(manifest)
+        partial_local = self._has_partial_local_files(manifest, path)
+        if defer_verify:
+            if partial_local:
+                verdict = VerificationVerdict(
+                    False, ["частичная загрузка: ожидается докачка"], []
+                )
+                status = ModelStatus.PARTIAL
+            else:
+                verdict = VerificationVerdict(
+                    False, ["проверка отложена до завершения запуска"], []
+                )
+                status = ModelStatus.CHECKING
+            self._verify_queue.append(manifest.release_id)
+        else:
+            verdict = self.verify(manifest)
+            status = ModelStatus.UNVERIFIED if not verdict.ok else ModelStatus.CHECKING
         entry = TorrentEntry(
             manifest=manifest,
             path=path,
-            status=ModelStatus.UNVERIFIED if not verdict.ok else ModelStatus.CHECKING,
+            status=status,
             verification=verdict,
             priority=max(0, min(9, int(priority))),
         )
@@ -1718,6 +1792,10 @@ class ApplicationService:
         ]
 
     def shutdown(self) -> None:
+        self._verify_stop.set()
+        if self._verify_thread:
+            self._verify_thread.join(timeout=2.0)
+            self._verify_thread = None
         self._ad_stop.set()
         self._gossip_stop.set()
         self._orch_stop.set()
