@@ -169,11 +169,11 @@ class MainWindow(QMainWindow):
     def _goto_chat(self, release_id: str) -> None:
         entry = self.service.entry(release_id)
         if entry:
-            self.chat.model_combo.blockSignals(True)
             idx = self.chat.model_combo.findData(release_id)
             if idx >= 0:
+                # Не блокируем сигнал: _on_model_changed создаст новую сессию
+                # для выбранного релиза и обновит доступность чата (R17).
                 self.chat.model_combo.setCurrentIndex(idx)
-            self.chat.model_combo.blockSignals(False)
             self.chat.reload_models()
         self.tabs.setCurrentWidget(self.chat)
 

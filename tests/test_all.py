@@ -4040,6 +4040,64 @@ class ChatTests(unittest.TestCase):
             store.close()
             service.shutdown()
 
+    def test_ready_model_streams_complete_answer(self) -> None:
+        from torr_ai.inference.adapters import RuntimeManager
+        from torr_ai.inference.gateway import ChatGateway
+
+        with tempfile.TemporaryDirectory() as tmp:
+            service = ApplicationService(data_dir=tmp)
+            service.settings.demo_tokens_per_sec = 1000
+            store = StateStore(service.storage.state_db)
+            gateway = ChatGateway(
+                service.settings, store, RuntimeManager(service.settings)
+            )
+            manifest = small_manifest(service.signer)
+            entry = TorrentEntry(
+                manifest=manifest,
+                progress=1.0,
+                pieces=[PieceStatus.VERIFIED] * 8,
+                verification=VerificationVerdict(
+                    "Verified", service.signer.public_hex[:12], True, True
+                ),
+            )
+            session = gateway.new_session(entry.id)
+            chunks: list = []
+            handle = gateway.stream(
+                session, "привет", entry, [], chunks.append
+            )
+            deadline = time.time() + 5
+            while time.time() < deadline and not any(c.done for c in chunks):
+                time.sleep(0.02)
+            answer = "".join(chunk.text for chunk in chunks)
+            self.assertTrue(answer.strip())
+            self.assertNotIn("запуск заблокирован", answer)
+            self.assertFalse(handle.cancel_event.is_set())
+            self.assertTrue(any(chunk.done for chunk in chunks))
+            store.close()
+            service.shutdown()
+
+    def test_pending_url_import_is_visible_and_removable(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            service = ApplicationService(data_dir=tmp)
+            manifest = Manifest(
+                release_id="local/pending-url",
+                name="Загружаемая модель",
+                total_size=0,
+                files=[],
+            )
+            entry = TorrentEntry(
+                manifest=manifest,
+                status=ModelStatus.DOWNLOADING,
+                progress=0.42,
+            )
+            service._pending_entries[entry.id] = entry
+            self.assertIs(service.entry(entry.id), entry)
+            self.assertEqual(service.entries[0].id, entry.id)
+            service.remove_torrent(entry.id)
+            self.assertIsNone(service.entry(entry.id))
+            self.assertNotIn(entry.id, [item.id for item in service.entries])
+            service.shutdown()
+
     def test_node_loss_cancels_generation(self) -> None:
         from torr_ai.app.state import StateStore
         from torr_ai.core.models import VerificationVerdict

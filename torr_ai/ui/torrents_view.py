@@ -239,7 +239,7 @@ class TorrentsView(QWidget):
                 f"Релиз «{item.manifest.name}» полностью скачан и проверен. Открыть чат?",
             )
             if answer == QMessageBox.StandardButton.Yes:
-                self.open_chat_requested.emit()
+                self.open_chat_requested.emit(item.id)
             break
         self._ready_seen.update(ready_now)
 
@@ -289,7 +289,7 @@ class TorrentsView(QWidget):
                     "Модель загружена и проверена. Открыть чат сейчас?",
                 )
                 if answer == QMessageBox.StandardButton.Yes:
-                    self.open_chat_requested.emit()
+                    self.open_chat_requested.emit(entry.id)
         self.refresh()
 
     def pack_bundle(self) -> None:

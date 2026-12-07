@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..core.models import ChatParams, TorrentEntry
+from ..core.models import ChatParams, ModelStatus, TorrentEntry
 from ..core.multimodal import ChatAttachment, MediaKind, ModelCapabilities, load_attachment
 from ..inference.adapters import GenerationChunk
 from ..inference.planner import build_plan
@@ -116,7 +116,7 @@ class ChatView(QWidget):
         layout.addLayout(buttons)
         layout.addWidget(QLabel("Сессии:"))
         layout.addWidget(self.session_list, 2)
-        layout.addWidget(QLabel("Модель (только ГОТОВАЯ):"))
+        layout.addWidget(QLabel("Модель (готовые и загружаемые):"))
         layout.addWidget(self.model_combo)
         layout.addWidget(self.lbl_model)
         layout.addWidget(self.btn_unload)
@@ -401,13 +401,33 @@ class ChatView(QWidget):
     def reload_models(self) -> None:
         self.model_combo.blockSignals(True)
         self.model_combo.clear()
-        ready = [e for e in self.service.entries if e.progress >= 0.999]
-        for entry in ready:
-            self.model_combo.addItem(entry.manifest.name, entry.id)
-        if ready:
-            current = next((i for i, e in enumerate(ready) if e.id == self.session.release_id), 0)
+        # Показываем все релизы, включая загружаемые и частично загруженные:
+        # пользователь должен видеть выбранную модель и причину, по которой чат
+        # ещё недоступен.
+        entries = list(self.service.entries)
+        for entry in entries:
+            label = f"{entry.manifest.name} — {entry.status.value} ({entry.progress * 100:.0f}%)"
+            self.model_combo.addItem(label, entry.id)
+        if entries:
+            ids = [entry.id for entry in entries]
+            if self.session.release_id in ids:
+                current = ids.index(self.session.release_id)
+            else:
+                # Не переключаем чат на только что начатую загрузку, если
+                # текущая сессия ещё не привязана к релизу: сначала предлагаем
+                # готовую и проверенную модель.
+                current = next(
+                    (
+                        i
+                        for i, entry in enumerate(entries)
+                        if entry.progress >= 0.999
+                        and entry.verification is not None
+                        and entry.verification.ok
+                    ),
+                    0,
+                )
             self.model_combo.setCurrentIndex(current)
-            self.session.release_id = ready[current].id
+            self.session.release_id = entries[current].id
         self.model_combo.blockSignals(False)
         entry = self.current_entry()
         if entry:
@@ -417,7 +437,7 @@ class ChatView(QWidget):
             for hop in plan.route:
                 self.route_tree.addTopLevelItem(QTreeWidgetItem([hop.node, hop.layers, f"{hop.latency_ms:.1f} мс"]))
         else:
-            self.lbl_model.setText("Нет готовых моделей — докачай релиз во вкладке «Торренты»")
+            self.lbl_model.setText("Нет загруженных моделей — добавьте релиз во вкладке «Торренты»")
             self.route_tree.clear()
         self._update_capabilities()
         self._update_availability()
@@ -430,13 +450,39 @@ class ChatView(QWidget):
         """Без готовой модели чат неактивен и показывает понятную причину."""
         settings = self.service.settings
         mode = settings.inference_mode
-        ready = self.model_combo.count() > 0
+        selected = self.current_entry()
+        ready = (
+            selected is not None
+            and selected.progress >= 0.999
+            and selected.verification is not None
+            and selected.verification.ok
+        )
         if mode in ("demo", "distributed"):
             enabled = ready
-            reason = (
-                "Модель ещё не готова. Откройте вкладку «Торренты» и дождитесь завершения "
-                "загрузки (100%) — после этого чат станет доступен."
-            )
+            if selected is None:
+                reason = (
+                    "Модель не выбрана. Добавьте релиз во вкладке «Торренты» "
+                    "или дождитесь завершения текущей загрузки."
+                )
+            elif selected.progress < 0.999 or selected.status == ModelStatus.PARTIAL:
+                reason = (
+                    f"Выбрана модель «{selected.manifest.name}»: "
+                    f"«{selected.status.value}» ({selected.progress * 100:.0f}%). "
+                    "Дождитесь полной загрузки и проверки во вкладке «Торренты» — "
+                    "после этого чат станет доступен."
+                )
+            elif selected.verification is None or not selected.verification.ok:
+                details = (
+                    "; ".join(selected.verification.reasons[:2])
+                    if selected.verification is not None
+                    else "нет результата проверки"
+                )
+                reason = (
+                    f"Выбрана модель «{selected.manifest.name}», но она не прошла "
+                    f"проверку: {details}. Перепроверьте релиз во вкладке «Торренты»."
+                )
+            else:
+                reason = ""
         elif mode == "llama-server":
             enabled = bool(getattr(settings, "llama_server_path", "")) or self.service.gateway.runtime.active
             reason = (

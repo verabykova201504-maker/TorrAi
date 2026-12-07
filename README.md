@@ -24,7 +24,7 @@ uTorrent — список релизов, пиры, карта слоёв, ск�
 ### Возможности
 
 - **uTorrent-подобный UI** — таблица релизов, вкладки «Общее / Слои / Файлы / Пиры / Трекеры / Скорость / Инференс», статистика, лог.
-- **Упрощённый импорт по ссылке** — вставьте HTTP(S)-ссылку на `.gguf`, задайте лимит места, скачайте с прогрессом или **в фоне**; TorrAi соберёт подписанный манифест/торрент, проверит куски и предложит опубликовать/открыть чат. Если лимит места меньше размера модели, TorrAi сохранит только выделенную часть, создаст полный манифест и пометит релиз как «недокачанная» (ожидание других сидов; фоновая частичная загрузка авто-продолжится при появлении пира).
+- **Упрощённый импорт по ссылке** — вставьте HTTP(S)-ссылку на `.gguf`, задайте лимит места, скачайте с прогрессом или **в фоне**; TorrAi соберёт подписанный манифест/торрент, проверит куски и предложит опубликовать/открыть чат. Загружаемая модель сразу видна в списке торрентов и в чате с прогрессом; отправить сообщение можно после полной загрузки и проверки. Если лимит места меньше размера модели, TorrAi сохранит только выделенную часть, создаст полный манифест и пометит релиз как «недокачанная» (ожидание других сидов; фоновая частичная загрузка авто-продолжится при появлении пира).
 - **BitTorrent-хранилище** — sparse-файлы, квоты HDD/SSD, hardlink-сидинг, `libtorrent 2.1` или встроенная симуляция, DHT, web-seeds и BEP19.
 - **Доверие** — подписи Ed25519, SHA-256 файлов/кусков/слоёв, карантин, вердикты, репутация, кредиты и правила R1–R33.
 - **Распределённый инференс** — планировщик делит слои на локальные и удалённые, RPC идёт по TLS + HMAC, KV-кэш живёт на владельце слоя.
@@ -95,7 +95,7 @@ map, speeds, seeding and a streaming chat.
 ### Highlights
 
 - **uTorrent-like UI** — release table, tabs for overview / layers / files / peers / trackers / speed / inference, statistics and a log.
-- **Simple URL import** — paste an HTTP(S) link to a `.gguf`, set a disk-space limit, download with progress or **in background**; TorrAi builds a signed manifest/torrent, verifies pieces and offers to publish/open chat. If the space limit is smaller than the model, TorrAi keeps only the allocated part, creates a full manifest and marks the release as "partial" (waiting for other seeds; background partial import auto-resumes when a peer appears).
+- **Simple URL import** — paste an HTTP(S) link to a `.gguf`, set a disk-space limit, download with progress or **in background**; TorrAi builds a signed manifest/torrent, verifies pieces and offers to publish/open chat. A downloading model is visible immediately in the torrent list and chat picker with progress; sending is enabled after the download is complete and verified. If the space limit is smaller than the model, TorrAi keeps only the allocated part, creates a full manifest and marks the release as "partial" (waiting for other seeds; background partial import auto-resumes when a peer appears).
 - **BitTorrent storage** — sparse files, HDD/SSD quotas, hardlink seeding, `libtorrent 2.1` or the built-in simulation, DHT, web-seeds and BEP19.
 - **Trust** — Ed25519 signatures, SHA-256 for files, pieces and layers, quarantine, verdicts, reputation, credits and rules R1–R33.
 - **Distributed inference** — the planner splits layers into local and remote ones, RPC uses TLS + HMAC, and the KV cache stays on the layer owner.

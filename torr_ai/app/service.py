@@ -126,6 +126,10 @@ class ApplicationService:
         self._orch_stop = threading.Event()
         self._orch_thread: threading.Thread | None = None
         self._dht_cache: dict[str, tuple[float, list]] = {}
+        # Placeholder for a URL import that is still downloading. It is kept out
+        # of the swarm backend (there is no torrent/manifest yet) but must be
+        # visible in the torrent list and chat model picker.
+        self._pending_entries: dict[str, TorrentEntry] = {}
         # Partial URL imports waiting for peers to appear before resuming.
         self._wait_for_peers: set[str] = set()
         # Startup verification is deferred to a background thread so the UI opens instantly.
@@ -194,10 +198,18 @@ class ApplicationService:
 
     @property
     def entries(self) -> list[TorrentEntry]:
-        return list(self.swarm.entries.values())
+        active = list(self.swarm.entries.values())
+        pending = [
+            entry
+            for entry in self._pending_entries.values()
+            if entry.id not in self.swarm.entries
+        ]
+        # New URL imports are shown first so a background download is visible
+        # immediately even when the table already contains many releases.
+        return pending + active
 
     def entry(self, release_id: str) -> TorrentEntry | None:
-        return self.swarm.entries.get(release_id)
+        return self.swarm.entries.get(release_id) or self._pending_entries.get(release_id)
 
     def set_selected_release(self, release_id: str | None) -> None:
         self.selected_release_id = str(release_id or "")
@@ -541,10 +553,10 @@ class ApplicationService:
         name = str(name or "").strip() or Path(safe_name).stem
 
         existing = self.entry(release_id)
-        if existing is not None and not (existing.status == ModelStatus.DOWNLOADING and not existing.manifest.files):
+        if existing is not None and not (
+            existing.status == ModelStatus.DOWNLOADING and not existing.manifest.files
+        ):
             raise RuntimeError("такой релиз уже добавлен")
-        # remove placeholder if present
-        self._entries = [e for e in self._entries if e.id != release_id]
 
         download_dir = Path(self.storage.root) / "downloads"
         download_dir.mkdir(parents=True, exist_ok=True)
@@ -721,7 +733,7 @@ class ApplicationService:
             entry.verification = self.verify(manifest)
             entry.status = ModelStatus.READY if entry.verification.ok else ModelStatus.UNVERIFIED
 
-        self._entries = [e for e in self._entries if e.id != entry.id] + [entry]
+        self._pending_entries.pop(entry.id, None)
         self.storage.save_torrent_bytes(manifest.release_id, torrent_bytes)
         self.store.save_torrent(entry)
         manifests = [item for item in self.catalog.load() if item.release_id != entry.manifest.release_id] + [entry.manifest]
@@ -781,11 +793,11 @@ class ApplicationService:
             description=f"?????? ?? ??????: {url}",
         )
         entry = TorrentEntry(manifest=placeholder, path="", status=ModelStatus.DOWNLOADING, progress=0.0)
-        entry.last_error = "?????????? ????????..."
-        self._entries.append(entry)
+        entry.last_error = "Идёт загрузка..."
+        self._pending_entries[release_id] = entry
         self.store.save_torrent(entry)
         self.bus.publish("torrents", self.entries)
-        self.log(f"??????? ???????? ????????: {title}")
+        self.log(f"Запущена загрузка модели: {title}")
 
         def progress_cb(data: dict) -> None:
             downloaded = int(data.get("downloaded", 0) or 0)
@@ -816,9 +828,11 @@ class ApplicationService:
                     progress_cb=progress_cb,
                     status_cb=lambda msg: setattr(entry, "last_error", msg),
                 )
-                # import_model_from_url ?????? ????? entry; ??????? ????????.
+                # import_model_from_url уже заменил placeholder на настоящий
+                # релиз; убираем временную запись, если идентификаторы разошлись.
+                self._pending_entries.pop(entry.id, None)
                 if real_entry.id != entry.id:
-                    self._entries = [e for e in self._entries if e.id != entry.id]
+                    self._pending_entries.pop(real_entry.id, None)
                 # Для частичной фоновой загрузки: ждём пиров/сидов, затем авто-продолжаем.
                 if real_entry.status == ModelStatus.PARTIAL:
                     self.wait_for_peers(real_entry.id)
@@ -828,7 +842,7 @@ class ApplicationService:
                 entry.last_error = str(exc)
                 self.store.save_torrent(entry)
                 self.bus.publish("torrents", self.entries)
-                self.log(f"?????? ??????? ????????: {exc}")
+                self.log(f"Ошибка загрузки модели: {exc}")
 
         threading.Thread(target=worker, daemon=True, name="torrai-url-import").start()
         return release_id
@@ -870,8 +884,8 @@ class ApplicationService:
         existing = self.entry(release_id)
         if existing is not None:
             if not (existing.status == ModelStatus.DOWNLOADING and not existing.manifest.files):
-                raise RuntimeError("????? ????? ??? ????????")
-            self._entries = [item for item in self._entries if item.id != release_id]
+                raise RuntimeError("такой релиз уже добавлен")
+            self._pending_entries.pop(release_id, None)
         source_url = str(agent_url or "").strip()
         archive_sha256 = str(agent_sha256 or "").strip().lower()
         if source_url:
@@ -1028,6 +1042,7 @@ class ApplicationService:
         return signed
 
     def remove_torrent(self, release_id: str) -> None:
+        self._pending_entries.pop(release_id, None)
         self.swarm.remove(release_id)
         self._dht_cache.pop(release_id, None)
         self.store.delete_torrent(release_id)

@@ -81,11 +81,13 @@ A choice made in the simple form (including Demo) is preserved while advanced se
 the old value in an advanced field does not overwrite it. Separate HDD/SSD folders/quotas,
 GPU/VRAM and queue limits are also hidden under advanced settings, keeping the simple mode short.
 
-Chat becomes active only after the model is 100% downloaded in demo and distributed modes. In
-llama-server mode you need a path to the server binary; in local API mode you need an address and
-model name. These modes do not depend on torrent release progress. While the required model is not
-available, the input field and send button are disabled and chat explains the reason and the next
-step. Only a connected OpenAI-compatible server or distributed mode with real GGUF weights returns
+Chat becomes active only after the model is 100% downloaded in demo and distributed modes. The chat
+model picker lists every release, including downloading and partial models, with progress in
+percent: such a model can be selected, but the input field and send button stay disabled until the
+download is complete and verified, and chat shows the reason. In llama-server mode you need a path
+to the server binary; in local API mode you need an address and model name. These modes do not
+depend on torrent release progress. While the required model is not available, the input field and
+send button are disabled and chat explains the reason and the next step. Only a connected OpenAI-compatible server or distributed mode with real GGUF weights returns
 a real answer; otherwise chat text is a diagnostic stub, not a model reply.
 
 Chat generation parameters are simplified: temperature, diversity (Top-P), answer length, context memory, and seed have an **Auto** mode and sliders. Auto is enabled by default (recommended values), and each parameter has a short description of what it does.
