@@ -41,6 +41,8 @@ def main() -> int:
     assert window.tabs.tabText(0) == "Torrents", window.tabs.tabText(0)
     assert window.chat.btn_send.text().startswith("Send"), window.chat.btn_send.text()
     assert window.chat.lbl_mode_hint.text().startswith("Mode:"), window.chat.lbl_mode_hint.text()
+    assert window.torrents.details.btn_open_folder.text() == "Open folder"
+    assert hasattr(window.torrents.details, "set_entry")
     assert window._act_about.text() == "About"
     assert window.torrents.details.tabs.tabText(0) == "General"
     assert window.stats.table.horizontalHeaderItem(0).text() == "Release"

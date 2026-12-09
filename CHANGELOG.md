@@ -14,6 +14,8 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Release details actions (UI-04): Open folder / Re-verify / Heal buttons and an
+  honest empty state; also fixes the missing `DetailsPanel.set_entry`.
 - Import pause and ETA (UI-02): URL downloads can pause/resume between chunks
   (`pause_cb` in the service, worker flag, dialog button) and show ETA.
 - Settings tools (UI-06): live search over labelled rows, save-time validation

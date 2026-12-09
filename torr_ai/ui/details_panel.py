@@ -21,7 +21,10 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.models import ModelStatus, PieceStatus, TorrentEntry
-from ..inference.planner import InferencePlan, local_ready_layers, model_completeness
+from PySide6.QtCore import QUrl
+from PySide6.QtGui import QDesktopServices
+
+from ..inference.planner import InferencePlan, build_plan, local_ready_layers, model_completeness
 from . import i18n
 from .theme import human_size, human_speed, human_time, make_scroll_area, set_accessible
 
@@ -126,6 +129,9 @@ class DetailsPanel(QWidget):
             ]
         )
         self._inference_hint.setText(i18n.t("det.inference.hint"))
+        self.btn_open_folder.setText(i18n.t("det.open_folder"))
+        self.btn_recheck.setText(i18n.t("det.recheck"))
+        self.btn_heal.setText(i18n.t("det.heal_button"))
         self._apply_accessible_names()
         if self._entry is not None:
             self.update(self._entry, self._plan)
@@ -146,6 +152,19 @@ class DetailsPanel(QWidget):
         form.addWidget(self.lbl_components)
         form.addWidget(self.lbl_info)
         form.addWidget(self.lbl_path)
+        # UI-04: действия с релизом прямо в деталях.
+        actions_row = QHBoxLayout()
+        self.btn_open_folder = QPushButton(i18n.t("det.open_folder"))
+        self.btn_open_folder.clicked.connect(self._open_folder)
+        self.btn_recheck = QPushButton(i18n.t("det.recheck"))
+        self.btn_recheck.clicked.connect(self._recheck)
+        self.btn_heal = QPushButton(i18n.t("det.heal_button"))
+        self.btn_heal.clicked.connect(self._heal)
+        actions_row.addWidget(self.btn_open_folder)
+        actions_row.addWidget(self.btn_recheck)
+        actions_row.addWidget(self.btn_heal)
+        actions_row.addStretch(1)
+        form.addLayout(actions_row)
         form.addStretch(1)
         return make_scroll_area(w)
 
@@ -340,10 +359,63 @@ class DetailsPanel(QWidget):
         if self._entry:
             self.service.set_runtime_loaded(self._entry.id, not self._entry.runtime_loaded)
 
+    def set_entry(self, entry: TorrentEntry | None) -> None:
+        """UI-04: выбор релиза извне (контекст/импорт) с построением плана."""
+        plan = None
+        if entry is not None:
+            try:
+                plan = build_plan(entry, self.service.peers_for(entry), self.service.settings)
+            except Exception:
+                plan = None
+        self.update(entry, plan)
+
+    def _open_folder(self) -> None:
+        if self._entry is None or not self._entry.path:
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(self._entry.path))
+
+    def _recheck(self) -> None:
+        if self._entry is None:
+            return
+        self._entry.verification = self.service.verify(self._entry.manifest)
+        self.update(self._entry, self._plan)
+
+    def _heal(self) -> None:
+        if self._entry is None:
+            return
+        try:
+            self.service.heal_incomplete(self._entry.id)
+        except Exception as exc:
+            notify = getattr(self.window(), "notify_error", None)
+            if callable(notify):
+                notify(i18n.t("tor.heal_help_title"), str(exc))
+            return
+        self.update(self._entry, self._plan)
+
     def update(self, entry: TorrentEntry | None, plan: InferencePlan | None = None) -> None:
         self._entry, self._plan = entry, plan
         if not entry:
+            # UI-04: честное пустое состояние вместо устаревших данных.
+            self.lbl_name.setText(i18n.t("det.no_selection"))
+            self.lbl_status.setText("")
+            self.lbl_trust.setText("")
+            self.lbl_components.setText("")
+            self.lbl_info.setText("")
+            self.lbl_path.setText("")
+            self.btn_open_folder.setEnabled(False)
+            self.btn_recheck.setEnabled(False)
+            self.btn_heal.setEnabled(False)
+            self.layers.setRowCount(0)
+            self.files.setRowCount(0)
+            self.peers.setRowCount(0)
+            self.clones.setRowCount(0)
+            self.trackers.clear()
+            self.lbl_plan.setText(i18n.t("det.plan_none"))
+            self.btn_run.setEnabled(False)
             return
+        self.btn_open_folder.setEnabled(bool(entry.path))
+        self.btn_recheck.setEnabled(True)
+        self.btn_heal.setEnabled(entry.progress < 0.999)
         m = entry.manifest
         self.lbl_name.setText(m.name)
         pieces_note = ""
