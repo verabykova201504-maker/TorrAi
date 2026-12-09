@@ -1,20 +1,29 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, Signal
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSortFilterProxyModel, Qt, QUrl, Signal
+from PySide6.QtGui import QAction, QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
+    QComboBox,
     QHeaderView,
+    QHBoxLayout,
     QLabel,
+    QLineEdit,
+    QMenu,
     QMessageBox,
     QProgressDialog,
     QSplitter,
     QTableView,
     QToolBar,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
-from ..core.models import TorrentEntry
+from pathlib import Path
+
+from ..core.models import ModelStatus, TorrentEntry
 from ..inference.planner import build_plan
 from .details_panel import DetailsPanel
 from .dialogs import (
@@ -131,6 +140,86 @@ class TorrentTableModel(QAbstractTableModel):
         self.layoutChanged.emit()
 
 
+def entry_matches_filter(entry: TorrentEntry, text: str = "", status_name: str | None = None) -> bool:
+    """UI-03: чистая проверка строки поиска/фильтра по статусу."""
+    if status_name and entry.status.name != status_name:
+        return False
+    needle = str(text or "").strip().lower()
+    if not needle:
+        return True
+    haystacks = (
+        entry.manifest.name or "",
+        entry.id or "",
+        entry.manifest.license or "",
+        entry.status.value or "",
+        entry.manifest.infohash or "",
+    )
+    return any(needle in value.lower() for value in haystacks)
+
+
+def torrent_sort_key(entry: TorrentEntry, column: int):
+    """UI-03: числовой ключ сортировки вместо лексикографического по строкам."""
+    m = entry.manifest
+    keys = {
+        0: (m.name or "").lower(),
+        1: float(m.total_size or 0),
+        2: float(entry.progress or 0),
+        3: float(entry.layers_ready or 0),
+        4: float(entry.dl_speed or 0),
+        5: float(entry.ul_speed or 0),
+        6: float((entry.seeds or 0) + (entry.peers or 0)),
+        7: float(entry.eta if entry.eta and entry.eta >= 0 else 10**18),
+        8: float(entry.priority or 0),
+        9: entry.status.name,
+        10: str(entry.health or ""),
+        11: (m.infohash or "").lower(),
+        12: (m.license or "").lower(),
+    }
+    return keys.get(column, "")
+
+
+class TorrentFilterProxy(QSortFilterProxyModel):
+    """UI-03: поиск + фильтр по статусу + сортировка по ключам колонок."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._text = ""
+        self._status: str | None = None
+        self.setSortCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+
+    def set_text_filter(self, text: str) -> None:
+        self._text = str(text or "")
+        self.invalidateFilter()
+
+    def set_status_filter(self, status_name: str | None) -> None:
+        self._status = status_name or None
+        self.invalidateFilter()
+
+    def _entry_at(self, source_row: int) -> TorrentEntry | None:
+        source = self.sourceModel()
+        if source is None or not hasattr(source, "entry_at"):
+            return None
+        return source.entry_at(source_row)  # type: ignore[attr-defined]
+
+    def filterAcceptsRow(self, row: int, parent: QModelIndex) -> bool:  # noqa: N802 - Qt API
+        entry = self._entry_at(row)
+        if entry is None:
+            return False
+        return entry_matches_filter(entry, self._text, self._status)
+
+    def lessThan(self, left: QModelIndex, right: QModelIndex) -> bool:  # noqa: N802 - Qt API
+        column = left.column()
+        # Индексы proxy мапятся в source через mapToSource.
+        left_source = self.mapToSource(left)
+        right_source = self.mapToSource(right)
+        source_model = self.sourceModel()
+        left_entry = source_model.entry_at(left_source.row())  # type: ignore[attr-defined]
+        right_entry = source_model.entry_at(right_source.row())  # type: ignore[attr-defined]
+        if left_entry is None or right_entry is None:
+            return super().lessThan(left, right)
+        return torrent_sort_key(left_entry, column) < torrent_sort_key(right_entry, column)
+
+
 class TorrentsView(QWidget):
     open_chat_requested = Signal(str)
 
@@ -143,20 +232,27 @@ class TorrentsView(QWidget):
             lambda: service.entries,
             lambda entry, value: service.set_torrent_priority(entry.id, value),
         )
+        self.proxy = TorrentFilterProxy(self)
+        self.proxy.setSourceModel(self.model)
         self.table = QTableView()
-        self.table.setModel(self.model)
+        self.table.setModel(self.proxy)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setAlternatingRowColors(True)
         header = self.table.horizontalHeader()
+        header.setSectionsClickable(True)
+        header.setSortIndicatorShown(True)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         for column in range(1, len(COLUMNS)):
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        self.proxy.sort(2, Qt.SortOrder.DescendingOrder)
         self.table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.table.setMinimumHeight(120)
         self.table.verticalHeader().setVisible(False)
         self.table.clicked.connect(self._on_select)
         self.table.doubleClicked.connect(self._on_double_click)
+        self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._show_context_menu)
         self.details = DetailsPanel(service)
 
         splitter = QSplitter(Qt.Orientation.Vertical)
@@ -199,13 +295,45 @@ class TorrentsView(QWidget):
         def _retranslate_toolbar() -> None:
             for key, action in self._toolbar_actions.items():
                 action.setText(_i18n.t(key))  # type: ignore[attr-defined]
+            self._retranslate_filters()
 
         self._retranslate_toolbar = _retranslate_toolbar
         _i18n.subscribe(_retranslate_toolbar)
 
+        # UI-03: поиск, фильтр по статусу, выбор видимых колонок.
+        filter_row = QHBoxLayout()
+        self.search_edit = QLineEdit()
+        self.search_edit.setPlaceholderText(i18n.t("tor.search_placeholder"))
+        self.search_edit.textChanged.connect(self.proxy.set_text_filter)
+        filter_row.addWidget(self.search_edit, 1)
+        self.status_combo = QComboBox()
+        self._rebuild_status_combo()
+        self.status_combo.currentIndexChanged.connect(
+            lambda _i: self.proxy.set_status_filter(self.status_combo.currentData() or None)
+        )
+        filter_row.addWidget(self.status_combo)
+        self.btn_columns = QToolButton()
+        self.btn_columns.setText(i18n.t("tor.columns_button"))
+        self._column_actions: list[tuple[int, QAction]] = []
+        columns_menu = QMenu(self.btn_columns)
+        for column in range(1, len(COLUMNS)):
+            action = QAction(i18n.t(COLUMNS[column]), self.btn_columns)
+            action.setCheckable(True)
+            action.setChecked(True)
+            action.toggled.connect(
+                lambda checked, col=column: self.table.setColumnHidden(col, not checked)
+            )
+            columns_menu.addAction(action)
+            self._column_actions.append((column, action))
+        self.btn_columns.setMenu(columns_menu)
+        filter_row.addWidget(self.btn_columns)
+        filter_widget = QWidget()
+        filter_widget.setLayout(filter_row)
+
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self.toolbar)
+        layout.addWidget(filter_widget)
         layout.addWidget(splitter)
         self._selected: str | None = None
         self.refresh()
@@ -263,8 +391,76 @@ class TorrentsView(QWidget):
             break
         self._ready_seen.update(ready_now)
 
+    def _entry_at_view_index(self, index: QModelIndex) -> TorrentEntry | None:
+        """UI-03: proxy-индекс → запись исходной модели (фильтр/сортировка)."""
+        if not index.isValid():
+            return None
+        source_index = self.proxy.mapToSource(index)
+        return self.model.entry_at(source_index.row())
+
+    def _rebuild_status_combo(self) -> None:
+        current = self.status_combo.currentData() if hasattr(self, "status_combo") else ""
+        if hasattr(self, "status_combo"):
+            self.status_combo.blockSignals(True)
+            self.status_combo.clear()
+        else:
+            self.status_combo = QComboBox()
+        self.status_combo.addItem(i18n.t("tor.all_statuses"), "")
+        for status in ModelStatus:
+            self.status_combo.addItem(i18n.t(f"modelstatus.{status.name.lower()}"), status.name)
+        index = self.status_combo.findData(current or "")
+        self.status_combo.setCurrentIndex(index if index >= 0 else 0)
+        self.status_combo.blockSignals(False)
+
+    def _retranslate_filters(self) -> None:
+        if not hasattr(self, "search_edit"):
+            return
+        self.search_edit.setPlaceholderText(i18n.t("tor.search_placeholder"))
+        self.btn_columns.setText(i18n.t("tor.columns_button"))
+        self._rebuild_status_combo()
+        for column, action in self._column_actions:
+            action.setText(i18n.t(COLUMNS[column]))
+
+    def _show_context_menu(self, pos) -> None:
+        """UI-03: контекстные действия по строке таблицы."""
+        index = self.table.indexAt(pos)
+        if not index.isValid():
+            return
+        self._on_select(index)
+        entry = self._entry_at_view_index(index)
+        if entry is None:
+            return
+        menu = QMenu(self)
+        menu.addAction(i18n.t("tor.ctx.chat"), self._open_chat)
+        if entry.status == ModelStatus.PAUSED:
+            menu.addAction(i18n.t("tor.ctx.resume"), self.resume)
+        else:
+            menu.addAction(i18n.t("tor.ctx.pause"), self.pause)
+        menu.addAction(i18n.t("tor.ctx.verify"), self.reverify)
+        menu.addAction(i18n.t("tor.ctx.seed"), self.seed_from_cache)
+        menu.addAction(i18n.t("tor.ctx.publish"), self.publish)
+        menu.addSeparator()
+        open_folder = menu.addAction(i18n.t("tor.ctx.open_folder"))
+        folder = Path(entry.path) if entry.path else None
+        open_folder.setEnabled(bool(folder and folder.exists()))
+        if folder is not None and folder.exists():
+            open_folder.triggered.connect(
+                lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
+            )
+        magnet_action = menu.addAction(i18n.t("tor.ctx.copy_magnet"))
+        magnet_action.setEnabled(bool(entry.manifest.magnet))
+        if entry.manifest.magnet:
+            magnet_action.triggered.connect(
+                lambda: QApplication.clipboard().setText(entry.manifest.magnet)  # type: ignore[union-attr]
+            )
+        id_action = menu.addAction(i18n.t("tor.ctx.copy_id"))
+        id_action.triggered.connect(lambda: QApplication.clipboard().setText(entry.id))  # type: ignore[union-attr]
+        menu.addSeparator()
+        menu.addAction(i18n.t("tor.ctx.remove"), self.remove)
+        menu.exec(self.table.viewport().mapToGlobal(pos))
+
     def _on_select(self, index: QModelIndex) -> None:
-        entry = self.model.entry_at(index.row())
+        entry = self._entry_at_view_index(index)
         self._selected = entry.id if entry else None
         if entry:
             self.service.set_selected_release(entry.id)

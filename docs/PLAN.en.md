@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.30 · 2026-12-10
+**Plan version:** 1.31 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -223,7 +223,7 @@ the updated KV. The demo imitation stays only in `demo` and is never disguised a
 |---|---|---|---|
 | UI-01 | P1 | ✅ RU/EN localisation without restart: `ui/i18n.py` dictionary (key parity tested), `Settings.ui_language`, settings switch; main window, all views, all dialogs, tables, status bar, size/time units and model statuses migrated; remaining Russian strings are docstrings/comments and service logs only | `ui/i18n.py` (new), `ui/`, `tests/` |
 | UI-02 | P1 | Import wizard: steps, progress, speed, ETA, pause, cancel, retry | `ui/dialogs.py`, `service.py` |
-| UI-03 | P1 | Release table: search, filters, sorting, column choice, context menu | `ui/torrents_view.py` |
+| UI-03 | P1 | ✅ Release table: search by name/ID/license/infohash, status filter, sorting on any column (numeric keys), column visibility choice, context menu (chat/pause/resume/verify/seed/publish/open folder/copy magnet and ID/delete) | `ui/torrents_view.py`, `tests/` |
 | UI-04 | P1 | Details: real data, empty states, "open folder", "recheck" | `ui/details_panel.py` |
 | UI-05 | P1 | Chat: readiness, error banners, retry, edit, drag&drop | `ui/chat_view.py` |
 | UI-06 | P1 | Settings: groups, search, validation, reset, import/export | `ui/settings_view.py` |
@@ -518,3 +518,4 @@ file and a URL on a real model.
 | 1.28 | 2026-12-10 | UI-01 ✅: chat body and settings migrated, localisation complete (switch without restart) |
 | 1.29 | 2026-12-10 | UI-10 ✅: dark/light/system theme applied without restart; `ThemeTests` + smoke |
 | 1.30 | 2026-12-10 | UI-11 ✅: toasts and error centre with status-bar badge; `ToastLogTests` + smoke |
+| 1.31 | 2026-12-10 | UI-03 ✅: torrent table search/filter/sort/columns/context menu; `TorrentFilterTests` + smoke |

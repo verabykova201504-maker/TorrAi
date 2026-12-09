@@ -14,6 +14,9 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Torrent table tools (UI-03): live search, status filter, numeric column
+  sorting, column visibility menu and a row context menu (chat, pause/resume,
+  verify, seed, publish, open folder, copy magnet/ID, delete).
 - Toasts and error centre (UI-11): overlay toasts with auto-dismiss, a 100-entry
   error log dialog (copy/clear) and a status-bar badge; wired into import,
   bundle, seeding, publishing and reverify flows.

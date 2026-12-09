@@ -66,6 +66,20 @@ def main() -> int:
     assert error_dialog.error_list.count() >= 1
     assert "SmokeText" in error_dialog.copy_text()
     error_dialog.close()
+    # UI-03: поиск и фильтр по статусу в таблице торрентов.
+    window.torrents.search_edit.setText("zzz-no-match")
+    app.processEvents()
+    assert window.torrents.proxy.rowCount() == 0, window.torrents.proxy.rowCount()
+    window.torrents.search_edit.clear()
+    app.processEvents()
+    assert window.torrents.proxy.rowCount() >= 1, window.torrents.proxy.rowCount()
+    ready_index = window.torrents.status_combo.findData("READY")
+    assert ready_index >= 0
+    window.torrents.status_combo.setCurrentIndex(ready_index)
+    app.processEvents()
+    assert window.torrents.status_combo.currentData() == "READY"
+    window.torrents.status_combo.setCurrentIndex(0)
+    app.processEvents()
     _i18n.set_language("ru")
     app.processEvents()
     assert window.tabs.tabText(0) == "Торренты"

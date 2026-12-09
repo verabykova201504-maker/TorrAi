@@ -7882,6 +7882,55 @@ class ToastLogTests(unittest.TestCase):
         self.assertIn("Проверка: плохой кусок", line)
 
 
+class TorrentFilterTests(unittest.TestCase):
+    """UI-03: поиск/фильтр по статусу и числовые ключи сортировки таблицы."""
+
+    @staticmethod
+    def _entry(name: str, status, **kwargs):
+        from types import SimpleNamespace
+
+        manifest = SimpleNamespace(name=name, license="MIT", infohash="ab" * 20)
+        return SimpleNamespace(
+            id=f"rel/{name}",
+            manifest=manifest,
+            status=status,
+            progress=kwargs.get("progress", 0.0),
+            layers_ready=2,
+            dl_speed=kwargs.get("dl_speed", 0.0),
+            ul_speed=0.0,
+            seeds=0,
+            peers=0,
+            eta=-1,
+            priority=5,
+            health="ok",
+            total_size=0,
+        )
+
+    def test_matches_filter_text_and_status(self) -> None:
+        from torr_ai.core.models import ModelStatus
+        from torr_ai.ui.torrents_view import entry_matches_filter
+
+        entry = self._entry("TinyLlama", ModelStatus.READY)
+        self.assertTrue(entry_matches_filter(entry, "tiny"))
+        self.assertTrue(entry_matches_filter(entry, "MIT"))
+        self.assertTrue(entry_matches_filter(entry, ""))
+        self.assertFalse(entry_matches_filter(entry, "zzz"))
+        self.assertTrue(entry_matches_filter(entry, "", "READY"))
+        self.assertFalse(entry_matches_filter(entry, "", "PARTIAL"))
+
+    def test_sort_keys_are_numeric(self) -> None:
+        from torr_ai.core.models import ModelStatus
+        from torr_ai.ui.torrents_view import torrent_sort_key
+
+        small = self._entry("b", ModelStatus.READY, dl_speed=10.0)
+        small.manifest.total_size = 100
+        big = self._entry("a", ModelStatus.PARTIAL, dl_speed=2.0)
+        big.manifest.total_size = 1000
+        self.assertLess(torrent_sort_key(small, 1), torrent_sort_key(big, 1))
+        self.assertGreater(torrent_sort_key(small, 4), torrent_sort_key(big, 4))
+        self.assertLess(torrent_sort_key(big, 0), torrent_sort_key(small, 0))
+
+
 if __name__ == "__main__":
     unittest.main()
 
