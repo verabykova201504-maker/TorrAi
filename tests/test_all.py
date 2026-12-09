@@ -6627,6 +6627,80 @@ class LlamaServerRuntimeTests(unittest.TestCase):
             self.assertLess(time.monotonic() - started, 10.0)
             self.assertIn("health-check", manager.last_error)
 
+    def test_auto_restart_off_starts_once(self) -> None:
+        from torr_ai.inference import adapters as adapters_module
+        from torr_ai.inference.adapters import RuntimeManager
+
+        captured: list = []
+        with tempfile.TemporaryDirectory() as tmp:
+            model = Path(tmp) / "model.gguf"
+            model.write_bytes(b"GGUF")
+            manager = RuntimeManager(self._settings(tmp, 9, timeout=1.0))
+            with mock.patch.object(
+                adapters_module.subprocess,
+                "Popen",
+                self._fake_process_class(alive=False, capture=captured),
+            ):
+                self.assertFalse(manager.ensure(str(model)))
+            self.assertEqual(len(captured), 1)
+            self.assertEqual(manager.restarts, 0)
+
+    def test_auto_restart_retries_once_and_succeeds(self) -> None:
+        from torr_ai.inference import adapters as adapters_module
+        from torr_ai.inference.adapters import RuntimeManager
+
+        server, _state = self._health_server()
+        captured: list = []
+        dead = self._fake_process_class(alive=False, capture=captured)
+        alive = self._fake_process_class(alive=True, capture=captured)
+        factory = [dead, alive]
+
+        def popen_factory(*args, **kwargs):
+            return factory.pop(0)(*args, **kwargs)
+
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                model = Path(tmp) / "model.gguf"
+                model.write_bytes(b"GGUF")
+                settings = self._settings(
+                    tmp, server.server_address[1], llama_auto_restart=True
+                )
+                manager = RuntimeManager(settings)
+                with mock.patch.object(adapters_module.subprocess, "Popen", popen_factory):
+                    self.assertTrue(manager.ensure(str(model)), manager.last_error)
+                    self.assertEqual(len(captured), 2)
+                    self.assertEqual(manager.restarts, 1)
+                    self.assertTrue(manager.active)
+                    manager.stop()
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_restart_replaces_process(self) -> None:
+        from torr_ai.inference import adapters as adapters_module
+        from torr_ai.inference.adapters import RuntimeManager
+
+        server, _state = self._health_server()
+        captured: list = []
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                model = Path(tmp) / "model.gguf"
+                model.write_bytes(b"GGUF")
+                manager = RuntimeManager(self._settings(tmp, server.server_address[1]))
+                with mock.patch.object(
+                    adapters_module.subprocess,
+                    "Popen",
+                    self._fake_process_class(alive=True, capture=captured),
+                ):
+                    self.assertTrue(manager.ensure(str(model)), manager.last_error)
+                    self.assertTrue(manager.restart(str(model)))
+                    self.assertEqual(len(captured), 2)
+                    self.assertTrue(manager.active)
+                    manager.stop()
+        finally:
+            server.shutdown()
+            server.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

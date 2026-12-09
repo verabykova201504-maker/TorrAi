@@ -415,6 +415,7 @@ class Settings:
     llama_server_args: str = "-c 8192 -ngl 99"
     llama_port: int = 8081
     llama_health_timeout_s: float = 30.0  # INFER-01: ожидание GET /health после запуска
+    llama_auto_restart: bool = False  # INFER-02: один повторный запуск при crash/timeout
     # Точная настройка GPU. -1 = авто (по профилю/VRAM).
     gpu_device: int = -1
     gpu_layers: int = -1

@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.9 · 2026-12-10
+**Plan version:** 1.10 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -189,7 +189,7 @@ The prototype is "fully working" only when all of the following hold.
 | ID | P | Task and acceptance criterion | Files |
 |---|---|---|---|
 | INFER-01 | P1 | ✅ `llama-server`: start with settings args (`-m/--host/--port`, GPU override), `GET /health` polling until `llama_health_timeout_s` (503 = loading), port as `Settings.llama_port` field, stdout/stderr to `logs/llama-server.log` with last-line tail in early-exit errors, terminate/kill stop and unhealthy-active restart; process stopped on health timeout | `inference/adapters.py`, `core/models.py`, `tests/` |
-| INFER-02 | P1 | `llama-server`: crash/timeout → clear error, optional auto-restart | `inference/adapters.py`, `ui/` |
+| INFER-02 | P1 | ✅ `llama-server`: crash/timeout yields clear errors (early exit with log tail, timeout with port/log path, refused connection in stream with a log hint); `llama_auto_restart` flag enables one retry, `restarts` counter, public `restart()`; unhealthy active process restarted by `ensure()` | `inference/adapters.py`, `core/models.py`, `tests/` |
 | INFER-03 | P1 | `openai`: self-loop guard, timeouts, retry, model list, modalities | `inference/adapters.py` |
 | INFER-04 | P1 | `demo`: explicit "diagnostic" label, never passed off as a real answer | `inference/adapters.py`, `ui/chat_view.py` |
 | INFER-05 | P1 | Streaming: Stop, cancel, final chunk, first-token and tok/s metrics | `gateway.py`, `api.py`, `chat_view.py` |
@@ -497,3 +497,4 @@ file and a URL on a real model.
 | 1.7 | 2026-12-10 | MODEL-07 ✅: publish consent gate, license in `can_seed`, read-only fallback copies, runtime upload limit; `SeedingGateTests` |
 | 1.8 | 2026-12-10 | MODEL-08 ✅: catalog dedupe by infohash, manifest.json import/export with signature gate; `CatalogDedupeTests` |
 | 1.9 | 2026-12-10 | INFER-01 ✅: llama-server health check/logs/port/args, early exit with log tail; `LlamaServerRuntimeTests` |
+| 1.10 | 2026-12-10 | INFER-02 ✅: clear crash/timeout errors, optional `llama_auto_restart`, `restart()`; `LlamaServerRuntimeTests` |

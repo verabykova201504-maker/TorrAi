@@ -14,6 +14,9 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- llama-server crash handling (INFER-02): clearer crash/timeout/refused-connection
+  errors, optional one-shot auto-restart (`llama_auto_restart`), `restart()` and a
+  restart counter.
 - llama-server runtime lifecycle (INFER-01): `/health` polling with configurable
   timeout/port, process logs in `logs/llama-server.log`, early-exit errors carry the
   last log line, and unhealthy processes are stopped/restarted. Covered by

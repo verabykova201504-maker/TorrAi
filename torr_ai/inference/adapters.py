@@ -418,11 +418,19 @@ class OpenAICompatAdapter(BaseAdapter):
                         yield GenerationChunk(text=str(delta))
         except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError, ValueError) as exc:
             hint = ""
-            if "timed out" in str(exc).lower():
+            lowered = str(exc).lower()
+            if "timed out" in lowered:
                 hint = (
                     f" (ожидание {self._timeout(settings):.0f} с до {self._url('chat/completions')}; "
                     "проверьте, что сервер запущен, модель загружена, Base URL/имя модели верны, "
                     "или увеличьте «Таймаут рантайма» в дополнительных настройках)"
+                )
+            elif "refused" in lowered or "connection reset" in lowered or "10061" in lowered or "10054" in lowered:
+                log_hint = "logs/llama-server.log" if settings.inference_mode == "llama-server" else "лог рантайма"
+                hint = (
+                    " (рантайм недоступен: сервер остановлен, упал или порт занят другим процессом; "
+                    f"в режиме llama-server смотрите {log_hint} — следующая генерация попытается "
+                    "перезапустить его через ensure())"
                 )
             yield GenerationChunk(text=f"\n[ошибка рантайма: {exc}{hint}]", done=True)
             return
@@ -612,6 +620,7 @@ class RuntimeManager:
         self.settings = settings
         self.process: subprocess.Popen | None = None
         self.last_error = ""
+        self.restarts = 0
         self._model_path = ""
 
     @property
@@ -673,6 +682,7 @@ class RuntimeManager:
                 return True
             if self.active:
                 self.last_error = "R4: llama-server не отвечает на /health — перезапуск"
+                self.restarts += 1
                 self.stop()
         if self.active and requested and requested != self._model_path:
             self.stop()
@@ -687,6 +697,21 @@ class RuntimeManager:
         if not model_file.exists():
             self.last_error = f"R4: файл модели не найден: {model}"
             return False
+        attempts = 2 if bool(getattr(self.settings, "llama_auto_restart", False)) else 1
+        for attempt in range(attempts):
+            if attempt:
+                self.restarts += 1
+            if self._start_once(model_file):
+                return True
+            self.stop()
+        return False
+
+    def restart(self, model_path: str = "") -> bool:
+        """INFER-02: явный перезапуск рантайма (crash/timeout после генерации)."""
+        self.stop()
+        return self.ensure(model_path)
+
+    def _start_once(self, model_file: Path) -> bool:
         port = self._port
         log_handle = None
         try:
