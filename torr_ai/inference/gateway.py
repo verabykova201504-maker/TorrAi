@@ -141,6 +141,31 @@ class ChatGateway:
         self.settings.inference_mode = mode
         self._configure_adapter()
 
+    @staticmethod
+    def _model_path_for(entry: TorrentEntry | None) -> str:
+        """Путь к основному GGUF-файлу релиза для локального рантайма."""
+        if entry is None or not entry.path:
+            return ""
+        root = Path(entry.path)
+        candidates: list[Path] = []
+        for info in getattr(entry.manifest, "files", []) or []:
+            name = str(getattr(info, "path", "") or "")
+            if not name:
+                continue
+            candidate = root / name
+            if candidate.suffix.lower() == ".gguf":
+                candidates.append(candidate)
+            elif not candidates:
+                candidates.append(candidate)
+        if not candidates and root.is_file():
+            candidates = [root]
+        if not candidates and root.is_dir():
+            candidates = sorted(root.rglob("*.gguf"))
+        for candidate in candidates:
+            if candidate.exists():
+                return str(candidate)
+        return str(candidates[0]) if candidates else ""
+
     @property
     def mode_label(self) -> str:
         return {"demo": "демо-генератор", "openai": "OpenAI-совместимый API", "llama-server": "llama-server", "distributed": "распределённый RPC"}.get(
@@ -251,7 +276,12 @@ class ChatGateway:
                 route = plan.route if plan else []
                 for item in attachments or []:
                     item.ensure_saved(self._media_dir())
-                if not self.runtime.ensure():
+                model_path = (
+                    self._model_path_for(entry)
+                    if self.settings.inference_mode == "llama-server"
+                    else ""
+                )
+                if not self.runtime.ensure(model_path):
                     emit(GenerationChunk(text=f"[{self.runtime.last_error}]", done=True))
                     handle.cancel_event.set()
                     return

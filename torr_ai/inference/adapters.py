@@ -144,19 +144,22 @@ class DemoAdapter(BaseAdapter):
     def _answer(prompt: str) -> str:
         text = prompt.strip()
         if not text:
-            return "Привет! Я TorrAi. Задай вопрос, и я отвечу, используя модель из торрент-сети."
+            return (
+                "[Демо-режим] Это не ответ реальной модели. "
+                "Для обычной генерации переключите режим на llama-server или OpenAI-совместимый API в настройках."
+            )
         if "?" in text or text.endswith("?"):
             return (
-                "Коротко: я работаю с моделью, загруженной через распределённую сеть. "
-                "Слои модели разбиты на куски, как в торренте: часть хранится локально, "
-                "часть может держать соседний узел. Пока все критические слои доступны, "
-                "генерация идёт потоково, и в панели видно, какой узел обработал каждый диапазон. "
-                "Если узел исчезнет, генерация остановится, а не вернёт искажённый ответ."
+                "[Демо-режим] Это диагностический ответ, а не ответ реальной языковой модели. "
+                "Модель/маршрут проверены, но чтобы получить настоящий ответ на «"
+                f"{text[:70]}», переключите режим инференса на llama-server "
+                "(локальный GGUF через llama.cpp) или OpenAI-совместимый API (Ollama/LM Studio) в настройках."
             )
         return (
-            "Принял. Я собрал ответ по локальной модели из торрент-релиза: "
-            f"запрос «{text[:70]}» обработан с распределёнными слоями. "
-            "Можешь открыть вкладку «Инференс», чтобы увидеть маршрут слоёв и скорость в токенах в секунду."
+            "[Демо-режим] Это диагностический ответ, а не ответ реальной языковой модели. "
+            f"Запрос «{text[:70]}» прошёл через проверку маршрута/слоёв, но текст сгенерирован заглушкой. "
+            "Для нормальной генерации откройте Настройки и выберите режим llama-server "
+            "(нужен llama-server и путь к GGUF) или OpenAI-совместимый API (например Ollama)."
         )
 
 
@@ -530,7 +533,7 @@ class DistributedAdapter(BaseAdapter):
 
         digest = hashlib.sha256(json.dumps(activation).encode("utf-8")).hexdigest()[:12]
         answer = (
-            f"KV-окно {window}. Распределённый forward: "
+            f"KV-окно {window}. Распределённый forward (прототип протокола, без реальных весов LLM): "
             f"{len(plan.local_layers)} слоёв локально, {len(plan.remote_layers)} через RPC. "
             f"Контрольная сумма активации {digest}. " + DemoAdapter._answer(prompt)
         )
@@ -608,21 +611,42 @@ class RuntimeManager:
         self.settings = settings
         self.process: subprocess.Popen | None = None
         self.last_error = ""
+        self._model_path = ""
 
     @property
     def active(self) -> bool:
         return self.process is not None and self.process.poll() is None
 
-    def ensure(self) -> bool:
+    def ensure(self, model_path: str = "") -> bool:
         if self.settings.inference_mode != "llama-server":
             return True
-        if self.active:
+        requested = str(model_path or "").strip()
+        if self.active and (not requested or requested == self._model_path):
             return True
+        if self.active and requested and requested != self._model_path:
+            self.stop()
         if not self.settings.llama_server_path:
             self.last_error = "R4: не указан путь к llama-server"
             return False
+        model = requested or self._model_path
+        if not model:
+            self.last_error = "R4: не выбран GGUF-файл модели для llama-server"
+            return False
+        model_file = Path(model)
+        if not model_file.exists():
+            self.last_error = f"R4: файл модели не найден: {model}"
+            return False
+        port = int(getattr(self.settings, "llama_port", 8081) or 8081)
         try:
-            args = [self.settings.llama_server_path, "-m", self.settings.model_cache, "--host", self.settings.api_host, "--port", str(self.settings.api_port)]
+            args = [
+                self.settings.llama_server_path,
+                "-m",
+                str(model_file),
+                "--host",
+                self.settings.api_host,
+                "--port",
+                str(port),
+            ]
             gpu_override = (
                 int(getattr(self.settings, "gpu_layers", -1)) >= 0
                 or int(getattr(self.settings, "gpu_device", -1)) >= 0
@@ -636,8 +660,13 @@ class RuntimeManager:
             else:
                 args += self.settings.llama_server_args.split()
             self.process = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self._model_path = str(model_file)
             time.sleep(0.8)
-            return self.active
+            if not self.active:
+                self.last_error = "R4: llama-server завершился сразу после запуска"
+                return False
+            self.last_error = ""
+            return True
         except OSError as exc:
             self.last_error = str(exc)
             return False

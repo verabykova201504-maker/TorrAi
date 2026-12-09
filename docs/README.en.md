@@ -87,8 +87,7 @@ percent: such a model can be selected, but the input field and send button stay 
 download is complete and verified, and chat shows the reason. In llama-server mode you need a path
 to the server binary; in local API mode you need an address and model name. These modes do not
 depend on torrent release progress. While the required model is not available, the input field and
-send button are disabled and chat explains the reason and the next step. Only a connected OpenAI-compatible server or distributed mode with real GGUF weights returns
-a real answer; otherwise chat text is a diagnostic stub, not a model reply.
+send button are disabled and chat explains the reason and the next step. A real text answer comes from a connected OpenAI-compatible server (for example Ollama/LM Studio) or from llama-server mode with a configured `llama-server` path and a local GGUF. The demo and distributed-RPC modes currently show a diagnostic stub/protocol check, not a real LLM answer; the chat marks this explicitly.
 
 Chat generation parameters use a compact table ("name · Auto · control · value"): temperature, diversity (Top-P), answer length, context memory, and seed each have an **Auto** checkbox. Auto is enabled by default — the slider is hidden and the value is calculated and applied automatically (temperature 0.7, Top-P 0.9, answer length up to 512 tokens depending on context, context chosen from RAM and the resource profile, random seed). Each parameter's description lives in its tooltip; clear **Auto** to reveal the slider and set it manually.
 

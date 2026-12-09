@@ -388,6 +388,7 @@ class Settings:
     api_enabled: bool = True
     api_port: int = 8080
     api_host: str = "127.0.0.1"
+    llama_port: int = 8081
     inference_mode: str = "demo"  # demo | distributed | openai | llama-server
     inference_base_url: str = "http://127.0.0.1:11434/v1"
     inference_model: str = "llama3"
