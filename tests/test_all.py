@@ -7019,6 +7019,74 @@ class UnifiedErrorTests(unittest.TestCase):
         self.assertEqual(chunks[0].error_code, "runtime_http_400")
 
 
+class GgufKernelFallbackTests(unittest.TestCase):
+    """INFER-07: mmap-чтение, поддерживаемые кванты, fallback с предупреждением."""
+
+    def test_supported_dtype_gate(self) -> None:
+        from torr_ai.inference.gguf import DT_F32, DT_Q4_K, is_supported_dtype
+
+        self.assertTrue(is_supported_dtype(DT_F32))
+        self.assertTrue(is_supported_dtype(DT_Q4_K))
+        self.assertFalse(is_supported_dtype(999))
+
+    def test_tensor_reads_via_mmap_and_close_is_idempotent(self) -> None:
+        from torr_ai.inference.gguf import GgufFile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "tiny.gguf"
+            write_tiny_gguf(path)
+            gguf = GgufFile(path)
+            try:
+                first = gguf.tensor("tok_embeddings.weight")
+                second = gguf.tensor("tok_embeddings.weight")
+                self.assertEqual(first.shape, second.shape)
+                self.assertTrue(bool((first == second).all()))
+            finally:
+                gguf.close()
+                gguf.close()
+
+    def test_unsupported_tensor_type_raises(self) -> None:
+        from torr_ai.inference.gguf import GgufFile, UnsupportedTensorType
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "odd.gguf"
+            write_single_tensor_gguf(path, "x.weight", (2,), 999, b"\0" * 8)
+            gguf = GgufFile(path)
+            try:
+                with self.assertRaises(UnsupportedTensorType):
+                    gguf.tensor("x.weight")
+            finally:
+                gguf.close()
+
+    def test_kernel_supports_rejects_unsupported_layer_dtypes(self) -> None:
+        from torr_ai.inference.gguf import GGUFLayerKernel
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "odd-blk.gguf"
+            write_single_tensor_gguf(
+                path, "blk.0.attn_q.weight", (4, 4), 999, b"\0" * 64
+            )
+            layers = [LayerInfo(0, "blk.0.attn_q.weight", 64, 0, 0)]
+            kernel = GGUFLayerKernel(path, layers)
+            try:
+                self.assertFalse(kernel.supports(0))
+            finally:
+                kernel.close()
+
+    def test_ensure_layer_kernel_warns_and_falls_back(self) -> None:
+        from torr_ai.inference.node import clear_layer_kernels, ensure_layer_kernel
+
+        clear_layer_kernels()
+        with tempfile.TemporaryDirectory() as tmp:
+            layers = [LayerInfo(0, "blk.0.attn_q.weight", 64, 0, 0)]
+            with self.assertLogs("torr_ai.inference.node", level="WARNING") as logs:
+                result = ensure_layer_kernel(
+                    "test/missing-kernel", str(Path(tmp) / "absent.gguf"), layers
+                )
+            self.assertIsNone(result)
+            self.assertTrue(any("falling back" in line for line in logs.output))
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -8,6 +8,7 @@ Attention supports RoPE, grouped-query attention and separate K/V caches
 from __future__ import annotations
 
 import math
+import mmap
 import re
 import struct
 from dataclasses import dataclass
@@ -37,6 +38,12 @@ BLOCK_WEIGHTS = 32
 # Суперблоки K-квантов содержат 256 весов; размеры структур из ggml-common.h.
 K_BLOCK_BYTES = {DT_Q4_K: 144, DT_Q5_K: 176, DT_Q6_K: 210}
 K_BLOCK_WEIGHTS = 256
+SUPPORTED_DTYPES = frozenset(ITEMSIZE) | frozenset(BLOCK_BYTES) | frozenset(K_BLOCK_BYTES)
+
+
+def is_supported_dtype(dtype: int) -> bool:
+    """INFER-07: типы тензоров, которые ядро умеет деквантизировать."""
+    return int(dtype) in SUPPORTED_DTYPES
 
 
 class UnsupportedTensorType(Exception):
@@ -65,6 +72,8 @@ class GgufFile:
         self.path = Path(path)
         self.metadata: dict[str, object] = {}
         self.tensors: dict[str, GgufTensor] = {}
+        self._mm = None
+        self._mm_handle = None
         with open(self.path, "rb") as fh:
             if fh.read(4) != b"GGUF":
                 raise ValueError("не GGUF файл")
@@ -88,6 +97,31 @@ class GgufFile:
             for name, dims, dtype, offset in raw_tensors:
                 self.tensors[name] = GgufTensor(name, dims, dtype, offset)
 
+    def _read_bytes(self, offset: int, size: int) -> bytes:
+        """INFER-07: байты тензора через mmap (вся модель в память не грузится).
+
+        Массив открывается на каждый вызов и сразу закрывается: постоянного
+        mapping нет, поэтому Windows не блокирует удаление/перезапись файла
+        кэша, пока жив объект. Если mmap недоступен (пустой файл) — обычный
+        seek/read; возвращается копия среза.
+        """
+        with open(self.path, "rb") as fh:
+            try:
+                mapping = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
+            except (OSError, ValueError):
+                fh.seek(offset)
+                return fh.read(size)
+            try:
+                return bytes(mapping[offset : offset + size])
+            finally:
+                mapping.close()
+
+    def close(self) -> None:
+        # Постоянных хэндлов нет (mmap открывается per-call) — метод для
+        # совместимости с владельцами ядра (register/ensure закрывают старое).
+        self._mm = None
+        self._mm_handle = None
+
     def tensor(self, name: str):
         """Return one tensor as float32 ndarray; never materializes the whole model."""
         if np is None:
@@ -108,9 +142,7 @@ class GgufFile:
                 f"тип {info.dtype} тензора {name} пока не поддерживается "
                 "(доступны F32/F16/BF16/Q4_0/Q8_0/Q4_K/Q5_K/Q6_K)"
             )
-        with open(self.path, "rb") as fh:
-            fh.seek(self.data_offset + info.offset)
-            raw = fh.read(size)
+        raw = self._read_bytes(self.data_offset + info.offset, size)
         if len(raw) != size:
             raise ValueError(f"тензор {name} обрезан")
         if info.dtype in BLOCK_BYTES or info.dtype in K_BLOCK_BYTES:
@@ -236,13 +268,37 @@ class GGUFLayerKernel:
             return False
         if index in self._prefixes:
             prefix = self._prefixes[index]
-            return any(name.startswith(prefix) for name in self.file.tensors)
+            tensors = [
+                tensor
+                for name, tensor in self.file.tensors.items()
+                if name.startswith(prefix)
+            ]
+            # INFER-07: слой поддерживается только если все его тензоры
+            # деквантизируются; иначе вызывающий код уйдёт в stub-fallback.
+            return bool(tensors) and all(
+                is_supported_dtype(tensor.dtype) for tensor in tensors
+            )
         name = self.layers[index].name.lower() if index < len(self.layers) else ""
         if "embed" in name:
-            return any("embed" in key.lower() for key in self.file.tensors)
-        if "output" in name or "lm_head" in name:
-            return any("output" in key.lower() or "lm_head" in key.lower() for key in self.file.tensors)
-        return False
+            candidates = ("token_embd.weight", "tok_embeddings.weight", "embeddings.weight")
+        elif "output" in name or "lm_head" in name:
+            candidates = ("output.weight", "lm_head.weight")
+        else:
+            return False
+        key = next((c for c in candidates if c in self.file.tensors), None)
+        if key is None:
+            key = next(
+                (
+                    tensor_name
+                    for tensor_name in self.file.tensors
+                    if ("embed" in tensor_name.lower() if "embed" in name else "output" in tensor_name.lower() or "lm_head" in tensor_name.lower())
+                ),
+                None,
+            )
+        return key is not None and is_supported_dtype(self.file.tensors[key].dtype)
+
+    def close(self) -> None:
+        self.file.close()
 
     @staticmethod
     def _as_kv(kv, window: int) -> dict[str, list[list[float]]]:

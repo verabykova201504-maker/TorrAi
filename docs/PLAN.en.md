@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.14 · 2026-12-10
+**Plan version:** 1.15 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -194,7 +194,7 @@ The prototype is "fully working" only when all of the following hold.
 | INFER-04 | P1 | ✅ `demo`: answer text always starts with "[Демо-режим]… not a real model answer"; `GenerationStats.demo=True` for demo and distributed (demo text) adapters, "· демо (не модель)" UI note, `demo` field in non-streaming API responses | `inference/adapters.py`, `ui/chat_view.py`, `inference/api.py`, `tests/` |
 | INFER-05 | P1 | ✅ Streaming: Stop/cancel in every adapter ends with a final chunk carrying metrics (demo/distributed prefill cancel no longer bare-returns; OpenAI yields final stats after break); TTFT and tok/s in final stats | `gateway.py`, `api.py`, `chat_view.py`, `inference/adapters.py`, `tests/` |
 | INFER-06 | P1 | ✅ Errors: `GenerationChunk.error/error_code` (`runtime_timeout`, `runtime_unavailable`, `runtime_http_<code>`, `layer_rpc_error`, `model_not_ready`, `route_lost`, `inference_error`…), hints in text, chat "↻ Повторить" retry button, `error{code,message}` in SSE API | `inference/`, `ui/chat_view.py`, `tests/` |
-| INFER-07 | P1 | GGUF kernel: supported quants, mmap, careful logged fallback | `inference/gguf.py`, `node.py` |
+| INFER-07 | P1 | ✅ GGUF kernel: `SUPPORTED_DTYPES`/`is_supported_dtype` (F32/F16/BF16/Q4_0/Q8_0/Q4_K/Q5_K/Q6_K), per-call mmap tensor reads with seek/read fallback, `supports()` requires supported dtypes for all layer tensors, `ensure_layer_kernel` logs a warning instead of silently swallowing failures into the stub | `inference/gguf.py`, `node.py`, `tests/` |
 | INFER-08 | P2 | GPU layer offload by VRAM (when a backend is available) | `inference/`, `core/autoconfig.py` |
 | INFER-09 | P2 | Multimodality: image/audio for OpenAI mode, size limits | `core/multimodal.py`, `inference/adapters.py` |
 
@@ -502,3 +502,4 @@ file and a URL on a real model.
 | 1.12 | 2026-12-10 | INFER-04 ✅: `GenerationStats.demo` + UI/API markers, demo never disguised as real; `DemoHonestyTests` |
 | 1.13 | 2026-12-10 | INFER-05 ✅: streaming cancel always ends with a final chunk and metrics; `StreamingCancelTests` |
 | 1.14 | 2026-12-10 | INFER-06 ✅: unified error format with codes, chat retry button, SSE errors; `UnifiedErrorTests` |
+| 1.15 | 2026-12-10 | INFER-07 ✅: mmap tensor reads, strict dtype gate in `supports()`, warning on stub fallback; `GgufKernelFallbackTests` |

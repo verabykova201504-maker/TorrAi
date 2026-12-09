@@ -11,6 +11,7 @@ import contextlib
 import hashlib
 import hmac
 import json
+import logging
 import math
 import threading
 import time
@@ -32,6 +33,8 @@ from ..trust.credits import (
 from ..trust.observer_key import node_id_for_pubkey
 from .gguf import GGUFLayerKernel
 from .tls import client_context, derive_certificate, server_context, tls_available
+
+_LOG = logging.getLogger(__name__)
 
 SYNTHETIC_MAGIC = b"TORRAI-LAYER-v1\n"
 MAX_SYNTHETIC_BYTES = 64 * 1024
@@ -180,6 +183,12 @@ _KERNELS: dict[str, GGUFLayerKernel] = {}
 
 def register_layer_kernel(release_id: str, kernel: GGUFLayerKernel) -> None:
     """Bind a real GGUF kernel to a release; missing layers still use the stub."""
+    old = _KERNELS.get(release_id)
+    if old is not None and old is not kernel:
+        try:
+            old.close()
+        except Exception:
+            pass
     _KERNELS[release_id] = kernel
 
 
@@ -197,10 +206,24 @@ def ensure_layer_kernel(release_id: str, path: str, layers: list[LayerInfo] | No
     try:
         kernel = GGUFLayerKernel(path, layers)
         if not any(kernel.supports(i) for i in range(len(layers or []))):
+            # INFER-07: аккуратный fallback с предупреждением, а не молча.
+            _LOG.warning(
+                "GGUF kernel for %s: no supported quantized layers in %s; "
+                "falling back to stub transform",
+                release_id,
+                path,
+            )
+            kernel.close()
             return None
         register_layer_kernel(release_id, kernel)
         return kernel
-    except Exception:
+    except Exception as exc:
+        _LOG.warning(
+            "GGUF kernel for %s unavailable (%s: %s); falling back to stub transform",
+            release_id,
+            type(exc).__name__,
+            exc,
+        )
         return None
 
 

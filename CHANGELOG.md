@@ -14,6 +14,9 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- GGUF kernel hardening (INFER-07): per-call mmap tensor reads, strict supported-
+  dtype gating in `supports()`, and logged warnings when falling back to the stub
+  transform instead of silently swallowing kernel load failures.
 - Unified generation errors (INFER-06): `GenerationChunk.error/error_code`
   (`runtime_timeout`, `runtime_unavailable`, `runtime_http_*`, …), a chat
   "↻ Повторить" retry button after errors, and SSE `error` objects in the API.
