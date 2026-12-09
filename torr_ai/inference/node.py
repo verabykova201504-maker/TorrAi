@@ -215,6 +215,17 @@ def ensure_layer_kernel(release_id: str, path: str, layers: list[LayerInfo] | No
             )
             kernel.close()
             return None
+        try:
+            # DIST-02: присутствующие embedding/output обязаны быть согласованными.
+            kernel.file.embedding_info()
+        except ValueError as exc:
+            _LOG.warning(
+                "GGUF kernel for %s rejected (%s); falling back to stub transform",
+                release_id,
+                exc,
+            )
+            kernel.close()
+            return None
         register_layer_kernel(release_id, kernel)
         return kernel
     except Exception as exc:

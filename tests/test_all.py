@@ -7173,6 +7173,86 @@ class GgufTokenizerTests(unittest.TestCase):
             self.assertIsNone(tokenizer_for_model(Path(tmp) / "absent.gguf"))
 
 
+class GgufEmbeddingTests(unittest.TestCase):
+    """DIST-02: эмбеддинги и LM-head из GGUF, проверки размерностей и dtype."""
+
+    @staticmethod
+    def _matrix(seed: int) -> list[float]:
+        return [round(((row * 3 + col + seed) % 7) / 7.0 - 0.3, 4) for row in range(4) for col in range(4)]
+
+    def test_embedding_info_and_vectors_on_tiny_gguf(self) -> None:
+        from torr_ai.inference.gguf import GGUFLayerKernel, GgufFile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "tiny.gguf"
+            write_tiny_gguf(path)
+            gguf = GgufFile(path)
+            try:
+                info = gguf.embedding_info(expected_vocab=4)
+            finally:
+                gguf.close()
+            self.assertEqual(info["embedding"]["name"], "tok_embeddings.weight")
+            self.assertEqual(info["output"]["name"], "output.weight")
+            self.assertFalse(info["tied_embeddings"])
+            self.assertEqual(info["hidden"], 4)
+            self.assertEqual(info["vocab"], 4)
+
+            kernel = GGUFLayerKernel(path, [])
+            try:
+                flat = self._matrix(1)
+                expected_col1 = [flat[row * 4 + 1] for row in range(4)]
+                self.assertEqual(kernel.embedding_vector(1), expected_col1)
+                with self.assertRaises(ValueError):
+                    kernel.embedding_vector(4)
+                out_flat = self._matrix(7)
+                expected_logits = [out_flat[row * 4 + 0] for row in range(4)]
+                self.assertEqual(kernel.logits([1.0, 0.0, 0.0, 0.0]), expected_logits)
+            finally:
+                kernel.close()
+
+    def test_embedding_info_rejects_hidden_mismatch(self) -> None:
+        from torr_ai.inference.gguf import GgufFile
+        from torr_ai.storage.cache import gguf_data_offset
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "mismatch.gguf"
+            header = bytearray(b"GGUF" + struct.pack("<I", 3) + struct.pack("<QQ", 2, 0))
+            for name, dims in (("tok_embeddings.weight", (4, 8)), ("output.weight", (16, 8))):
+                encoded = name.encode()
+                header.extend(struct.pack("<Q", len(encoded)) + encoded)
+                header.extend(struct.pack("<I", 2))
+                for dim in dims:
+                    header.extend(struct.pack("<Q", dim))
+                header.extend(struct.pack("<I", 0) + struct.pack("<Q", 0))
+            header.extend(b"\0" * (gguf_data_offset(len(header)) - len(header)))
+            path.write_bytes(bytes(header) + b"\0" * 64)
+            gguf = GgufFile(path)
+            try:
+                with self.assertRaises(ValueError):
+                    gguf.embedding_info()
+            finally:
+                gguf.close()
+
+    def test_ensure_layer_kernel_rejects_mismatched_embeddings(self) -> None:
+        from torr_ai.inference.node import clear_layer_kernels, ensure_layer_kernel
+        from torr_ai.storage.cache import gguf_data_offset
+
+        clear_layer_kernels()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "mismatch.gguf"
+            header = bytearray(b"GGUF" + struct.pack("<I", 3) + struct.pack("<QQ", 1, 0))
+            name = b"tok_embeddings.weight"
+            header.extend(struct.pack("<Q", len(name)) + name)
+            header.extend(struct.pack("<I", 2) + struct.pack("<Q", 4) + struct.pack("<Q", 8))
+            header.extend(struct.pack("<I", 999) + struct.pack("<Q", 0))  # неподдерживаемый dtype
+            header.extend(b"\0" * (gguf_data_offset(len(header)) - len(header)))
+            path.write_bytes(bytes(header) + b"\0" * 32)
+            layers = [LayerInfo(0, "tok_embeddings.weight", 32, 0, 0)]
+            with self.assertLogs("torr_ai.inference.node", level="WARNING"):
+                result = ensure_layer_kernel("test/bad-embedding", str(path), layers)
+            self.assertIsNone(result)
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -14,6 +14,9 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- GGUF embeddings and LM head (DIST-02): `embedding_info` validation (shapes,
+  dtypes, tied embeddings, vocab expectations), `embedding_vector`/`logits` on
+  the layer kernel, and registration-time rejection of mismatched tensors.
 - GGUF tokenizer (DIST-01): new `inference/tokenizer.py` loads vocab/merges/scores
   and special tokens from GGUF metadata, with byte-level BPE encode/decode and a
   SentencePiece fallback. Covered by `GgufTokenizerTests`.

@@ -65,6 +65,10 @@ class GgufTensor:
         return result
 
 
+EMBEDDING_TENSOR_NAMES = ("token_embd.weight", "tok_embeddings.weight", "embeddings.weight")
+OUTPUT_TENSOR_NAMES = ("output.weight", "lm_head.weight")
+
+
 class GgufFile:
     """Reads GGUF v3 header and individual tensors without loading the whole file."""
 
@@ -96,6 +100,65 @@ class GgufFile:
             self.data_offset = gguf_data_offset(fh.tell())
             for name, dims, dtype, offset in raw_tensors:
                 self.tensors[name] = GgufTensor(name, dims, dtype, offset)
+
+    def _find_tensor(self, names: tuple[str, ...]) -> str | None:
+        return next((name for name in names if name in self.tensors), None)
+
+    def embedding_info(self, expected_vocab: int | None = None) -> dict[str, object]:
+        """DIST-02: эмбеддинги и LM-head с проверкой размерностей и dtype.
+
+        Формат GGUF хранит dims как ``(hidden, vocab)`` (ne0, ne1) — в этой
+        кодовой базе ``tensor()`` возвращает массив той же формы. Отсутствующий
+        output-тензор означает tied embeddings. Присутствующие, но некорректные
+        тензоры (не 2D, неподдерживаемый dtype, рассогласованные hidden/vocab) —
+        ``ValueError``.
+        """
+        def describe(name: str | None, *, tied: bool = False) -> dict[str, object] | None:
+            if name is None:
+                return None
+            info = self.tensors[name]
+            if len(info.dims) != 2:
+                raise ValueError(f"тензор {name} должен быть двумерным, dims={info.dims}")
+            if not is_supported_dtype(info.dtype):
+                raise ValueError(
+                    f"dtype тензора {name} ({info.dtype}) не поддерживается ядром"
+                )
+            return {
+                "name": name,
+                "shape": list(info.dims),
+                "dtype": info.dtype,
+                "tied": tied,
+            }
+
+        emb_name = self._find_tensor(EMBEDDING_TENSOR_NAMES)
+        out_name = self._find_tensor(OUTPUT_TENSOR_NAMES)
+        tied = out_name is None and emb_name is not None
+        embedding = describe(emb_name)
+        output = describe(out_name or emb_name, tied=tied)
+        hidden = vocab = None
+        if embedding is not None:
+            hidden, vocab = embedding["shape"]  # type: ignore[misc]
+            if expected_vocab is not None and vocab != int(expected_vocab):
+                raise ValueError(
+                    f"размер словаря embedding ({vocab}) не совпадает с токенизатором ({expected_vocab})"
+                )
+        if embedding is not None and output is not None and not tied:
+            out_hidden, out_vocab = output["shape"]  # type: ignore[misc]
+            if out_hidden != hidden:
+                raise ValueError(
+                    f"hidden размер не совпадает: embedding {hidden}, output {out_hidden}"
+                )
+            if out_vocab != vocab:
+                raise ValueError(
+                    f"размер словаря не совпадает: embedding {vocab}, output {out_vocab}"
+                )
+        return {
+            "embedding": embedding,
+            "output": output,
+            "hidden": hidden,
+            "vocab": vocab,
+            "tied_embeddings": tied,
+        }
 
     def _read_bytes(self, offset: int, size: int) -> bytes:
         """INFER-07: байты тензора через mmap (вся модель в память не грузится).
@@ -299,6 +362,31 @@ class GGUFLayerKernel:
 
     def close(self) -> None:
         self.file.close()
+
+    def embedding_vector(self, token_id: int, dim: int | None = None) -> list[float]:
+        """DIST-02: вектор эмбеддинга токена (столбец матрицы ``(hidden, vocab)``)."""
+        name = self._pick(EMBEDDING_TENSOR_NAMES)
+        if name is None:
+            raise ValueError("в GGUF нет embedding-тензора")
+        weight = self.file.tensor(name)
+        if weight.ndim != 2:
+            raise ValueError(f"embedding-тензор {name} должен быть двумерным")
+        vocab = int(weight.shape[1])
+        if not (0 <= int(token_id) < vocab):
+            raise ValueError(f"token_id {token_id} вне словаря ({vocab})")
+        row = weight[:, int(token_id)]
+        fitted = self._fit(row, int(dim) if dim else int(row.size))
+        return [round(float(value), 6) for value in fitted]
+
+    def logits(self, hidden: list[float]) -> list[float]:
+        """DIST-02: логиты следующего токена через LM-head (или tied embedding)."""
+        name = self._pick(OUTPUT_TENSOR_NAMES) or self._pick(EMBEDDING_TENSOR_NAMES)
+        if name is None:
+            raise ValueError("в GGUF нет ни output/LM-head, ни embedding-тензора")
+        weight = self.file.tensor(name)
+        vector = np.asarray(hidden, dtype=np.float32)
+        result = self._matvec(weight, vector)
+        return [round(float(value), 6) for value in result]
 
     @staticmethod
     def _as_kv(kv, window: int) -> dict[str, list[list[float]]]:

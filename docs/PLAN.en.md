@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.16 · 2026-12-10
+**Plan version:** 1.17 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -207,7 +207,7 @@ the updated KV. The demo imitation stays only in `demo` and is never disguised a
 | ID | P | Task and acceptance criterion | Files |
 |---|---|---|---|
 | DIST-01 | P1 | ✅ Load the tokenizer from GGUF (`GgufTokenizer.from_gguf`: vocab, merges, scores, special/bos/eos/unk), byte-level BPE encode/decode with llama pre-tokenisation, SentencePiece fallback without merges, `tokenizer_for_model` | `inference/tokenizer.py` (new), `inference/gguf.py`, `tests/` |
-| DIST-02 | P1 | Embeddings and LM head from GGUF; size and quant checks | `inference/gguf.py`, `node.py` |
+| DIST-02 | P1 | ✅ Embeddings and LM head: `GgufFile.embedding_info` (2D/dtype/hidden/vocab checks, tied embeddings, expected vocab), `GGUFLayerKernel.embedding_vector/logits`, `ensure_layer_kernel` rejects mismatched embedding/output with a warning | `inference/gguf.py`, `node.py`, `tests/` |
 | DIST-03 | P1 | Sampler: temperature, top-p, top-k, repetition penalty, seed, stop | `inference/sampler.py` (new) |
 | DIST-04 | P1 | Real forward over layer ranges, token streaming | `inference/adapters.py`, `node.py`, `planner.py` |
 | DIST-05 | P1 | KV cache on the range owner, sliding window, SHA-256 checks | `inference/node.py` |
@@ -504,3 +504,4 @@ file and a URL on a real model.
 | 1.14 | 2026-12-10 | INFER-06 ✅: unified error format with codes, chat retry button, SSE errors; `UnifiedErrorTests` |
 | 1.15 | 2026-12-10 | INFER-07 ✅: mmap tensor reads, strict dtype gate in `supports()`, warning on stub fallback; `GgufKernelFallbackTests` |
 | 1.16 | 2026-12-10 | DIST-01 ✅: GGUF tokenizer (BPE + SentencePiece fallback, encode/decode, specials); `GgufTokenizerTests` |
+| 1.17 | 2026-12-10 | DIST-02 ✅: embedding_info/embedding_vector/logits with shape checks; `GgufEmbeddingTests` |
