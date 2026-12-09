@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.35 · 2026-12-10
+**Plan version:** 1.36 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -225,7 +225,7 @@ the updated KV. The demo imitation stays only in `demo` and is never disguised a
 | UI-02 | P1 | ✅ Import wizard: validated steps (MODEL-01), progress and speed in the download dialog, ETA and a Pause button added (`pause_cb` in service, worker pause flag), cancel and restart-after-error | `ui/dialogs.py`, `app/service.py`, `tests/` |
 | UI-03 | P1 | ✅ Release table: search by name/ID/license/infohash, status filter, sorting on any column (numeric keys), column visibility choice, context menu (chat/pause/resume/verify/seed/publish/open folder/copy magnet and ID/delete) | `ui/torrents_view.py`, `tests/` |
 | UI-04 | P1 | ✅ Details: real data (existing), "Open folder", "Re-verify" and "Heal" actions in the General tab, honest empty state without a selected release; also added the missing `DetailsPanel.set_entry` (called from import flow) | `ui/details_panel.py`, `tests/` |
-| UI-05 | P1 | Chat: readiness, error banners, retry, edit, drag&drop | `ui/chat_view.py` |
+| UI-05 | P1 | ✅ Chat: readiness and reason banners (existing), retry after errors (INFER-06), drag&drop attachments with extension-based typing and size limit, "Edit" button on user messages (prefills the input) | `ui/chat_view.py`, `tests/smoke_ui.py` |
 | UI-06 | P1 | ✅ Settings: groups (existing), search over labelled rows (hides non-matching form rows), save-time validation (llama-server path, HDD/SSD folders not files, web-seed URLs http(s) only), auto-reset (existing), JSON export/import without secrets (`mesh_secret` excluded and never overwritten by import, view tab rebuilt) | `ui/settings_view.py`, `tests/` |
 | UI-07 | P1 | Orchestrator: filters, route explanation, clone actions | `ui/orchestrator_view.py` |
 | UI-08 | P1 | Onboarding: resources, consent, folder, network, what will be downloaded | `ui/app.py`, `ui/dialogs.py` |
@@ -523,3 +523,4 @@ file and a URL on a real model.
 | 1.33 | 2026-12-10 | UI-06 ✅: settings search, path/URL validation, secret-free import/export; `SettingsExchangeTests` + smoke |
 | 1.34 | 2026-12-10 | UI-02 ✅: download pause/resume and ETA in the import wizard; pause_cb test in `ImportSourceTests` |
 | 1.35 | 2026-12-10 | UI-04 ✅: release-details actions, empty state, missing `set_entry` fix; smoke |
+| 1.36 | 2026-12-10 | UI-05 ✅: chat drag&drop attachments and message edit; smoke |

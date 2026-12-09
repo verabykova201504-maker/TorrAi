@@ -14,6 +14,9 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Chat drag&drop and edit (UI-05): dropping files attaches them (typed by
+  extension, size-limited); user messages get an Edit button that prefills
+  the input for resending.
 - Release details actions (UI-04): Open folder / Re-verify / Heal buttons and an
   honest empty state; also fixes the missing `DetailsPanel.set_entry`.
 - Import pause and ETA (UI-02): URL downloads can pause/resume between chunks

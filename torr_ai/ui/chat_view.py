@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html
 import time
+from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QPixmap
@@ -67,6 +68,7 @@ class ChatView(QWidget):
         self._attachments: list[ChatAttachment] = []
         self._caps = ModelCapabilities()
         self._bubble: QLabel | None = None
+        self.setAcceptDrops(True)
         self.bridge = StreamBridge()
         self.bridge.chunk.connect(self._append_token)
         self.bridge.media.connect(self._add_media)
@@ -738,6 +740,48 @@ class ChatView(QWidget):
         self.combo_task.setCurrentIndex(index if index >= 0 else 0)
         self.combo_task.blockSignals(False)
 
+    # ---------- drag & drop вложений (UI-05) ----------
+
+    def dragEnterEvent(self, event) -> None:  # noqa: N802 - Qt API
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dragMoveEvent(self, event) -> None:  # noqa: N802 - Qt API
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event) -> None:  # noqa: N802 - Qt API
+        urls = event.mimeData().urls()
+        if not urls:
+            event.ignore()
+            return
+        event.acceptProposedAction()
+        limit = int(getattr(self.service.settings, "max_attachment_mb", 32) or 32) * 1024 * 1024
+        for url in urls:
+            path = url.toLocalFile()
+            if not path:
+                continue
+            suffix = Path(path).suffix.lower()
+            if suffix in (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"):
+                kind = MediaKind.IMAGE
+            elif suffix in (".wav", ".mp3", ".ogg", ".m4a", ".flac"):
+                kind = MediaKind.AUDIO
+            else:
+                kind = MediaKind.FILE
+            try:
+                self._attachments.append(load_attachment(path, kind, max_bytes=limit))
+            except (OSError, ValueError) as exc:
+                notify = getattr(self.window(), "notify_error", None)
+                if callable(notify):
+                    notify(i18n.t("chat.attachment_title"), str(exc))
+                else:
+                    QMessageBox.warning(self, i18n.t("chat.attachment_title"), str(exc))
+        self._render_attachments()
+
     def _pick_attachment(self, kind: str) -> None:
         filters = {
             MediaKind.IMAGE: f"{i18n.t('chat.flt_images')};;{i18n.t('chat.flt_all')}",
@@ -1024,6 +1068,18 @@ class ChatView(QWidget):
         bubble.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         bubble.setObjectName("bubble_user" if role == "user" else "bubble_ai")
         inner.addWidget(bubble)
+        if role == "user":
+            # UI-05: изменить сообщение — подставить текст в поле ввода для повторной отправки.
+            edit_btn = QPushButton(i18n.t("chat.edit_message"))
+            edit_btn.setMaximumWidth(90)
+            edit_btn.setObjectName("hint")
+            edit_btn.clicked.connect(
+                lambda _checked=False, content=text: (
+                    self.input.setPlainText(content),
+                    self.input.setFocus(),
+                )
+            )
+            inner.addWidget(edit_btn)
         for attachment in attachments or []:
             inner.addWidget(self._media_widget(attachment, role))
         for attachment in media or []:

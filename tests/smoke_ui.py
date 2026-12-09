@@ -109,10 +109,31 @@ def main() -> int:
     assert len(service.gateway.sessions()) == sessions_before, "startup created extra chat session"
     second_chat.close()
     app.processEvents()
+    # UI-05: drag&drop файл становится вложением.
+    from pathlib import Path as _Path
+
+    from PySide6.QtCore import QMimeData, QPoint, Qt as _Qt, QUrl as _QUrl
+    from PySide6.QtGui import QDropEvent
+
+    drop_path = _Path(tempfile.mkdtemp(prefix="torrai-drop-")) / "note.txt"
+    drop_path.write_text("drop me", encoding="utf-8")
+    mime = QMimeData()
+    mime.setUrls([_QUrl.fromLocalFile(str(drop_path))])
+    window.chat.dropEvent(
+        QDropEvent(QPoint(10, 10), _Qt.DropAction.CopyAction, mime, _Qt.MouseButton.LeftButton, _Qt.KeyboardModifier.NoModifier)
+    )
+    app.processEvents()
+    assert len(window.chat._attachments) == 1, window.chat._attachments
+    window.chat._attachments.clear()
+    window.chat._render_attachments()
     window.chat.input.setPlainText("Привет, TorrAi! Как ты работаешь?")
     window.chat.send()
     QTimer.singleShot(2500, app.quit)
     result = app.exec()
+    # UI-05: у пользовательских сообщений есть кнопка «Изменить».
+    from PySide6.QtWidgets import QPushButton as _QPushButton
+
+    assert any(b.text() == "Изменить" for b in window.chat.findChildren(_QPushButton))
     print("UI smoke ok, tabs:", window.tabs.count(), "messages:", len(window.chat.session.messages))
     service.shutdown()
     return result
