@@ -14,6 +14,9 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Unified generation errors (INFER-06): `GenerationChunk.error/error_code`
+  (`runtime_timeout`, `runtime_unavailable`, `runtime_http_*`, …), a chat
+  "↻ Повторить" retry button after errors, and SSE `error` objects in the API.
 - Streaming cancel final chunks (INFER-05): demo/distributed/OpenAI adapters now
   always finish a cancelled stream with a final stats chunk (TTFT/tok/s).
 - Honest demo marking (INFER-04): `GenerationStats.demo` flags demo/distributed-demo

@@ -6948,6 +6948,77 @@ class StreamingCancelTests(unittest.TestCase):
         self.assertGreaterEqual(final.stats.ttft_ms, 0)
 
 
+class UnifiedErrorTests(unittest.TestCase):
+    """INFER-06: единый формат ошибок — код, подсказка, флаг error на чанке."""
+
+    def test_runtime_error_code_mapping(self) -> None:
+        from torr_ai.inference.adapters import runtime_error_code
+
+        self.assertEqual(runtime_error_code(TimeoutError("timed out")), "runtime_timeout")
+        self.assertEqual(
+            runtime_error_code(urllib.error.URLError("connection refused")),
+            "runtime_unavailable",
+        )
+        self.assertEqual(
+            runtime_error_code(
+                urllib.error.HTTPError("http://x/v1", 503, "Unavailable", {}, None)
+            ),
+            "runtime_http_503",
+        )
+        self.assertEqual(runtime_error_code(ValueError("boom")), "runtime_error")
+
+    def test_openai_timeout_chunk_carries_code(self) -> None:
+        from torr_ai.inference.adapters import OpenAICompatAdapter
+
+        def fake_urlopen(request, timeout=None):
+            raise TimeoutError("timed out")
+
+        original = adapters_module.urllib.request.urlopen
+        adapters_module.urllib.request.urlopen = fake_urlopen
+        try:
+            adapter = OpenAICompatAdapter("http://127.0.0.1:11434/v1", "llama3")
+            chunks = list(
+                adapter.stream(
+                    "привет",
+                    ChatParams(),
+                    Settings(runtime_request_timeout_ms=30000),
+                    threading.Event(),
+                    [],
+                )
+            )
+        finally:
+            adapters_module.urllib.request.urlopen = original
+        self.assertTrue(chunks[0].error)
+        self.assertEqual(chunks[0].error_code, "runtime_timeout")
+        self.assertIn("Таймаут рантайма", chunks[0].text)
+
+    def test_openai_http_error_chunk_carries_code(self) -> None:
+        from torr_ai.inference.adapters import OpenAICompatAdapter
+
+        def fake_urlopen(request, timeout=None):
+            raise urllib.error.HTTPError(
+                "http://127.0.0.1:11434/v1/chat/completions", 400, "Bad Request", {}, None
+            )
+
+        original = adapters_module.urllib.request.urlopen
+        adapters_module.urllib.request.urlopen = fake_urlopen
+        try:
+            adapter = OpenAICompatAdapter("http://127.0.0.1:11434/v1", "llama3")
+            chunks = list(
+                adapter.stream(
+                    "привет",
+                    ChatParams(),
+                    Settings(runtime_request_timeout_ms=30000),
+                    threading.Event(),
+                    [],
+                )
+            )
+        finally:
+            adapters_module.urllib.request.urlopen = original
+        self.assertTrue(chunks[0].error)
+        self.assertEqual(chunks[0].error_code, "runtime_http_400")
+
+
 if __name__ == "__main__":
     unittest.main()
 

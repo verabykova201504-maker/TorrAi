@@ -35,6 +35,20 @@ class GenerationChunk:
     done: bool = False
     stats: GenerationStats | None = None
     media: list[ChatAttachment] | None = None
+    error: bool = False  # INFER-06: единый формат ошибок (код + подсказка в тексте)
+    error_code: str = ""
+
+
+def runtime_error_code(exc: BaseException) -> str:
+    """INFER-06: стабильный код ошибки рантайма для UI/API."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return f"runtime_http_{exc.code}"
+    text = str(exc).lower()
+    if "timed out" in text or "timeout" in text:
+        return "runtime_timeout"
+    if "refused" in text or "connection reset" in text or "10061" in text or "10054" in text:
+        return "runtime_unavailable"
+    return "runtime_error"
 
 
 class BaseAdapter:
@@ -109,6 +123,8 @@ class DemoAdapter(BaseAdapter):
                 text=f"Демо-режим: транскрипция «{names}» недоступна без модели распознавания речи.",
                 done=True,
                 stats=GenerationStats(tokens=0, route=list(route), demo=True),
+                error=True,
+                error_code="bad_request",
             )
             return
         prefill_ms = int(min(len(request_text), params.context) * 0.55) + 80
@@ -492,7 +508,12 @@ class OpenAICompatAdapter(BaseAdapter):
                     f"в режиме llama-server смотрите {log_hint} — следующая генерация попытается "
                     "перезапустить его через ensure())"
                 )
-            yield GenerationChunk(text=f"\n[ошибка рантайма: {exc}{hint}]", done=True)
+            yield GenerationChunk(
+                text=f"\n[ошибка рантайма: {exc}{hint}]",
+                done=True,
+                error=True,
+                error_code=runtime_error_code(exc),
+            )
             return
         elapsed = time.perf_counter() - started
         yield GenerationChunk(
@@ -592,7 +613,7 @@ class DistributedAdapter(BaseAdapter):
             for token_number, token in enumerate(prefill_tokens):
                 activation, _ = apply_layers(self._seed_activation(token, params.system_prompt, token_number))
         except Exception as exc:
-            yield GenerationChunk(text=f"\n[ошибка RPC слоя: {exc}]", done=True)
+            yield GenerationChunk(text=f"\n[ошибка RPC слоя: {exc}]", done=True, error=True, error_code="layer_rpc_error")
             return
 
         def _cancelled_chunk() -> GenerationChunk:
@@ -636,7 +657,7 @@ class DistributedAdapter(BaseAdapter):
             try:
                 state, _ = apply_layers(self._seed_activation(word or ".", params.system_prompt, emitted + len(prefill_tokens)))
             except Exception as exc:
-                yield GenerationChunk(text=f"\n[ошибка RPC слоя: {exc}]", done=True)
+                yield GenerationChunk(text=f"\n[ошибка RPC слоя: {exc}]", done=True, error=True, error_code="layer_rpc_error")
                 return
             if word:
                 if not emitted:

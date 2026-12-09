@@ -251,7 +251,7 @@ class ChatGateway:
                     session.id, session.params.priority, handle.cancel_event
                 )
                 if not scheduled:
-                    emit(GenerationChunk(text="", done=True))
+                    emit(GenerationChunk(text="", done=True, error=True, error_code="queue_unavailable"))
                     return
                 # Внешние бэкенды (openai/llama-server) не зависят от состояния
                 # торрент-релиза: им нужен только доступный сервер/модель.
@@ -270,7 +270,7 @@ class ChatGateway:
                         )
                 if entry is not None and needs_model and plan is not None and not plan.ready:
                     reason = plan.reason or can_run(entry, self.settings, peers)[1]
-                    emit(GenerationChunk(text=f"[запуск заблокирован: {reason}]", done=True))
+                    emit(GenerationChunk(text=f"[запуск заблокирован: {reason}]", done=True, error=True, error_code="model_not_ready"))
                     handle.cancel_event.set()
                     return
                 route = plan.route if plan else []
@@ -282,7 +282,7 @@ class ChatGateway:
                     else ""
                 )
                 if not self.runtime.ensure(model_path):
-                    emit(GenerationChunk(text=f"[{self.runtime.last_error}]", done=True))
+                    emit(GenerationChunk(text=f"[{self.runtime.last_error}]", done=True, error=True, error_code="runtime_unavailable"))
                     handle.cancel_event.set()
                     return
                 remote_nodes = [hop.node for hop in route if hop.remote]
@@ -327,7 +327,7 @@ class ChatGateway:
                         if not alive:
                             misses += 1
                             if misses >= 2:
-                                emit(GenerationChunk(text="\n[R16: узел слоя исчез, генерация прервана]", done=True))
+                                emit(GenerationChunk(text="\n[R16: узел слоя исчез, генерация прервана]", done=True, error=True, error_code="route_lost"))
                                 handle.cancel()
                                 break
                         else:
@@ -355,7 +355,7 @@ class ChatGateway:
                         handle.media.append(item)
                     emit(chunk)
             except Exception as exc:
-                emit(GenerationChunk(text=f"[ошибка инференса: {exc}]", done=True))
+                emit(GenerationChunk(text=f"[ошибка инференса: {exc}]", done=True, error=True, error_code="inference_error"))
             finally:
                 stop_watch.set()
                 if scheduled:

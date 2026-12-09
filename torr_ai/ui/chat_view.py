@@ -176,8 +176,13 @@ class ChatView(QWidget):
         self.btn_stop.setObjectName("danger")
         self.btn_stop.setEnabled(False)
         self.btn_stop.clicked.connect(self.stop)
+        self.btn_retry = QPushButton("↻ Повторить")
+        self.btn_retry.setEnabled(False)
+        self.btn_retry.setToolTip("Повторно отправить последний запрос после ошибки")
+        self.btn_retry.clicked.connect(self.retry)
         self.lbl_state = QLabel("Готово")
         row.addWidget(self.lbl_state, 1)
+        row.addWidget(self.btn_retry)
         row.addWidget(self.btn_stop)
         row.addWidget(self.btn_send)
         layout.addWidget(self.scroll, 1)
@@ -983,6 +988,7 @@ class ChatView(QWidget):
         self._answer = ""
         self.lbl_state.setText("Генерация…")
         self.btn_send.setEnabled(False)
+        self.btn_retry.setEnabled(False)
         self.btn_stop.setEnabled(True)
 
         def on_chunk(chunk: GenerationChunk) -> None:
@@ -1016,6 +1022,15 @@ class ChatView(QWidget):
             self.handle.cancel()
             self.lbl_state.setText("Остановлено")
 
+    def retry(self) -> None:
+        """INFER-06: повторить последний запрос (промпт и вложения сохранены)."""
+        if self.handle or not self._last_prompt:
+            return
+        self.input.setPlainText(self._last_prompt)
+        self._attachments = list(getattr(self, "_last_attachments", []) or [])
+        self._render_attachments()
+        self.send()
+
     def _append_token(self, text: str) -> None:
         if not text or not self._bubble:
             return
@@ -1047,6 +1062,7 @@ class ChatView(QWidget):
                 self._bubble.setText(self._bubble.text() + " <i>[прервано]</i>")
         self.btn_send.setEnabled(True)
         self.btn_stop.setEnabled(False)
+        self.btn_retry.setEnabled(bool(getattr(chunk, "error", False)) and bool(self._last_prompt))
         self.lbl_state.setText("Готово")
         self.reload_sessions()
         self._render_messages()

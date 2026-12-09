@@ -40,12 +40,20 @@ def make_handler(gateway, entries_provider: Callable[[], list]) -> type[BaseHTTP
             self.end_headers()
             self.wfile.write(payload)
 
-        def _sse(self, text: str = "", media: list[ChatAttachment] | None = None) -> None:
+        def _sse(
+            self,
+            text: str = "",
+            media: list[ChatAttachment] | None = None,
+            error: bool = False,
+            error_code: str = "",
+        ) -> None:
             delta: dict[str, object] = {}
             if text:
                 delta["content"] = text
             if media:
                 delta["media"] = [item.to_dict() for item in media]
+            if error:
+                delta["error"] = {"code": error_code, "message": text}
             data = json.dumps(
                 {
                     "id": "chatcmpl-torrai",
@@ -373,12 +381,14 @@ def make_handler(gateway, entries_provider: Callable[[], list]) -> type[BaseHTTP
             self.send_header("Cache-Control", "no-cache")
             self.send_header("Connection", "close")
             self.end_headers()
-            sse_queue: queue.Queue[tuple[str, list[ChatAttachment]]] = queue.Queue()
+            sse_queue: queue.Queue[tuple[str, list[ChatAttachment], bool, str]] = queue.Queue()
             done = threading.Event()
 
             def stream_chunk(chunk) -> None:
-                if chunk.text or chunk.media:
-                    sse_queue.put((chunk.text, list(chunk.media or [])))
+                if chunk.text or chunk.media or chunk.error:
+                    sse_queue.put(
+                        (chunk.text, list(chunk.media or []), bool(chunk.error), chunk.error_code or "")
+                    )
                 if chunk.done or chunk.stats:
                     done.set()
 
@@ -396,8 +406,8 @@ def make_handler(gateway, entries_provider: Callable[[], list]) -> type[BaseHTTP
                 deadline = time.monotonic() + self._runtime_timeout()
                 while time.monotonic() < deadline:
                     try:
-                        text, media = sse_queue.get(timeout=0.1)
-                        self._sse(text, media)
+                        text, media, has_error, error_code = sse_queue.get(timeout=0.1)
+                        self._sse(text, media, has_error, error_code)
                     except queue.Empty:
                         if done.is_set() and sse_queue.empty():
                             break
