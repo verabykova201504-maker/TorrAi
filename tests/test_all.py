@@ -4639,7 +4639,7 @@ class BundlePackTests(unittest.TestCase):
                     len(summary.piece_hashes), len(manifest.piece_hashes)
                 )
                 self.assertTrue(service.seed_from_cache(entry.id))
-                published = service.publish_release(entry.id)
+                published = service.publish_release(entry.id, consent=True)
                 self.assertEqual(published.kind, "bundle")
                 self.assertEqual(
                     published.components[0].sha256, manifest.components[0].sha256
@@ -4976,7 +4976,7 @@ class IntegrityFixesTests(unittest.TestCase):
                 for i in range(len(entry.pieces)):
                     entry.pieces[i] = PieceStatus.VERIFIED
                 self.assertTrue(service.seed_from_cache(entry.id))
-                published = service.publish_release(entry.id)
+                published = service.publish_release(entry.id, consent=True)
                 self.assertTrue(published.files[0].sha256)
                 self.assertTrue(all(layer.sha256 for layer in published.layers))
                 self.assertTrue(service.verify(published).ok)
@@ -4986,7 +4986,7 @@ class IntegrityFixesTests(unittest.TestCase):
                 gated_entry = service.add_torrent(gated)
                 gated_entry.progress = 1.0
                 with self.assertRaises(RuntimeError) as denied:
-                    service.publish_release(gated_entry.id)
+                    service.publish_release(gated_entry.id, consent=True)
                 self.assertIn("R12", str(denied.exception))
             finally:
                 service.store.close()
@@ -6288,6 +6288,95 @@ class RecheckReportTests(unittest.TestCase):
                 self.assertFalse(report["files"][0]["present"])
                 self.assertEqual(report["pieces"]["missing"], 4)
             finally:
+                service.store.close()
+
+
+class SeedingGateTests(unittest.TestCase):
+    """MODEL-07: согласие на публикацию, лицензия, upload-лимит, read-only вид."""
+
+    def _complete_entry(self, service, manifest):
+        entry = service.add_torrent(manifest)
+        entry.progress = 1.0
+        for i in range(len(entry.pieces)):
+            entry.pieces[i] = PieceStatus.VERIFIED
+        entry.verification = service.verify(manifest)
+        return entry
+
+    def test_publish_requires_consent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            service = UrlImportTests._service(tmp)
+            try:
+                entry = self._complete_entry(service, small_manifest(service.signer))
+                with self.assertRaises(PermissionError):
+                    service.publish_release(entry.id)
+                published = service.publish_release(entry.id, consent=True)
+                self.assertEqual(published.release_id, entry.id)
+            finally:
+                service.store.close()
+
+    def test_can_seed_blocks_restricted_license(self) -> None:
+        from torr_ai.core.rules import can_seed
+
+        with tempfile.TemporaryDirectory() as tmp:
+            service = UrlImportTests._service(tmp)
+            try:
+                manifest = small_manifest(service.signer)
+                manifest.license = "NC-1.0"
+                sign_manifest(manifest, service.signer)
+                entry = self._complete_entry(service, manifest)
+                allowed, reason = can_seed(entry)
+                self.assertFalse(allowed)
+                self.assertIn("R12", reason)
+                with self.assertRaises(RuntimeError):
+                    service.seed_from_cache(entry.id)
+            finally:
+                service.store.close()
+
+    def test_set_upload_limit_propagates_to_real_backend(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            service = UrlImportTests._service(tmp)
+            try:
+                calls: list[int] = []
+
+                class FakeReal:
+                    def set_upload_limit(self, kbps: int) -> None:
+                        calls.append(kbps)
+
+                service.swarm._real = FakeReal()
+                self.assertEqual(service.set_upload_limit(321), 321)
+                self.assertEqual(service.settings.upload_limit_kbps, 321)
+                self.assertEqual(calls, [321])
+            finally:
+                service.store.close()
+
+    def test_libtorrent_set_upload_limit_applies(self) -> None:
+        from torr_ai.swarm.backend import LibtorrentSwarm
+
+        backend = LibtorrentSwarm(Settings(listen_port=0, max_peers=5, use_real_libtorrent=True))
+        try:
+            backend.set_upload_limit(128)
+            self.assertEqual(backend.settings.upload_limit_kbps, 128)
+        finally:
+            backend.shutdown()
+
+    def test_hardlink_view_copy_is_readonly(self) -> None:
+        import stat as stat_module
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            service = UrlImportTests._service(tmp)
+            dest_file = None
+            try:
+                manifest = small_manifest(service.signer)
+                entry = service.add_torrent(manifest)
+                with patch("torr_ai.storage.cache.os.link", side_effect=OSError("no link")):
+                    view = service.storage.hardlink_view(manifest)
+                dest_file = Path(view) / manifest.files[0].path
+                self.assertTrue(dest_file.is_file())
+                self.assertFalse(dest_file.stat().st_mode & stat_module.S_IWRITE)
+            finally:
+                if dest_file is not None and dest_file.exists():
+                    os.chmod(dest_file, stat_module.S_IWRITE)
                 service.store.close()
 
 

@@ -199,6 +199,13 @@ class LibtorrentSwarm(SwarmBackend):
         self._handles: dict[str, object] = {}
         self._torrent_paths: dict[str, str] = {}
 
+    def set_upload_limit(self, kbps: int) -> None:
+        """MODEL-07/R6: применить лимит upload к живой сессии без перезапуска."""
+        value = max(0, int(kbps))
+        self.settings.upload_limit_kbps = value
+        if self.session is not None:
+            self.session.apply_settings({"upload_rate_limit": value * 1024})
+
     def add(self, entry: TorrentEntry, torrent_path: str | None = None) -> None:
         if entry.id in self._handles:
             return

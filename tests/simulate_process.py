@@ -202,7 +202,7 @@ def main():
                 service.store.save_torrent(entry)
                 path = service.seed_from_cache(entry.id)
                 assert Path(path).exists(), path
-                published = service.publish_release(entry.id)
+                published = service.publish_release(entry.id, consent=True)
                 assert published.files[0].sha256, "file hash missing"
                 assert all(layer.sha256 for layer in published.layers), "layer hashes missing"
             finally:
@@ -261,7 +261,7 @@ def main():
                 assert summary.total_size == manifest.total_size, summary.total_size
                 assert len(summary.piece_hashes) == len(manifest.piece_hashes)
                 assert service.seed_from_cache(entry.id)
-                published = service.publish_release(entry.id)
+                published = service.publish_release(entry.id, consent=True)
                 assert published.components[0].sha256 == manifest.components[0].sha256
                 ok, text, _, _ = collect_chat(
                     service, entry.id, "Проверь бандл модели и агента"

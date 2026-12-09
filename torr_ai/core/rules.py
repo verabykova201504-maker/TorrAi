@@ -34,6 +34,11 @@ def can_seed(entry: TorrentEntry) -> tuple[bool, str]:
         return False, "R6: раздача запрещена для непроверенного релиза"
     if entry.progress < 0.999:
         return False, "R6: раздача начинается после полной проверки"
+    # R12 (MODEL-07): NC/gated/proprietary лицензии не раздаются публично,
+    # даже если локально модель полностью проверена.
+    allowed, reason = check_license(entry.manifest)
+    if not allowed:
+        return False, reason
     return True, ""
 
 

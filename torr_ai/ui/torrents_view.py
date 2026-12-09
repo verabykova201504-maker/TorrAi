@@ -506,7 +506,7 @@ class TorrentsView(QWidget):
         dialog = ConsentDialog(entry.manifest.name, self)
         if dialog.exec() and dialog.agreed:
             try:
-                self.service.publish_release(entry.id)
+                self.service.publish_release(entry.id, consent=dialog.agreed)
                 QMessageBox.information(self, "Публикация", "Релиз опубликован с хешами из подписанного манифеста")
             except (PermissionError, RuntimeError) as exc:
                 QMessageBox.warning(self, "Публикация", str(exc))

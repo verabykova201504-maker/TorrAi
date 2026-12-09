@@ -565,6 +565,7 @@ class SettingsView(QWidget):
                 api=self.simple_api.isChecked(),
             )
             self.service.gateway.set_mode(s.inference_mode)
+            self.service.set_upload_limit(s.upload_limit_kbps)
             self.service.save_settings()
             self._refresh_auto_hint()
             QMessageBox.information(
@@ -659,8 +660,9 @@ class SettingsView(QWidget):
         ]
         s.observer_key_source = self.observer_source.currentData() or "independent"
         self.service.gateway.set_mode(s.inference_mode)
+        self.service.set_upload_limit(s.upload_limit_kbps)
         self.service.save_settings()
-        QMessageBox.information(self, "Настройки", "Сохранено. Некоторые изменения требуют перезапуска.")
+        QMessageBox.information(self, "Настройки", "Сохранено. Лимит upload применён сразу, некоторые изменения требуют перезапуска.")
 
 
 class RulesView(QWidget):

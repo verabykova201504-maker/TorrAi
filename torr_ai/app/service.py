@@ -867,7 +867,8 @@ class ApplicationService:
             if status_cb:
                 status_cb("Публикация...")
             try:
-                self.publish_release(entry.id)
+                # auto_publish включён пользователем (флажок в диалоге/мастере) — это и есть согласие R3.
+                self.publish_release(entry.id, consent=True)
                 entry = self.entry(entry.id) or entry
             except Exception as exc:
                 # partial release can still be local; keep it visible
@@ -1420,6 +1421,18 @@ class ApplicationService:
             shutil.rmtree(root, ignore_errors=True)
             raise
 
+    def set_upload_limit(self, kbps: int) -> int:
+        """MODEL-07/R6: лимит upload применяется сразу (libtorrent-сессия и симуляция)."""
+        value = max(0, int(kbps))
+        self.settings.upload_limit_kbps = value
+        real = getattr(self.swarm, "_real", None)
+        if real is not None:
+            try:
+                real.set_upload_limit(value)
+            except Exception as exc:
+                self.log(f"не удалось применить лимит upload к libtorrent: {exc}")
+        return value
+
     def seed_from_cache(self, release_id: str) -> str:
         """R5/R6/R12: hardlink-вид создаётся только для проверенного релиза."""
         entry = self.entry(release_id)
@@ -1435,17 +1448,22 @@ class ApplicationService:
         self.log(f"R5/R6: hardlink-сидинг подготовлен: {path}")
         return path
 
-    def publish_release(self, release_id: str) -> Manifest:
+    def publish_release(self, release_id: str, *, consent: bool = False) -> Manifest:
         """R3/R4: опубликовать релиз, дополнив подписанный манифест хешами.
 
         Для распределения модели вместе с кодом агента важно, что надёжные
         хеши файлов и слоёв вычисляются из уже проверенного локального кэша и
         попадают в подпись. Непроверенные или частичные данные хешироваться
         не должны — иначе другие узлы примут мусор как эталон.
+
+        MODEL-07/R3: без явного согласия пользователя (``consent=True`` —
+        диалог согласия в UI или флажок автопубликации) публикация запрещена.
         """
         entry = self.entry(release_id)
         if entry is None:
             raise RuntimeError("нет такого релиза")
+        if not consent:
+            raise PermissionError("R3: публикация требует явного согласия пользователя")
         allowed, reason = can_seed(entry)
         if not allowed:
             raise RuntimeError(reason)
@@ -1475,7 +1493,7 @@ class ApplicationService:
                     continue
                 if target.exists() and target.stat().st_size >= file.size:
                     layer.sha256 = hash_layer_bytes(target, layer, entry.manifest.piece_size)
-        signed = self.catalog.publish(entry.manifest, consent=True)
+        signed = self.catalog.publish(entry.manifest, consent=consent)
         entry.manifest = signed
         entry.verification = self.verify(signed)
         self.store.save_torrent(entry)

@@ -5,6 +5,7 @@ import hashlib
 import os
 import re
 import shutil
+import stat
 import struct
 from pathlib import Path
 
@@ -347,7 +348,12 @@ class StorageManager:
         )
 
     def hardlink_view(self, manifest: Manifest) -> str:
-        """R5/R6: read-only-ish view of complete files without copying bytes."""
+        """R5/R6 (MODEL-07): вид для сидинга без копирования байтов.
+
+        Hardlink-вариант делит inode с кэшем: chmod по нему сделал бы
+        read-only и сам кэш, поэтому read-only выставляется только на
+        fallback-копиях (кросс-устройство), где файл отдельный.
+        """
         source = self.release_dir(manifest.release_id)
         dest = self.seed_dir / re.sub(r"[^A-Za-z0-9_.\-]", "_", manifest.release_id)
         dest.mkdir(parents=True, exist_ok=True)
@@ -359,11 +365,19 @@ class StorageManager:
             if dst.exists():
                 if dst.stat().st_size == src.stat().st_size:
                     continue
+                try:
+                    os.chmod(dst, stat.S_IWRITE)
+                except OSError:
+                    pass
                 dst.unlink()
             try:
                 os.link(src, dst)
             except OSError:
                 shutil.copy2(src, dst)
+                try:
+                    os.chmod(dst, stat.S_IREAD)
+                except OSError:
+                    pass
         return str(dest)
 
     def torrent_path(self, release_id: str) -> Path:

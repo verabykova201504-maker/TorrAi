@@ -14,6 +14,10 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Seeding gates (MODEL-07): `publish_release` requires explicit consent (R3),
+  restricted licenses block seeding in `can_seed` (R12), hardlink-view fallback
+  copies are read-only, and the upload limit applies to the live libtorrent
+  session without restart. Covered by `SeedingGateTests`.
 - Structured recheck report (MODEL-06): `recheck_report` covers signature verdict,
   file SHA-256, per-piece and per-layer integrity (`layer_integrity_map`), shown as a
   multiline report in the UI. Covered by `RecheckReportTests`.
