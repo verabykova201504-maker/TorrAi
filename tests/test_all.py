@@ -7313,6 +7313,150 @@ class SamplerTests(unittest.TestCase):
         self.assertEqual(sampling.seed, 123)
 
 
+class RealForwardTests(unittest.TestCase):
+    """DIST-04: реальный forward (токенизатор → эмбеддинги → слои → LM-head → сэмплер)."""
+
+    TOKENS = ["<s>", "h", "i", "hi", "</s>"]
+
+    def setUp(self) -> None:
+        from torr_ai.inference.node import clear_layer_kernels
+
+        clear_layer_kernels()
+
+    def tearDown(self) -> None:
+        from torr_ai.inference.node import clear_layer_kernels
+
+        clear_layer_kernels()
+
+    def _write_real_gguf(self, path: Path) -> list:
+        from torr_ai.storage.cache import gguf_data_offset
+
+        def w_string(value: str) -> bytes:
+            encoded = value.encode("utf-8")
+            return struct.pack("<Q", len(encoded)) + encoded
+
+        def kv_string(key: str, value: str) -> bytes:
+            return w_string(key) + struct.pack("<I", 8) + w_string(value)
+
+        def kv_uint(key: str, value: int) -> bytes:
+            return w_string(key) + struct.pack("<I", 4) + struct.pack("<I", value)
+
+        def kv_str_array(key: str, values: list[str]) -> bytes:
+            out = w_string(key) + struct.pack("<I", 9) + struct.pack("<I", 8) + struct.pack("<Q", len(values))
+            for value in values:
+                out += w_string(value)
+            return out
+
+        def identity(n: int = 4) -> list[float]:
+            return [1.0 if r == c else 0.0 for r in range(n) for c in range(n)]
+
+        embedding = [0.0] * 20
+        for h in range(4):
+            embedding[h * 5 + 3] = 1.0 if h == 0 else 0.03
+        output = [0.0] * 20
+        for h in range(4):
+            output[h * 5 + 3] = 1.0 if h == 0 else 0.0
+        specs: list[tuple[str, tuple[int, ...], list[float]]] = [
+            ("tok_embeddings.weight", (4, 5), embedding),
+            ("blk.0.attn_norm.weight", (4,), [1.0] * 4),
+            ("blk.0.attn_q.weight", (4, 4), identity()),
+            ("blk.0.attn_k.weight", (4, 4), identity()),
+            ("blk.0.attn_v.weight", (4, 4), identity()),
+            ("blk.0.attn_output.weight", (4, 4), identity()),
+            ("blk.0.ffn_norm.weight", (4,), [1.0] * 4),
+            ("blk.0.ffn_up.weight", (4, 4), identity()),
+            ("blk.0.ffn_down.weight", (4, 4), identity()),
+            ("output.weight", (4, 5), output),
+        ]
+        entries = [
+            kv_string("tokenizer.ggml.model", "gpt2"),
+            kv_str_array("tokenizer.ggml.tokens", self.TOKENS),
+            kv_str_array("tokenizer.ggml.merges", ["h i"]),
+            kv_uint("tokenizer.ggml.bos_token_id", 0),
+            kv_uint("tokenizer.ggml.eos_token_id", 4),
+        ]
+        header = bytearray(b"GGUF" + struct.pack("<I", 3) + struct.pack("<QQ", len(specs), len(entries)))
+        for entry in entries:
+            header.extend(entry)
+        data = bytearray()
+        for name, dims, values in specs:
+            encoded = name.encode()
+            header.extend(struct.pack("<Q", len(encoded)) + encoded)
+            header.extend(struct.pack("<I", len(dims)))
+            for dim in dims:
+                header.extend(struct.pack("<Q", dim))
+            header.extend(struct.pack("<I", 0) + struct.pack("<Q", len(data)))
+            data.extend(struct.pack(f"<{len(values)}f", *values))
+        header.extend(b"\0" * (gguf_data_offset(len(header)) - len(header)))
+        path.write_bytes(bytes(header) + bytes(data))
+        return [
+            LayerInfo(0, "tok_embeddings.weight", 80, 0, 0),
+            LayerInfo(1, "blk.0.attn_q.weight", 64, 0, 0),
+            LayerInfo(2, "output.weight", 80, 0, 0),
+        ]
+
+    def _run(self, tmp: str, remote_layers: list[int], remote=None):
+        from types import SimpleNamespace
+
+        from torr_ai.inference.adapters import DistributedAdapter
+
+        path = Path(tmp) / "real.gguf"
+        layers = self._write_real_gguf(path)
+        plan = SimpleNamespace(
+            entry_id="test/real-forward",
+            local_layers=[i for i in range(3) if i not in remote_layers],
+            remote_layers=list(remote_layers),
+            estimated_rtt_ms=0.0,
+            remote_node=lambda index: "node:1",
+        )
+        adapter = DistributedAdapter(
+            remote,
+            model_path_resolver=lambda release_id: (str(path), layers),
+        )
+        params = ChatParams(max_tokens=3, temperature=0.0, seed=0, system_prompt="")
+        chunks = list(
+            adapter.stream(
+                "hi",
+                params,
+                Settings(demo_tokens_per_sec=1000.0),
+                threading.Event(),
+                [],
+                plan=plan,
+            )
+        )
+        return chunks
+
+    def test_real_forward_local_layers_stream_tokens(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            chunks = self._run(tmp, remote_layers=[])
+        text = "".join(c.text for c in chunks)
+        self.assertEqual(text, "hihihi")
+        final = chunks[-1]
+        self.assertTrue(final.done)
+        self.assertIsNotNone(final.stats)
+        self.assertFalse(final.stats.demo)
+        self.assertEqual(final.stats.tokens, 3)
+
+    def test_real_forward_remote_layer_via_rpc_client(self) -> None:
+        from torr_ai.inference.node import layer_transform_with_kv
+
+        class FakeRemote:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def forward_state(self, address, entry_id, index, state, kv, window):
+                self.calls += 1
+                return layer_transform_with_kv(entry_id, index, state, kv, window)
+
+        remote = FakeRemote()
+        with tempfile.TemporaryDirectory() as tmp:
+            chunks = self._run(tmp, remote_layers=[1], remote=remote)
+        self.assertGreater(remote.calls, 0)
+        text = "".join(c.text for c in chunks)
+        self.assertEqual(text, "hihihi")
+        self.assertFalse(chunks[-1].stats.demo)
+
+
 if __name__ == "__main__":
     unittest.main()
 

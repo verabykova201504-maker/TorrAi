@@ -14,6 +14,10 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Real distributed forward (DIST-04): when a GGUF tokenizer and kernel are
+  available, the coordinator encodes the prompt, walks planned layer ranges
+  (local kernel or remote RPC), applies the LM head and sampler, and streams
+  decoded tokens; otherwise the honest stub path remains (`demo=True`).
 - Token sampler (DIST-03): `inference/sampler.py` with temperature/top-k/top-p,
   repetition penalty, seeded sampling and stop-string helpers; `ChatParams`
   gains `top_k`, `repetition_penalty` and `stop`.

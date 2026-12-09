@@ -67,6 +67,7 @@ class ChatGateway:
         self.remote_layers = remote_layers or RemoteLayerClient(self.settings, ledger)
         self._caps_cache: dict[str, tuple[float, ModelCapabilities]] = {}
         self._caps_lock = threading.Lock()
+        self._entry_models: dict[str, tuple[str, list]] = {}
         self.scheduler = GenerationScheduler(
             max_concurrent=int(getattr(settings, "max_concurrent_generations", 2) or 0),
             max_per_session=int(getattr(settings, "max_concurrent_per_session", 1) or 0),
@@ -122,10 +123,17 @@ class ChatGateway:
         if self.settings.inference_mode == "distributed":
             self._configure_adapter()
 
+    def _resolve_model(self, release_id: str):
+        """DIST-04: (путь GGUF, слои манифеста) для реального forward по release_id."""
+        return self._entry_models.get(release_id)
+
     def _configure_adapter(self) -> None:
         if self.settings.inference_mode == "distributed":
             self.adapter = DistributedAdapter(
-                self.remote_layers, self.discovery, self.orchestrator
+                self.remote_layers,
+                self.discovery,
+                self.orchestrator,
+                model_path_resolver=self._resolve_model,
             )
         elif self.settings.inference_mode == "openai":
             self.adapter = OpenAICompatAdapter(self.settings.inference_base_url, self.settings.inference_model)
@@ -276,6 +284,11 @@ class ChatGateway:
                 route = plan.route if plan else []
                 for item in attachments or []:
                     item.ensure_saved(self._media_dir())
+                if entry is not None:
+                    self._entry_models[entry.id] = (
+                        self._model_path_for(entry),
+                        list(entry.manifest.layers or []),
+                    )
                 model_path = (
                     self._model_path_for(entry)
                     if self.settings.inference_mode == "llama-server"

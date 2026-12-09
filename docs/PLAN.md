@@ -3,7 +3,7 @@
 > 🌐 **Язык / Language:** **Русский** · [English](PLAN.en.md) · [Правила](RULES.md) · [Архитектура](ARCHITECTURE.ru.md) · [Подробно](README.ru.md)
 
 **Статус:** живой документ. Обновляется в том же коммите, что и код (правило W7).
-**Версия плана:** 1.18 · 2026-12-10
+**Версия плана:** 1.19 · 2026-12-10
 **Цель:** довести TorrAi от сквозного демо-прототипа до полностью рабочего
 локального и распределённого прототипа с понятным, предсказуемым интерфейсом.
 
@@ -209,7 +209,7 @@
 | DIST-01 | P1 | ✅ Загрузка токенизатора из GGUF (`GgufTokenizer.from_gguf`: vocab, merges, scores, special/bos/eos/unk), byte-level BPE encode/decode с llama-претокенизацией, SentencePiece fallback без merges, `tokenizer_for_model` | `inference/tokenizer.py` (новый), `inference/gguf.py`, `tests/` |
 | DIST-02 | P1 | ✅ Эмбеддинги и LM-head: `GgufFile.embedding_info` (2D/dtype/hidden/vocab сверки, tied embeddings, ожидаемый размер словаря), `GGUFLayerKernel.embedding_vector/logits`, `ensure_layer_kernel` отклоняет несогласованные embedding/output с предупреждением | `inference/gguf.py`, `node.py`, `tests/` |
 | DIST-03 | P1 | ✅ Сэмплер `inference/sampler.py`: `SamplingParams.from_chat_params` (ChatParams дополнен top_k/repetition_penalty/stop), temperature→top-k→top-p, repetition penalty, seed-детерминизм, `truncate_at_stop`/`partial_stop_suffix_len` для стриминга | `inference/sampler.py` (новый), `core/models.py`, `tests/` |
-| DIST-04 | P1 | Реальный forward по диапазонам слоёв, стриминг токенов | `inference/adapters.py`, `node.py`, `planner.py` |
+| DIST-04 | P1 | ✅ Реальный forward: при наличии токенизатора+ядра GGUF координатор делает encode → embedding lookup → слои по плану (локально через ядро / удалённо RPC) → LM-head → сэмплер → стриминг декодированных токенов со stop-обработкой; embed/output слои не применяются дважды; без реального GGUF — прежняя stub-ветка с `demo=True` | `inference/adapters.py`, `inference/node.py`, `inference/gateway.py`, `tests/` |
 | DIST-05 | P1 | KV-кэш на владельце диапазона, скользящее окно, проверка SHA-256 | `inference/node.py` |
 | DIST-06 | P1 | RPC: TLS+HMAC, таймауты, отмена, повтор, лимит переходов R10/R16 | `inference/node.py`, `tls.py` |
 | DIST-07 | P1 | Тест корректности: фиксированный seed и эталон llama.cpp на маленькой модели | `tests/` |
@@ -506,3 +506,4 @@
 | 1.16 | 2026-12-10 | DIST-01 ✅: токенизатор из GGUF (BPE + SentencePiece fallback, encode/decode, specials); тесты `GgufTokenizerTests` |
 | 1.17 | 2026-12-10 | DIST-02 ✅: embedding_info/embedding_vector/logits с проверками размерностей; тесты `GgufEmbeddingTests` |
 | 1.18 | 2026-12-10 | DIST-03 ✅: сэмплер (temperature/top-k/top-p/repetition penalty/seed/stop); тесты `SamplerTests` |
+| 1.19 | 2026-12-10 | DIST-04 ✅: реальный autoregressive forward по слоям (локально и через RPC) со стримингом токенов, fallback в stub; тесты `RealForwardTests` |

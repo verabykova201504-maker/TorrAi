@@ -26,7 +26,9 @@ from ..core.multimodal import (
     make_demo_image,
     prompt_with_attachments,
 )
-from .node import KVState, MAX_KV_TOKENS, RemoteLayerClient, layer_transform_with_kv
+from .node import KVState, MAX_KV_TOKENS, RemoteLayerClient, ensure_layer_kernel, layer_transform_with_kv
+from .sampler import SamplingParams, partial_stop_suffix_len, sample_token, truncate_at_stop
+from .tokenizer import tokenizer_for_model
 
 
 @dataclass
@@ -539,10 +541,12 @@ class DistributedAdapter(BaseAdapter):
 
     ACTIVATION_DIM = 8
 
-    def __init__(self, remote: RemoteLayerClient, discovery=None, orchestrator=None) -> None:
+    def __init__(self, remote: RemoteLayerClient, discovery=None, orchestrator=None, model_path_resolver=None) -> None:
         self.remote = remote
         self.discovery = discovery
         self.orchestrator = orchestrator
+        # DIST-04: release_id -> (gguf_path, manifest_layers) для реального forward.
+        self.model_path_resolver = model_path_resolver
 
     def stream(
         self,
@@ -569,6 +573,10 @@ class DistributedAdapter(BaseAdapter):
             yield GenerationChunk(text="[распределённый режим требует план слоёв]", done=True)
             return
         layers = sorted(set(plan.local_layers) | set(plan.remote_layers)) or [0]
+        setup = self._real_setup(plan)
+        if setup is not None:
+            yield from self._stream_real(setup, prompt, params, settings, cancel, route, plan, layers)
+            return
         remote_nodes = self._node_map(route, plan.remote_layers, plan)
         window = max(1, min(params.context, MAX_KV_TOKENS))
         # R14: KV живёт только внутри одной генерации и не утекает в другие сессии.
@@ -679,6 +687,181 @@ class DistributedAdapter(BaseAdapter):
                 demo=True,
             ),
         )
+
+    def _real_setup(self, plan):
+        """DIST-04: (kernel, tokenizer) для реального forward или None → stub."""
+        if self.model_path_resolver is None or plan is None:
+            return None
+        try:
+            resolved = self.model_path_resolver(plan.entry_id)
+        except Exception:
+            return None
+        if not resolved:
+            return None
+        if isinstance(resolved, tuple):
+            path, layers_info = resolved
+        else:
+            path, layers_info = resolved, None
+        if not path or not Path(path).is_file():
+            return None
+        tokenizer = tokenizer_for_model(path)
+        if tokenizer is None:
+            return None
+        kernel = ensure_layer_kernel(plan.entry_id, str(path), layers_info)
+        if kernel is None:
+            return None
+        try:
+            info = kernel.file.embedding_info(expected_vocab=len(tokenizer))
+        except ValueError:
+            return None
+        if info["embedding"] is None:
+            return None
+        return kernel, tokenizer
+
+    def _stream_real(self, setup, prompt, params, settings, cancel, route, plan, layers):
+        """DIST-04: токены → эмбеддинги → слои (локально/RPC) → LM-head → сэмплер → текст."""
+        kernel, tokenizer = setup
+        started = time.perf_counter()
+        sampling = SamplingParams.from_chat_params(params)
+        rng = sampling.make_rng()
+        window = max(1, min(params.context, MAX_KV_TOKENS))
+        kv_cache: dict[int, KVState] = {index: [] for index in layers}
+        remote_nodes = self._node_map(route, plan.remote_layers, plan)
+
+        embed_index = next(
+            (
+                i
+                for i, layer in enumerate(kernel.layers)
+                if "embed" in str(getattr(layer, "name", "")).lower()
+            ),
+            None,
+        )
+        output_index = next(
+            (
+                i
+                for i, layer in enumerate(kernel.layers)
+                if "output" in str(getattr(layer, "name", "")).lower()
+                or "lm_head" in str(getattr(layer, "name", "")).lower()
+            ),
+            None,
+        )
+
+        def apply_layers(state):
+            for index in layers:
+                if cancel.is_set():
+                    break
+                if index in (embed_index, output_index):
+                    # DIST-04: embedding — lookup координатора до слоёв,
+                    # LM-head — после слоёв; в цепочке не применяем второй раз.
+                    continue
+                if index in plan.remote_layers:
+                    address = (
+                        plan.remote_node(index)
+                        or remote_nodes.get(index)
+                        or self._discovered_node(index, plan.entry_id)
+                    )
+                    if not address:
+                        raise RuntimeError(f"нет узла для слоя {index}")
+                    try:
+                        state, kv_cache[index] = self.remote.forward_state(
+                            address, plan.entry_id, index, state, kv_cache[index], window
+                        )
+                    except Exception:
+                        if self.orchestrator is not None:
+                            self.orchestrator.mark_failure(address, "forward failed")
+                        raise
+                    if self.orchestrator is not None:
+                        self.orchestrator.mark_success(address)
+                else:
+                    state, kv_cache[index] = layer_transform_with_kv(
+                        plan.entry_id, index, state, kv_cache[index], window
+                    )
+            return state
+
+        def final_chunk(tokens: int, first_ms: int, gen_started: float):
+            elapsed = time.perf_counter() - gen_started
+            return GenerationChunk(
+                text="",
+                done=True,
+                stats=GenerationStats(
+                    ttft_ms=first_ms,
+                    prefill_ms=first_ms,
+                    tokens=tokens,
+                    tokens_per_sec=tokens / max(elapsed, 0.001),
+                    route=list(route),
+                    demo=False,
+                ),
+            )
+
+        text_in = (f"{params.system_prompt}\n" if params.system_prompt else "") + prompt
+        token_ids = tokenizer.encode(text_in)
+        if not token_ids:
+            token_ids = [int(tokenizer.bos_id or 0)]
+        hidden = None
+        prefill_started = time.perf_counter()
+        try:
+            for token_id in token_ids:
+                hidden = apply_layers(kernel.embedding_vector(int(token_id)))
+                if cancel.is_set():
+                    break
+        except Exception as exc:
+            yield GenerationChunk(
+                text=f"\n[ошибка RPC слоя: {exc}]", done=True, error=True, error_code="layer_rpc_error"
+            )
+            return
+        prefill_ms = int((time.perf_counter() - prefill_started) * 1000)
+        if cancel.is_set():
+            yield final_chunk(0, prefill_ms, prefill_started)
+            return
+
+        generated: list[int] = []
+        seen = list(token_ids)
+        out_text = ""
+        emitted_text = ""
+        first_token_ms = 0
+        generation_started = time.perf_counter()
+        stopped = False
+        while not cancel.is_set() and len(generated) < max(1, int(params.max_tokens)):
+            if hidden is None:
+                break
+            try:
+                logits = kernel.logits(hidden)
+            except Exception as exc:
+                yield GenerationChunk(
+                    text=f"\n[ошибка LM-head: {exc}]", done=True, error=True, error_code="inference_error"
+                )
+                return
+            next_id = sample_token(logits, sampling, rng, seen_ids=seen)
+            if tokenizer.eos_id is not None and next_id == int(tokenizer.eos_id):
+                break
+            generated.append(next_id)
+            seen.append(next_id)
+            out_text += tokenizer.decode([next_id], skip_special=True)
+            visible = truncate_at_stop(out_text, sampling.stop)
+            stopped = len(visible) != len(out_text)
+            hold = 0 if stopped else partial_stop_suffix_len(visible, sampling.stop)
+            safe = visible[: len(visible) - hold] if hold else visible
+            if safe.startswith(emitted_text) and len(safe) > len(emitted_text):
+                if not first_token_ms:
+                    first_token_ms = int((time.perf_counter() - generation_started) * 1000) + prefill_ms
+                yield GenerationChunk(text=safe[len(emitted_text) :])
+                emitted_text = safe
+            if stopped:
+                break
+            try:
+                hidden = apply_layers(kernel.embedding_vector(next_id))
+            except Exception as exc:
+                yield GenerationChunk(
+                    text=f"\n[ошибка RPC слоя: {exc}]", done=True, error=True, error_code="layer_rpc_error"
+                )
+                return
+        if not stopped and not cancel.is_set():
+            visible = truncate_at_stop(out_text, sampling.stop)
+            if visible.startswith(emitted_text) and len(visible) > len(emitted_text):
+                if not first_token_ms:
+                    first_token_ms = int((time.perf_counter() - generation_started) * 1000) + prefill_ms
+                yield GenerationChunk(text=visible[len(emitted_text) :])
+        yield final_chunk(len(generated), first_token_ms or prefill_ms, generation_started)
 
     def _seed_activation(self, prompt: str, system_prompt: str, salt: int = 0) -> list[float]:
         digest = hashlib.sha256(f"{system_prompt}\n{prompt}\n{salt}".encode("utf-8")).digest()
