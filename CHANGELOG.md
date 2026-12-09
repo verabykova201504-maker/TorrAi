@@ -14,6 +14,10 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- llama-server runtime lifecycle (INFER-01): `/health` polling with configurable
+  timeout/port, process logs in `logs/llama-server.log`, early-exit errors carry the
+  last log line, and unhealthy processes are stopped/restarted. Covered by
+  `LlamaServerRuntimeTests`.
 - Catalog dedupe and manifest exchange (MODEL-08): dedupe by infohash in
   save/load/upsert, `export_manifest`/`import_manifest` for `manifest.json` with
   duplicate rejection and an optional strict signature gate. Covered by

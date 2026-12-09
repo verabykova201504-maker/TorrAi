@@ -413,6 +413,8 @@ class Settings:
     max_attachment_mb: int = 32
     llama_server_path: str = ""
     llama_server_args: str = "-c 8192 -ngl 99"
+    llama_port: int = 8081
+    llama_health_timeout_s: float = 30.0  # INFER-01: ожидание GET /health после запуска
     # Точная настройка GPU. -1 = авто (по профилю/VRAM).
     gpu_device: int = -1
     gpu_layers: int = -1

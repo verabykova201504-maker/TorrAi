@@ -618,12 +618,62 @@ class RuntimeManager:
     def active(self) -> bool:
         return self.process is not None and self.process.poll() is None
 
+    @property
+    def _port(self) -> int:
+        return int(getattr(self.settings, "llama_port", 8081) or 8081)
+
+    @property
+    def _health_timeout(self) -> float:
+        return max(0.5, float(getattr(self.settings, "llama_health_timeout_s", 30.0) or 30.0))
+
+    def _log_path(self) -> Path:
+        return Path(self.settings.data_dir).expanduser() / "logs" / "llama-server.log"
+
+    def _health_url(self) -> str:
+        host = str(self.settings.api_host or "127.0.0.1")
+        if host in ("0.0.0.0", "::"):
+            host = "127.0.0.1"
+        return f"http://{host}:{self._port}/health"
+
+    def _health_once(self, timeout: float = 0.5) -> bool:
+        try:
+            with urllib.request.urlopen(self._health_url(), timeout=timeout) as response:
+                return int(getattr(response, "status", 200) or 200) == 200
+        except urllib.error.HTTPError:
+            return False  # 503 = модель ещё загружается
+        except (urllib.error.URLError, OSError):
+            return False
+
+    def _wait_healthy(self) -> bool:
+        """INFER-01: поллинг /health до таймаута или смерти процесса."""
+        deadline = time.monotonic() + self._health_timeout
+        while time.monotonic() < deadline:
+            if not self.active:
+                return False
+            if self._health_once(timeout=0.5):
+                return True
+            time.sleep(0.25)
+        return self.active and self._health_once(timeout=1.0)
+
+    def _log_tail(self, limit: int = 300) -> str:
+        try:
+            data = self._log_path().read_bytes()[-4096:]
+            lines = [line.strip() for line in data.decode("utf-8", "replace").splitlines() if line.strip()]
+            return lines[-1][:limit] if lines else ""
+        except OSError:
+            return ""
+
     def ensure(self, model_path: str = "") -> bool:
         if self.settings.inference_mode != "llama-server":
             return True
         requested = str(model_path or "").strip()
         if self.active and (not requested or requested == self._model_path):
-            return True
+            if self._health_once(timeout=min(2.0, self._health_timeout)):
+                self.last_error = ""
+                return True
+            if self.active:
+                self.last_error = "R4: llama-server не отвечает на /health — перезапуск"
+                self.stop()
         if self.active and requested and requested != self._model_path:
             self.stop()
         if not self.settings.llama_server_path:
@@ -637,7 +687,8 @@ class RuntimeManager:
         if not model_file.exists():
             self.last_error = f"R4: файл модели не найден: {model}"
             return False
-        port = int(getattr(self.settings, "llama_port", 8081) or 8081)
+        port = self._port
+        log_handle = None
         try:
             args = [
                 self.settings.llama_server_path,
@@ -660,17 +711,36 @@ class RuntimeManager:
                 ).split()
             else:
                 args += self.settings.llama_server_args.split()
-            self.process = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            log_path = self._log_path()
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            log_handle = open(log_path, "ab")
+            self.process = subprocess.Popen(
+                args, stdout=log_handle, stderr=subprocess.STDOUT
+            )
             self._model_path = str(model_file)
-            time.sleep(0.8)
-            if not self.active:
-                self.last_error = "R4: llama-server завершился сразу после запуска"
+            if not self._wait_healthy():
+                if not self.active:
+                    tail = self._log_tail()
+                    hint = f": {tail}" if tail else " (подробности в logs/llama-server.log)"
+                    self.last_error = f"R4: llama-server завершился сразу после запуска{hint}"
+                else:
+                    self.last_error = (
+                        f"R4: llama-server не прошёл health-check за "
+                        f"{self._health_timeout:.0f}с на порту {port} (лог: {log_path})"
+                    )
+                    self.stop()
                 return False
             self.last_error = ""
             return True
         except OSError as exc:
             self.last_error = str(exc)
             return False
+        finally:
+            if log_handle is not None:
+                try:
+                    log_handle.close()
+                except OSError:
+                    pass
 
     def stop(self) -> None:
         if self.process and self.process.poll() is None:

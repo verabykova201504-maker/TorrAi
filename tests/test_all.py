@@ -4839,29 +4839,50 @@ class UrlImportTests(unittest.TestCase):
                 self._alive = False
 
         with tempfile.TemporaryDirectory() as tmp:
-            settings = Settings(
-                data_dir=tmp,
-                inference_mode="llama-server",
-                llama_server_path=str(Path(tmp) / "fake-llama-server.exe"),
-            )
-            manager = RuntimeManager(settings)
-            missing = Path(tmp) / "absent.gguf"
-            self.assertFalse(manager.ensure(str(missing)))
-            self.assertIn("не найден", manager.last_error)
+            # INFER-01: фейковый процесс дополнен реальным /health на порту из настроек.
+            class HealthHandler(BaseHTTPRequestHandler):
+                def do_GET(self):  # noqa: N802
+                    body = b'{"status":"ok"}'
+                    self.send_response(200 if self.path == "/health" else 404)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
 
-            model = Path(tmp) / "model.gguf"
-            model.write_bytes(b"GGUF")
-            with mock.patch.object(adapters_module.subprocess, "Popen", FakeProcess):
-                self.assertTrue(manager.ensure(str(model)), manager.last_error)
-                self.assertTrue(manager.active)
-                manager.stop()
-            self.assertFalse(manager.active)
+                def log_message(self, *args):
+                    pass
 
-            # Реальный запуск с несуществующим бинарником не должен падать трейсбеком.
-            manager2 = RuntimeManager(settings)
-            self.assertFalse(manager2.ensure(str(model)))
-            self.assertTrue(manager2.last_error)
-            self.assertNotIn("Path", manager2.last_error)
+            health_server = ThreadingHTTPServer(("127.0.0.1", 0), HealthHandler)
+            health_thread = threading.Thread(target=health_server.serve_forever, daemon=True)
+            health_thread.start()
+            try:
+                settings = Settings(
+                    data_dir=tmp,
+                    inference_mode="llama-server",
+                    llama_server_path=str(Path(tmp) / "fake-llama-server.exe"),
+                    llama_port=health_server.server_address[1],
+                    llama_health_timeout_s=5.0,
+                )
+                manager = RuntimeManager(settings)
+                missing = Path(tmp) / "absent.gguf"
+                self.assertFalse(manager.ensure(str(missing)))
+                self.assertIn("не найден", manager.last_error)
+
+                model = Path(tmp) / "model.gguf"
+                model.write_bytes(b"GGUF")
+                with mock.patch.object(adapters_module.subprocess, "Popen", FakeProcess):
+                    self.assertTrue(manager.ensure(str(model)), manager.last_error)
+                    self.assertTrue(manager.active)
+                    manager.stop()
+                self.assertFalse(manager.active)
+
+                # Реальный запуск с несуществующим бинарником не должен падать трейсбеком.
+                manager2 = RuntimeManager(settings)
+                self.assertFalse(manager2.ensure(str(model)))
+                self.assertTrue(manager2.last_error)
+                self.assertNotIn("Path", manager2.last_error)
+            finally:
+                health_server.shutdown()
+                health_server.server_close()
 
 class IntegrityFixesTests(unittest.TestCase):
     """Фиксы R1/R5/R6 перед упаковкой модели и кода агента."""
@@ -6468,6 +6489,143 @@ class CatalogDedupeTests(unittest.TestCase):
                 self.assertEqual(entry.manifest.release_id, manifest.release_id)
             finally:
                 service.store.close()
+
+
+class LlamaServerRuntimeTests(unittest.TestCase):
+    """INFER-01: llama-server — аргументы, health-check, логи, остановка."""
+
+    @staticmethod
+    def _settings(tmp: str, port: int, timeout: float = 5.0, **overrides) -> Settings:
+        params = dict(
+            data_dir=tmp,
+            inference_mode="llama-server",
+            llama_server_path="fake-llama-server",
+            llama_port=port,
+            llama_health_timeout_s=timeout,
+            llama_server_args="-c 4096",
+        )
+        params.update(overrides)
+        return Settings(**params)
+
+    @staticmethod
+    def _health_server(hits_to_503: int = 0):
+        state = {"hits": 0}
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802
+                state["hits"] += 1
+                code = 503 if state["hits"] <= hits_to_503 else 200
+                body = b'{"status":"ok"}'
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        return server, state
+
+    @staticmethod
+    def _fake_process_class(alive: bool = True, log_line: bytes = b"", capture: list | None = None):
+        class FakeProcess:  # noqa: D401
+            def __init__(self, args, **kwargs) -> None:
+                if capture is not None:
+                    capture.append((list(args), kwargs))
+                if log_line and kwargs.get("stdout") is not None:
+                    try:
+                        kwargs["stdout"].write(log_line)
+                        kwargs["stdout"].flush()
+                    except (OSError, ValueError):
+                        pass
+                self._alive = alive
+
+            def poll(self):
+                return None if self._alive else 1
+
+            def terminate(self) -> None:
+                self._alive = False
+
+            def wait(self, timeout=None):
+                return 0
+
+            def kill(self) -> None:
+                self._alive = False
+
+        return FakeProcess
+
+    def test_ensure_polls_health_and_passes_args_and_logs(self) -> None:
+        from torr_ai.inference import adapters as adapters_module
+        from torr_ai.inference.adapters import RuntimeManager
+
+        server, _state = self._health_server(hits_to_503=2)
+        captured: list = []
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                model = Path(tmp) / "model.gguf"
+                model.write_bytes(b"GGUF")
+                manager = RuntimeManager(self._settings(tmp, server.server_address[1]))
+                with mock.patch.object(
+                    adapters_module.subprocess,
+                    "Popen",
+                    self._fake_process_class(capture=captured),
+                ):
+                    self.assertTrue(manager.ensure(str(model)), manager.last_error)
+                    args, kwargs = captured[0]
+                    self.assertIn("-m", args)
+                    self.assertIn(str(model), args)
+                    self.assertIn("--port", args)
+                    self.assertEqual(args[args.index("--port") + 1], str(server.server_address[1]))
+                    self.assertIn("-c", args)
+                    self.assertIn("4096", args)
+                    self.assertIsNot(kwargs.get("stdout"), adapters_module.subprocess.DEVNULL)
+                    manager.stop()
+                self.assertTrue((Path(tmp) / "logs" / "llama-server.log").is_file())
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_ensure_reports_early_exit_with_log_tail(self) -> None:
+        from torr_ai.inference import adapters as adapters_module
+        from torr_ai.inference.adapters import RuntimeManager
+
+        with tempfile.TemporaryDirectory() as tmp:
+            model = Path(tmp) / "model.gguf"
+            model.write_bytes(b"GGUF")
+            manager = RuntimeManager(self._settings(tmp, 0, timeout=3.0))
+            with mock.patch.object(
+                adapters_module.subprocess,
+                "Popen",
+                self._fake_process_class(
+                    alive=False, log_line=b"error: address already in use\n"
+                ),
+            ):
+                self.assertFalse(manager.ensure(str(model)))
+            self.assertIn("завершился сразу", manager.last_error)
+            self.assertIn("address already in use", manager.last_error)
+
+    def test_health_timeout_stops_process(self) -> None:
+        from torr_ai.inference import adapters as adapters_module
+        from torr_ai.inference.adapters import RuntimeManager
+
+        with tempfile.TemporaryDirectory() as tmp:
+            model = Path(tmp) / "model.gguf"
+            model.write_bytes(b"GGUF")
+            # порт 0/случайный закрытый: health никогда не ответит.
+            manager = RuntimeManager(self._settings(tmp, 9, timeout=1.0))
+            started = time.monotonic()
+            with mock.patch.object(
+                adapters_module.subprocess,
+                "Popen",
+                self._fake_process_class(alive=True),
+            ):
+                self.assertFalse(manager.ensure(str(model)))
+                self.assertIsNone(manager.process)
+            self.assertLess(time.monotonic() - started, 10.0)
+            self.assertIn("health-check", manager.last_error)
 
 
 if __name__ == "__main__":
