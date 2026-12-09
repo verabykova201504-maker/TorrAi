@@ -28,46 +28,9 @@ from ..core.autoconfig import (
 )
 from ..core.multimodal import CAPABILITY_MODES
 from ..core.rules import RULES
+from . import i18n
 from .theme import make_scroll_area
 
-SECURITY_HELP = (
-    "<b>Проверка данных (R1, R2, R4)</b><br>"
-    "Каждый кусок проверяется по SHA-1 из .torrent и по SHA-256 из подписанного "
-    "манифеста. Слои и компоненты (токенизатор, конфиг, квантование) "
-    "проверяются теми же правилами. Непроверенные байты попадают в карантин, "
-    "не пишутся в рабочий кэш и не раздаются; кнопка Run остаётся неактивной.<br><br>"
-    "<b>Подписи Ed25519 (R3, R12, R25–R28)</b><br>"
-    "Манифесты и объявления узлов подписываются Ed25519. Ключ каталога зашит в "
-    "конфиг, публикация требует явного согласия, а node_id может быть "
-    "самосертифицирующимся (выводится из публичного ключа).<br><br>"
-    "<b>Квоты и диск (R5–R7)</b><br>"
-    "Действуют общая квота, квоты HDD/SSD, лимит на релиз и очередь загрузок. "
-    "Запись идёт только в sandbox; раздача — через hardlink/read-only view и "
-    "только после полной проверки.<br><br>"
-    "<b>Канал узлов: TLS + HMAC (R9)</b><br>"
-    "RPC удалённых слоёв защищён HMAC-SHA256 (timestamp + nonce от повторов) и "
-    "опционально TLS с закреплённым сертификатом. Порт узла не выставляется "
-    "наружу по умолчанию.<br><br>"
-    "<b>Приватность (R10, R11, R18)</b><br>"
-    "Удалённым узлам передаются только активации, промпты не уходят в "
-    "каталог/телеметрию. KV-кэш остаётся на узле-владельце диапазона, план "
-    "слоёв фиксируется на запрос, действуют бюджеты задержки и лимит "
-    "remote-переходов.<br><br>"
-    "<b>Репутация и наблюдатели (R12, R20–R24, R29)</b><br>"
-    "Голоса наблюдателей принимаются по Ed25519-подписи, с учётом закреплённых "
-    "ключей, бан-листа, кворума, TTL challenge, PoW и подтверждённой раздачи. "
-    "Чужие хеши и фальшивые объявления ведут к бану; лицензии уважаются.<br><br>"
-    "<b>Кредиты и ваучеры (R31–R33)</b><br>"
-    "Кредиты сидинга можно подтверждать подписанными ваучерами, чекпоинтами в "
-    "DHT и квитанциями списания у провайдера. Баланс и квитанции проверяются "
-    "подписью, а не доверием на слово.<br><br>"
-    "<b>Доступность (R13–R19)</b><br>"
-    "Чат доступен только для ГОТОВОЙ модели с проверенной подписью. Stop "
-    "прерывает генерацию, потеря узла помечает ответ неполным, простой "
-    "выгружает модель, а смена модели начинает новую сессию.<br><br>"
-    "<b>R1–R33</b><br>"
-    "Полный список нормативных правил открыт на вкладке «Правила R1–R33»."
-)
 
 
 class SettingsView(QWidget):
@@ -84,68 +47,89 @@ class SettingsView(QWidget):
         form_all.setSpacing(10)
         s = service.settings
 
+        # UI-01: подписи/группы регистрируются для живой смены языка.
+        self._form_labels: list[tuple] = []
+        self._check_labels: list[tuple] = []
+        self._combo_items: list[tuple] = []
+        self._spin_suffixes: list[tuple] = []
+        self._placeholders: list[tuple] = []
+        self._group_titles: list[tuple] = []
+
         # ---------- простой режим ----------
-        simple = QGroupBox("Основные настройки (остальное — автоматически)")
+        simple = QGroupBox(i18n.t("set.simple_title"))
+        self._group_titles.append((simple, "set.simple_title"))
         simple_form = QFormLayout(simple)
         simple_form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
         simple_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
         simple_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
-        self.chk_auto = QCheckBox("Автоматические настройки (рекомендуется)")
+        self.chk_auto = QCheckBox(i18n.t("set.chk_auto"))
         self.chk_auto.setChecked(bool(getattr(s, "simple_mode", True)))
         self.simple_quota = QSpinBox()
         self.simple_quota.setRange(1, 4096)
         self.simple_quota.setValue(int(recommended(s)["quota_gb"]))
-        self.simple_quota.setSuffix(" ГБ")
+        self.simple_quota.setSuffix(i18n.t("set.simple_quota_gb"))
+        self._spin_suffixes.append((self.simple_quota, "set.simple_quota_gb"))
         self.simple_speed = QComboBox()
-        self.simple_speed.addItem("Авто — без ограничений", "auto")
-        self.simple_speed.addItem("Умеренно", "moderate")
-        self.simple_speed.addItem("Экономия трафика", "slow")
+        self.simple_speed.addItem(i18n.t("set.speed_auto"), "auto")
+        self.simple_speed.addItem(i18n.t("set.speed_moderate"), "moderate")
+        self.simple_speed.addItem(i18n.t("set.speed_slow"), "slow")
+        self._combo_items.append(
+            (self.simple_speed, [("auto", "set.speed_auto"), ("moderate", "set.speed_moderate"), ("slow", "set.speed_slow")])
+        )
         self.simple_speed.setCurrentIndex(
             max(0, self.simple_speed.findData(getattr(s, "speed_profile", "auto")))
         )
         self.simple_resources = QComboBox()
-        self.simple_resources.addItem("Авто — по объёму ОЗУ", "auto")
-        self.simple_resources.addItem("Экономно", "low")
-        self.simple_resources.addItem("Больше памяти", "high")
+        self.simple_resources.addItem(i18n.t("set.res_auto"), "auto")
+        self.simple_resources.addItem(i18n.t("set.res_low"), "low")
+        self.simple_resources.addItem(i18n.t("set.res_high"), "high")
+        self._combo_items.append(
+            (self.simple_resources, [("auto", "set.res_auto"), ("low", "set.res_low"), ("high", "set.res_high")])
+        )
         self.simple_resources.setCurrentIndex(
             max(0, self.simple_resources.findData(getattr(s, "resource_profile", "auto")))
         )
         self.simple_mode = QComboBox()
-        self.simple_mode.addItem("Демо — без весов (по умолчанию)", "demo")
-        self.simple_mode.addItem("Локальный ИИ через API", "openai")
-        self.simple_mode.addItem("Локальный llama-server", "llama-server")
-        self.simple_mode.addItem("Распределённые слои", "distributed")
+        self.simple_mode.addItem(i18n.t("set.mode_demo"), "demo")
+        self.simple_mode.addItem(i18n.t("set.mode_openai"), "openai")
+        self.simple_mode.addItem(i18n.t("set.mode_llama"), "llama-server")
+        self.simple_mode.addItem(i18n.t("set.mode_distributed"), "distributed")
+        self._combo_items.append(
+            (
+                self.simple_mode,
+                [("demo", "set.mode_demo"), ("openai", "set.mode_openai"), ("llama-server", "set.mode_llama"), ("distributed", "set.mode_distributed")],
+            )
+        )
         self.simple_mode.setCurrentIndex(
             max(0, self.simple_mode.findData(s.inference_mode))
         )
-        self.simple_remote = QCheckBox("Использовать удалённые узлы, если они есть")
+        self.simple_remote = QCheckBox(i18n.t("set.simple_remote"))
         self.simple_remote.setChecked(bool(getattr(s, "remote_nodes_allowed", True)))
-        self.simple_api = QCheckBox("Локальный API на 127.0.0.1:8080")
+        self.simple_api = QCheckBox(i18n.t("set.simple_api"))
         self.simple_api.setChecked(s.api_enabled)
         self.lbl_auto = QLabel()
         self.lbl_auto.setWordWrap(True)
         self.lbl_auto.setObjectName("hint")
         simple_form.addRow("", self.chk_auto)
-        simple_form.addRow("Место под модели:", self.simple_quota)
-        simple_form.addRow("Скорость:", self.simple_speed)
-        simple_form.addRow("Память и контекст:", self.simple_resources)
-        simple_form.addRow("Режим:", self.simple_mode)
+        self._row(simple_form, "set.quota_place", self.simple_quota)
+        self._row(simple_form, "set.speed", self.simple_speed)
+        self._row(simple_form, "set.memory_context", self.simple_resources)
+        self._row(simple_form, "set.mode_label", self.simple_mode)
         simple_form.addRow("", self.simple_remote)
         simple_form.addRow("", self.simple_api)
         security_row = QHBoxLayout()
-        security_hint = QLabel(
-            "Проверка SHA-256/SHA-1, подписи Ed25519, карантин, квоты, TLS+HMAC, "
-            "репутация и кредиты R1–R33."
-        )
+        security_hint = QLabel(i18n.t("set.security_hint"))
+        self._security_hint = security_hint
         security_hint.setWordWrap(True)
         security_hint.setObjectName("hint")
         btn_security = QPushButton("?")
         btn_security.setFixedWidth(30)
-        btn_security.setToolTip("Полное описание безопасности и хранения данных")
+        btn_security.setToolTip(i18n.t("set.security_tip"))
+        self._btn_security = btn_security
         btn_security.clicked.connect(self.show_security_help)
         security_row.addWidget(security_hint, 1)
         security_row.addWidget(btn_security)
-        simple_form.addRow("Безопасность:", security_row)
+        self._row(simple_form, "set.security_label", security_row)
         simple_form.addRow("", self.lbl_auto)
         form_all.addWidget(simple)
 
@@ -154,71 +138,90 @@ class SettingsView(QWidget):
         advanced_layout.setContentsMargins(0, 0, 0, 0)
         advanced_layout.setSpacing(10)
 
-        net = QGroupBox("Сеть и торренты (R5–R7)")
+        net = QGroupBox(i18n.t("set.net_title"))
+        self._group_titles.append((net, "set.net_title"))
         form = QFormLayout(net)
         self.listen = QSpinBox(); self.listen.setRange(1024, 65535); self.listen.setValue(s.listen_port)
-        self.down = QSpinBox(); self.down.setRange(0, 1_000_000); self.down.setValue(s.download_limit_kbps); self.down.setSuffix(" КБ/с")
-        self.up = QSpinBox(); self.up.setRange(0, 1_000_000); self.up.setValue(s.upload_limit_kbps); self.up.setSuffix(" КБ/с")
+        self.down = QSpinBox(); self.down.setRange(0, 1_000_000); self.down.setValue(s.download_limit_kbps); self.down.setSuffix(i18n.t("form.kbps_suffix"))
+        self.up = QSpinBox(); self.up.setRange(0, 1_000_000); self.up.setValue(s.upload_limit_kbps); self.up.setSuffix(i18n.t("form.kbps_suffix"))
+        self._spin_suffixes.append((self.down, "form.kbps_suffix"))
+        self._spin_suffixes.append((self.up, "form.kbps_suffix"))
         self.peers = QSpinBox(); self.peers.setRange(1, 1000); self.peers.setValue(s.max_peers)
-        self.quota = QSpinBox(); self.quota.setRange(1, 4096); self.quota.setValue(int(s.quota_gb)); self.quota.setSuffix(" ГБ")
+        self.quota = QSpinBox(); self.quota.setRange(1, 4096); self.quota.setValue(int(s.quota_gb)); self.quota.setSuffix(i18n.t("set.simple_quota_gb"))
+        self._spin_suffixes.append((self.quota, "set.simple_quota_gb"))
         self.dht = QCheckBox(); self.dht.setChecked(s.enable_dht)
         self.upnp = QCheckBox(); self.upnp.setChecked(s.enable_upnp)
         self.webseed = QCheckBox(); self.webseed.setChecked(s.webseeds_enabled)
-        self.require_layer_sha = QCheckBox("R1: требовать SHA-256 слоя для сетевой догрузки")
+        self.require_layer_sha = QCheckBox(i18n.t("set.require_layer_sha"))
         self.require_layer_sha.setChecked(getattr(s, "require_layer_sha256", True))
+        self._check_labels.append((self.require_layer_sha, "set.require_layer_sha"))
         self.webseed_urls = QLineEdit(", ".join(getattr(s, "webseed_urls", [])))
-        self.webseed_urls.setPlaceholderText("http://host/model.gguf, https://host/layers/{index}")
-        self.real = QCheckBox("использовать libtorrent, если есть .torrent"); self.real.setChecked(s.use_real_libtorrent)
-        self.discovery = QCheckBox("обнаружение узлов слоёв (LAN)"); self.discovery.setChecked(s.discovery_enabled)
-        self.node_enabled = QCheckBox("быть узлом слоёв"); self.node_enabled.setChecked(s.layer_node_enabled)
-        self.node_tls = QCheckBox("TLS поверх HMAC-канала узлов"); self.node_tls.setChecked(s.layer_node_tls)
+        self.webseed_urls.setPlaceholderText(i18n.t("set.webseed_urls_ph"))
+        self._placeholders.append((self.webseed_urls, "set.webseed_urls_ph"))
+        self.real = QCheckBox(i18n.t("set.use_libtorrent")); self.real.setChecked(s.use_real_libtorrent)
+        self._check_labels.append((self.real, "set.use_libtorrent"))
+        self.discovery = QCheckBox(i18n.t("set.discovery")); self.discovery.setChecked(s.discovery_enabled)
+        self._check_labels.append((self.discovery, "set.discovery"))
+        self.node_enabled = QCheckBox(i18n.t("set.be_node")); self.node_enabled.setChecked(s.layer_node_enabled)
+        self._check_labels.append((self.node_enabled, "set.be_node"))
+        self.node_tls = QCheckBox(i18n.t("set.node_tls")); self.node_tls.setChecked(s.layer_node_tls)
+        self._check_labels.append((self.node_tls, "set.node_tls"))
         self.node_port = QSpinBox(); self.node_port.setRange(1024, 65535); self.node_port.setValue(s.layer_node_port)
-        self.node_dht = QCheckBox("публичный DHT (BEP44)"); self.node_dht.setChecked(s.layer_node_dht)
-        self.rep_gossip = QCheckBox("gossip подписанной репутации"); self.rep_gossip.setChecked(getattr(s, "reputation_gossip_enabled", True))
+        self.node_dht = QCheckBox(i18n.t("set.node_dht")); self.node_dht.setChecked(s.layer_node_dht)
+        self._check_labels.append((self.node_dht, "set.node_dht"))
+        self.rep_gossip = QCheckBox(i18n.t("set.rep_gossip")); self.rep_gossip.setChecked(getattr(s, "reputation_gossip_enabled", True))
+        self._check_labels.append((self.rep_gossip, "set.rep_gossip"))
         self.node_dht_port = QSpinBox(); self.node_dht_port.setRange(1024, 65535); self.node_dht_port.setValue(s.layer_node_dht_port)
-        self.node_host = QLineEdit(s.layer_node_host); self.node_host.setPlaceholderText("внешний IP/hostname, пусто = авто")
+        self.node_host = QLineEdit(s.layer_node_host); self.node_host.setPlaceholderText(i18n.t("set.node_host_ph"))
+        self._placeholders.append((self.node_host, "set.node_host_ph"))
         self.bootstrap = QLineEdit(s.dht_bootstrap_nodes)
         self.secret = QLineEdit(s.mesh_secret)
-        form.addRow("Порт:", self.listen)
-        form.addRow("Лимит ↓:", self.down)
-        form.addRow("Лимит ↑:", self.up)
-        form.addRow("Макс. пиров:", self.peers)
-        form.addRow("Квота диска:", self.quota)
-        form.addRow("DHT:", self.dht)
-        form.addRow("UPnP:", self.upnp)
-        form.addRow("Web-seeds:", self.webseed)
+        self._row(form, "set.port", self.listen)
+        self._row(form, "set.down_limit", self.down)
+        self._row(form, "set.up_limit", self.up)
+        self._row(form, "set.max_peers", self.peers)
+        self._row(form, "set.disk_quota", self.quota)
+        self._row(form, "set.dht_label", self.dht)
+        self._row(form, "set.upnp_label", self.upnp)
+        self._row(form, "set.webseeds_label", self.webseed)
         form.addRow("", self.require_layer_sha)
-        form.addRow("URL web-seeds:", self.webseed_urls)
+        self._row(form, "set.url_webseeds", self.webseed_urls)
         form.addRow("", self.real)
         form.addRow("", self.discovery)
         form.addRow("", self.node_enabled)
         form.addRow("", self.node_tls)
-        form.addRow("Порт узла слоёв:", self.node_port)
+        self._row(form, "set.node_port", self.node_port)
         form.addRow("", self.node_dht)
         form.addRow("", self.rep_gossip)
-        form.addRow("Порт DHT узла:", self.node_dht_port)
-        form.addRow("Внешний адрес узла:", self.node_host)
-        form.addRow("DHT bootstrap:", self.bootstrap)
-        form.addRow("Секрет сети (HMAC):", self.secret)
+        self._row(form, "set.dht_node_port", self.node_dht_port)
+        self._row(form, "set.external_host", self.node_host)
+        self._row(form, "set.dht_bootstrap", self.bootstrap)
+        self._row(form, "set.net_secret", self.secret)
         advanced_layout.addWidget(net)
 
-        disk = QGroupBox("Диск и очередь загрузок (R5/R7)")
+        disk = QGroupBox(i18n.t("set.disk_title"))
+        self._group_titles.append((disk, "set.disk_title"))
         form_disk = QFormLayout(disk)
         self.tier = QComboBox()
-        self.tier.addItem("Авто — каталог из data_dir", "auto")
-        self.tier.addItem("HDD — отдельная папка и квота", "hdd")
-        self.tier.addItem("SSD — отдельная папка и квота", "ssd")
+        self.tier.addItem(i18n.t("set.tier_auto"), "auto")
+        self.tier.addItem(i18n.t("set.tier_hdd"), "hdd")
+        self.tier.addItem(i18n.t("set.tier_ssd"), "ssd")
+        self._combo_items.append(
+            (self.tier, [("auto", "set.tier_auto"), ("hdd", "set.tier_hdd"), ("ssd", "set.tier_ssd")])
+        )
         self.tier.setCurrentIndex(
             max(0, self.tier.findData(getattr(s, "storage_tier", "auto")))
         )
         self.hdd_dir = QLineEdit(str(getattr(s, "data_dir_hdd", "") or ""))
-        self.hdd_dir.setPlaceholderText("папка кэша на HDD")
+        self.hdd_dir.setPlaceholderText(i18n.t("set.hdd_ph"))
+        self._placeholders.append((self.hdd_dir, "set.hdd_ph"))
         btn_hdd = QPushButton("…")
         btn_hdd.setMaximumWidth(32)
         btn_hdd.clicked.connect(lambda: self._pick_dir(self.hdd_dir))
         hdd_row = QHBoxLayout(); hdd_row.addWidget(self.hdd_dir); hdd_row.addWidget(btn_hdd)
         self.ssd_dir = QLineEdit(str(getattr(s, "data_dir_ssd", "") or ""))
-        self.ssd_dir.setPlaceholderText("папка кэша на SSD")
+        self.ssd_dir.setPlaceholderText(i18n.t("set.ssd_ph"))
+        self._placeholders.append((self.ssd_dir, "set.ssd_ph"))
         btn_ssd = QPushButton("…")
         btn_ssd.setMaximumWidth(32)
         btn_ssd.clicked.connect(lambda: self._pick_dir(self.ssd_dir))
@@ -227,41 +230,45 @@ class SettingsView(QWidget):
         self.quota_hdd.setRange(0, 100_000)
         self.quota_hdd.setDecimals(0)
         self.quota_hdd.setValue(float(getattr(s, "quota_hdd_gb", 0.0) or 0.0))
-        self.quota_hdd.setSuffix(" ГБ (0 = общая)")
+        self.quota_hdd.setSuffix(i18n.t("set.quota_shared_suffix"))
+        self._spin_suffixes.append((self.quota_hdd, "set.quota_shared_suffix"))
         self.quota_ssd = QDoubleSpinBox()
         self.quota_ssd.setRange(0, 100_000)
         self.quota_ssd.setDecimals(0)
         self.quota_ssd.setValue(float(getattr(s, "quota_ssd_gb", 0.0) or 0.0))
-        self.quota_ssd.setSuffix(" ГБ (0 = общая)")
+        self.quota_ssd.setSuffix(i18n.t("set.quota_shared_suffix"))
+        self._spin_suffixes.append((self.quota_ssd, "set.quota_shared_suffix"))
         self.per_model_quota = QDoubleSpinBox()
         self.per_model_quota.setRange(0, 100_000)
         self.per_model_quota.setDecimals(0)
         self.per_model_quota.setValue(float(getattr(s, "per_model_quota_gb", 0.0) or 0.0))
-        self.per_model_quota.setSuffix(" ГБ (0 = без лимита)")
-        self.download_queue = QCheckBox("Качать не больше активных торрентов")
+        self.per_model_quota.setSuffix(i18n.t("set.quota_unlimited_suffix"))
+        self._spin_suffixes.append((self.per_model_quota, "set.quota_unlimited_suffix"))
+        self.download_queue = QCheckBox(i18n.t("set.download_queue"))
+        self._check_labels.append((self.download_queue, "set.download_queue"))
         self.download_queue.setChecked(bool(getattr(s, "download_queue_enabled", True)))
         self.max_active_downloads = QSpinBox()
         self.max_active_downloads.setRange(0, 64)
         self.max_active_downloads.setValue(int(getattr(s, "max_active_downloads", 2) or 0))
-        self.max_active_downloads.setSpecialValueText("без ограничения")
-        form_disk.addRow("Каталог кэша:", self.tier)
-        form_disk.addRow("HDD-папка:", hdd_row)
-        form_disk.addRow("Квота HDD:", self.quota_hdd)
-        form_disk.addRow("SSD-папка:", ssd_row)
-        form_disk.addRow("Квота SSD:", self.quota_ssd)
-        form_disk.addRow("Лимит на релиз:", self.per_model_quota)
+        self.max_active_downloads.setSpecialValueText(i18n.t("set.no_limit"))
+        self._spin_specials = [(self.max_active_downloads, "set.no_limit")]
+        self._row(form_disk, "set.cache_dir", self.tier)
+        self._row(form_disk, "set.hdd_dir", hdd_row)
+        self._row(form_disk, "set.hdd_quota", self.quota_hdd)
+        self._row(form_disk, "set.ssd_dir", ssd_row)
+        self._row(form_disk, "set.ssd_quota", self.quota_ssd)
+        self._row(form_disk, "set.per_release_limit", self.per_model_quota)
         form_disk.addRow("", self.download_queue)
-        form_disk.addRow("Активных загрузок:", self.max_active_downloads)
-        disk_hint = QLabel(
-            "Смена папки применяется после перезапуска. Приоритет торрента "
-            "меняется двойным кликом по колонке «Приоритет» в списке."
-        )
+        self._row(form_disk, "set.active_downloads", self.max_active_downloads)
+        disk_hint = QLabel(i18n.t("set.disk_hint"))
+        self._disk_hint = disk_hint
         disk_hint.setObjectName("hint")
         disk_hint.setWordWrap(True)
         form_disk.addRow("", disk_hint)
         advanced_layout.addWidget(disk)
 
-        infer = QGroupBox("Инференс (R8–R11)")
+        infer = QGroupBox(i18n.t("set.infer_title"))
+        self._group_titles.append((infer, "set.infer_title"))
         form2 = QFormLayout(infer)
         self.mode = QComboBox()
         self.mode.addItems(["demo", "distributed", "openai", "llama-server"])
@@ -276,17 +283,20 @@ class SettingsView(QWidget):
         self.runtime_timeout = QSpinBox()
         self.runtime_timeout.setRange(30, 3600)
         self.runtime_timeout.setValue(int(getattr(s, "runtime_request_timeout_ms", 300_000)) // 1000)
-        self.runtime_timeout.setSuffix(" с")
+        self.runtime_timeout.setSuffix(i18n.t("form.sec_suffix"))
+        self._spin_suffixes.append((self.runtime_timeout, "form.sec_suffix"))
         self.model_name = QLineEdit(s.inference_model)
         self.capabilities = QComboBox()
         self.capabilities.addItems(CAPABILITY_MODES)
         self.capabilities.setCurrentText(str(getattr(s, "capability_mode", "auto") or "auto"))
         self.gen_model = QLineEdit(str(getattr(s, "generation_model", "") or ""))
-        self.gen_model.setPlaceholderText("пусто = та же модель, что в чате")
+        self.gen_model.setPlaceholderText(i18n.t("set.gen_model_ph"))
+        self._placeholders.append((self.gen_model, "set.gen_model_ph"))
         self.max_attach = QSpinBox()
         self.max_attach.setRange(1, 512)
         self.max_attach.setValue(int(getattr(s, "max_attachment_mb", 32) or 32))
-        self.max_attach.setSuffix(" МБ")
+        self.max_attach.setSuffix(i18n.t("dlg.mb_suffix"))
+        self._spin_suffixes.append((self.max_attach, "dlg.mb_suffix"))
         self.server_path = QLineEdit(s.llama_server_path)
         btn_path = QPushButton("…")
         btn_path.setMaximumWidth(32)
@@ -299,55 +309,63 @@ class SettingsView(QWidget):
         self.gpu_device = QSpinBox()
         self.gpu_device.setRange(-1, 32)
         self.gpu_device.setValue(int(getattr(s, "gpu_device", -1)))
-        self.gpu_device.setSpecialValueText("авто")
+        self.gpu_device.setSpecialValueText(i18n.t("set.auto_lower"))
+        self._spin_specials.append((self.gpu_device, "set.auto_lower"))
         self.gpu_layers = QSpinBox()
         self.gpu_layers.setRange(-1, 512)
         self.gpu_layers.setValue(int(getattr(s, "gpu_layers", -1)))
-        self.gpu_layers.setSpecialValueText("авто")
+        self.gpu_layers.setSpecialValueText(i18n.t("set.auto_lower"))
+        self._spin_specials.append((self.gpu_layers, "set.auto_lower"))
         self.vram_budget = QDoubleSpinBox()
         self.vram_budget.setRange(0, 1024)
         self.vram_budget.setDecimals(1)
         self.vram_budget.setValue(float(getattr(s, "vram_budget_gb", 0.0) or 0.0))
-        self.vram_budget.setSuffix(" ГБ (0 = вся GPU)")
+        self.vram_budget.setSuffix(i18n.t("set.vram_suffix"))
+        self._spin_suffixes.append((self.vram_budget, "set.vram_suffix"))
         self.tensor_split = QLineEdit(str(getattr(s, "tensor_split", "") or ""))
-        self.tensor_split.setPlaceholderText("например 0.5,0.5; пусто = авто")
-        self.generation_queue = QCheckBox("Очередь генерации с приоритетами")
+        self.tensor_split.setPlaceholderText(i18n.t("set.tensor_split_ph"))
+        self._placeholders.append((self.tensor_split, "set.tensor_split_ph"))
+        self.generation_queue = QCheckBox(i18n.t("set.generation_queue"))
+        self._check_labels.append((self.generation_queue, "set.generation_queue"))
         self.generation_queue.setChecked(bool(getattr(s, "generation_queue_enabled", True)))
         self.max_generations = QSpinBox()
         self.max_generations.setRange(0, 64)
         self.max_generations.setValue(int(getattr(s, "max_concurrent_generations", 2) or 0))
-        self.max_generations.setSpecialValueText("без ограничения")
+        self.max_generations.setSpecialValueText(i18n.t("set.no_limit"))
+        self._spin_specials.append((self.max_generations, "set.no_limit"))
         self.max_per_session = QSpinBox()
         self.max_per_session.setRange(0, 16)
         self.max_per_session.setValue(int(getattr(s, "max_concurrent_per_session", 1) or 0))
-        self.max_per_session.setSpecialValueText("без ограничения")
+        self.max_per_session.setSpecialValueText(i18n.t("set.no_limit"))
+        self._spin_specials.append((self.max_per_session, "set.no_limit"))
         self.remote_concurrency = QSpinBox()
         self.remote_concurrency.setRange(1, 64)
         self.remote_concurrency.setValue(int(getattr(s, "max_remote_layer_concurrency", 4) or 4))
-        form2.addRow("Режим:", self.mode)
-        form2.addRow("Язык интерфейса:", self.ui_language)
-        form2.addRow("Base URL:", self.base_url)
-        form2.addRow("Таймаут рантайма:", self.runtime_timeout)
-        form2.addRow("Имя модели:", self.model_name)
-        form2.addRow("Возможности модели:", self.capabilities)
-        form2.addRow("Модель генерации:", self.gen_model)
-        form2.addRow("Лимит вложения:", self.max_attach)
-        form2.addRow("llama-server:", row)
-        form2.addRow("Демо tok/s:", self.tps)
-        form2.addRow("Выгрузка через, мин:", self.idle)
-        form2.addRow("Локальный API:", self.api_enabled)
-        form2.addRow("Порт API:", self.api_port)
-        form2.addRow("GPU-устройство:", self.gpu_device)
-        form2.addRow("GPU-слои (-ngl):", self.gpu_layers)
-        form2.addRow("Бюджет VRAM:", self.vram_budget)
-        form2.addRow("Tensor split:", self.tensor_split)
+        self._row(form2, "set.mode_label", self.mode)
+        self._row(form2, "settings.language", self.ui_language)
+        self._row(form2, "set.base_url", self.base_url)
+        self._row(form2, "set.runtime_timeout", self.runtime_timeout)
+        self._row(form2, "set.model_name", self.model_name)
+        self._row(form2, "set.capabilities", self.capabilities)
+        self._row(form2, "set.gen_model", self.gen_model)
+        self._row(form2, "set.attach_limit", self.max_attach)
+        self._row(form2, "set.llama_server", row)
+        self._row(form2, "set.demo_tps", self.tps)
+        self._row(form2, "set.idle_unload", self.idle)
+        self._row(form2, "set.local_api", self.api_enabled)
+        self._row(form2, "set.api_port", self.api_port)
+        self._row(form2, "set.gpu_device", self.gpu_device)
+        self._row(form2, "set.gpu_layers", self.gpu_layers)
+        self._row(form2, "set.vram_budget", self.vram_budget)
+        self._row(form2, "set.tensor_split", self.tensor_split)
         form2.addRow("", self.generation_queue)
-        form2.addRow("Одновременно генераций:", self.max_generations)
-        form2.addRow("На одну сессию:", self.max_per_session)
-        form2.addRow("RPC на узел слоёв:", self.remote_concurrency)
+        self._row(form2, "set.concurrent_generations", self.max_generations)
+        self._row(form2, "set.per_session", self.max_per_session)
+        self._row(form2, "set.rpc_per_node", self.remote_concurrency)
         advanced_layout.addWidget(infer)
 
-        trust = QGroupBox("Доверие и приватность (R12–R21)")
+        trust = QGroupBox(i18n.t("set.trust_title"))
+        self._group_titles.append((trust, "set.trust_title"))
         form3 = QFormLayout(trust)
         for form in (form, form2, form3):
             form.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
@@ -362,18 +380,24 @@ class SettingsView(QWidget):
         self.credit_checkpoints = QCheckBox(); self.credit_checkpoints.setChecked(getattr(s, "credit_checkpoints_enabled", False))
         self.credit_spend_receipts = QCheckBox(); self.credit_spend_receipts.setChecked(getattr(s, "credit_spend_receipts_enabled", False))
         self.att_mode = QComboBox()
-        self.att_mode.addItem("pinned — только закреплённые наблюдатели", "pinned")
-        self.att_mode.addItem("secret — любой с секретом сети", "secret")
-        self.att_mode.addItem("off — игнорировать чужие оценки", "off")
+        self.att_mode.addItem(i18n.t("set.att_pinned"), "pinned")
+        self.att_mode.addItem(i18n.t("set.att_secret"), "secret")
+        self.att_mode.addItem(i18n.t("set.att_off"), "off")
+        self._combo_items.append(
+            (self.att_mode, [("pinned", "set.att_pinned"), ("secret", "set.att_secret"), ("off", "set.att_off")])
+        )
         self.att_mode.setCurrentIndex(
             max(0, self.att_mode.findData(getattr(s, "attestation_trust_mode", "pinned")))
         )
         self.trusted_obs = QLineEdit(", ".join(getattr(s, "trusted_observers", [])))
-        self.trusted_obs.setPlaceholderText("node-id наблюдателя или host:port")
+        self.trusted_obs.setPlaceholderText(i18n.t("set.trusted_ph"))
+        self._placeholders.append((self.trusted_obs, "set.trusted_ph"))
         self.blocked_obs = QLineEdit(", ".join(getattr(s, "blocked_observers", [])))
-        self.blocked_obs.setPlaceholderText("ban-лист наблюдателей")
+        self.blocked_obs.setPlaceholderText(i18n.t("set.blocked_ph"))
+        self._placeholders.append((self.blocked_obs, "set.blocked_ph"))
         self.observer_keys = QLineEdit(", ".join(getattr(s, "pinned_observer_keys", [])))
-        self.observer_keys.setPlaceholderText("observer=HEX или просто HEX")
+        self.observer_keys.setPlaceholderText(i18n.t("set.keys_ph"))
+        self._placeholders.append((self.observer_keys, "set.keys_ph"))
         self.att_max = QSpinBox(); self.att_max.setRange(0, 64); self.att_max.setValue(getattr(s, "attestation_max_observers", 8))
         self.att_quorum = QSpinBox(); self.att_quorum.setRange(0, 16); self.att_quorum.setValue(getattr(s, "attestation_quorum", 0))
         self.sybil_guard = QCheckBox(); self.sybil_guard.setChecked(getattr(s, "sybil_guard_enabled", True))
@@ -388,10 +412,14 @@ class SettingsView(QWidget):
         self.self_certified_ids = QCheckBox(); self.self_certified_ids.setChecked(getattr(s, "require_self_certified_node_ids", False))
         self.directory_slots = QCheckBox(); self.directory_slots.setChecked(getattr(s, "directory_slots_enabled", False))
         self.allowed_releases = QLineEdit(", ".join(getattr(s, "attestation_allowed_releases", [])))
-        self.allowed_releases.setPlaceholderText("release-id, ...; пусто = любой подписанный релиз")
+        self.allowed_releases.setPlaceholderText(i18n.t("set.allowed_ph"))
+        self._placeholders.append((self.allowed_releases, "set.allowed_ph"))
         self.observer_source = QComboBox()
-        self.observer_source.addItem("independent — локальный Ed25519-ключ", "independent")
-        self.observer_source.addItem("derived — legacy из mesh_secret", "derived")
+        self.observer_source.addItem(i18n.t("set.obs_independent"), "independent")
+        self.observer_source.addItem(i18n.t("set.obs_derived"), "derived")
+        self._combo_items.append(
+            (self.observer_source, [("independent", "set.obs_independent"), ("derived", "set.obs_derived")])
+        )
         self.observer_source.setCurrentIndex(
             max(
                 0,
@@ -404,55 +432,53 @@ class SettingsView(QWidget):
         self.local_observer_key.setWordWrap(True)
         self.keys = QLabel(", ".join(k[:12] for k in s.pinned_public_keys) or "—")
         self.keys.setWordWrap(True)
-        form3.addRow("Зашитые ключи каталога:", self.keys)
-        form3.addRow("Доверие к attestation:", self.att_mode)
-        form3.addRow("Закреплённые наблюдатели:", self.trusted_obs)
-        form3.addRow("Бан-лист наблюдателей:", self.blocked_obs)
-        form3.addRow("HEX-ключи наблюдателей:", self.observer_keys)
-        form3.addRow("Макс. наблюдателей:", self.att_max)
-        form3.addRow("Кворум наблюдателей (0=выкл):", self.att_quorum)
-        form3.addRow("Защита от Sybil (challenge):", self.sybil_guard)
-        form3.addRow("TTL подтверждения, мин:", self.challenge_ttl)
-        form3.addRow("PoW за наблюдателя, бит (R24, 0=выкл):", self.pow_bits)
-        form3.addRow("Мин. раздача от наблюдателя, МБ:", self.min_service)
-        form3.addRow("Мин. раздача релиза/слоя, МБ (R23):", self.min_release_service)
-        form3.addRow("Подписанная квитанция раздачи (R29):", self.require_receipt)
-        form3.addRow("Голос только с релизом/слоем (R21):", self.require_release)
-        form3.addRow("Голос только от узла каталога (R22):", self.require_dht_source)
-        form3.addRow("Подписанные объявления узлов (R25):", self.require_signed_ads)
-        form3.addRow("ID узла из pubkey (R26/R27):", self.self_certified_ids)
-        form3.addRow("Слоты каталога DHT (R28):", self.directory_slots)
-        form3.addRow("Разрешённые релизы (R21):", self.allowed_releases)
-        form3.addRow("Источник ключа наблюдателя:", self.observer_source)
-        form3.addRow("Локальный pubkey наблюдателя:", self.local_observer_key)
-        form3.addRow("Логировать промпты (не рекомендуется):", self.log_prompts)
-        form3.addRow("По умолчанию только локальные слои:", self.local_only)
-        form3.addRow("Учёт кредитов сидинга:", self.credits_enabled)
-        form3.addRow("Начальный баланс:", self.initial_credits)
-        form3.addRow("Кредит за 1 МБ:", self.credit_per_mb)
-        form3.addRow("Подписанные ваучеры кредитов (R31):", self.credit_vouchers)
-        form3.addRow("Чекпоинт ваучеров в DHT (R32):", self.credit_checkpoints)
-        form3.addRow("Квитанции списания провайдера (R33):", self.credit_spend_receipts)
+        self._row(form3, "set.pinned_keys", self.keys)
+        self._row(form3, "set.att_trust", self.att_mode)
+        self._row(form3, "set.trusted_obs", self.trusted_obs)
+        self._row(form3, "set.blocked_obs", self.blocked_obs)
+        self._row(form3, "set.observer_keys", self.observer_keys)
+        self._row(form3, "set.max_observers", self.att_max)
+        self._row(form3, "set.observer_quorum", self.att_quorum)
+        self._row(form3, "set.sybil_guard", self.sybil_guard)
+        self._row(form3, "set.challenge_ttl", self.challenge_ttl)
+        self._row(form3, "set.pow_bits", self.pow_bits)
+        self._row(form3, "set.min_service", self.min_service)
+        self._row(form3, "set.min_release_service", self.min_release_service)
+        self._row(form3, "set.require_receipt", self.require_receipt)
+        self._row(form3, "set.require_release", self.require_release)
+        self._row(form3, "set.require_dht_source", self.require_dht_source)
+        self._row(form3, "set.require_signed_ads", self.require_signed_ads)
+        self._row(form3, "set.self_certified", self.self_certified_ids)
+        self._row(form3, "set.directory_slots", self.directory_slots)
+        self._row(form3, "set.allowed_releases", self.allowed_releases)
+        self._row(form3, "set.observer_source", self.observer_source)
+        self._row(form3, "set.local_observer_pubkey", self.local_observer_key)
+        self._row(form3, "set.log_prompts", self.log_prompts)
+        self._row(form3, "set.local_only_default", self.local_only)
+        self._row(form3, "set.credits_enabled", self.credits_enabled)
+        self._row(form3, "set.initial_balance", self.initial_credits)
+        self._row(form3, "set.credit_per_mb", self.credit_per_mb)
+        self._row(form3, "set.credit_vouchers", self.credit_vouchers)
+        self._row(form3, "set.credit_checkpoints", self.credit_checkpoints)
+        self._row(form3, "set.credit_spend_receipts", self.credit_spend_receipts)
         advanced_layout.addWidget(trust)
 
-        security = QGroupBox("Безопасность и хранение (R1–R33)")
+        security = QGroupBox(i18n.t("set.security_title"))
+        self._group_titles.append((security, "set.security_title"))
         security_layout = QVBoxLayout(security)
-        security_text = QLabel(
-            "SHA-1/SHA-256 для кусков и слоёв, Ed25519 для манифестов и "
-            "наблюдателей, карантин непроверенных данных, квоты диска, "
-            "TLS + HMAC для узлов, правила репутации, кредитов, ваучеров и "
-            "квитанций. Непроверенное не попадает в кэш и не раздаётся."
-        )
+        security_text = QLabel(i18n.t("set.security_text"))
+        self._security_text = security_text
         security_text.setWordWrap(True)
         security_text.setObjectName("hint")
         security_layout.addWidget(security_text)
-        btn_security_advanced = QPushButton("? Полное описание безопасности")
+        btn_security_advanced = QPushButton(i18n.t("set.security_details"))
+        self._btn_security_advanced = btn_security_advanced
         btn_security_advanced.clicked.connect(self.show_security_help)
         security_layout.addWidget(btn_security_advanced)
         advanced_layout.addWidget(security)
 
         form_all.addWidget(self.advanced)
-        self.btn_advanced = QPushButton("Дополнительные настройки ▸")
+        self.btn_advanced = QPushButton(i18n.t("set.advanced_show"))
         self.btn_advanced.clicked.connect(self._toggle_advanced)
         form_all.addWidget(self.btn_advanced)
         self.chk_auto.toggled.connect(self._toggle_auto)
@@ -467,19 +493,68 @@ class SettingsView(QWidget):
         footer = QHBoxLayout()
         footer.setContentsMargins(8, 8, 8, 8)
         footer.addStretch(1)
-        self.btn_reset = QPushButton("Вернуть авто-настройки")
+        self.btn_reset = QPushButton(i18n.t("set.reset_auto"))
         self.btn_reset.clicked.connect(self._reset_auto)
         footer.addWidget(self.btn_reset)
-        btn_save = QPushButton("Сохранить настройки")
+        btn_save = QPushButton(i18n.t("set.save"))
+        self.btn_save = btn_save
         btn_save.clicked.connect(self.save)
         footer.addWidget(btn_save)
         outer.addLayout(footer)
+        i18n.subscribe(self._retranslate)
 
     # ---------- простой режим ----------
+    def _row(self, form: QFormLayout, key: str, widget) -> None:
+        """UI-01: строка формы с подписью из словаря (живая смена языка)."""
+        form.addRow(i18n.t(key), widget)
+        label = form.itemAt(form.rowCount() - 1, QFormLayout.ItemRole.LabelRole).widget()
+        if label is not None:
+            self._form_labels.append((label, key))
+
+    def _retranslate(self) -> None:
+        for label, key in self._form_labels:
+            label.setText(i18n.t(key))
+        for checkbox, key in self._check_labels:
+            checkbox.setText(i18n.t(key))
+        for combo, items in self._combo_items:
+            current = combo.currentData()
+            combo.blockSignals(True)
+            combo.clear()
+            for data, key in items:
+                combo.addItem(i18n.t(key), data)
+            index = combo.findData(current)
+            if index >= 0:
+                combo.setCurrentIndex(index)
+            combo.blockSignals(False)
+        for spin, key in self._spin_suffixes:
+            spin.setSuffix(i18n.t(key))
+        for spin, key in getattr(self, "_spin_specials", []):
+            spin.setSpecialValueText(i18n.t(key))
+        for widget, key in self._placeholders:
+            widget.setPlaceholderText(i18n.t(key))
+        for group, key in self._group_titles:
+            group.setTitle(i18n.t(key))
+        if hasattr(self, "_security_hint"):
+            self._security_hint.setText(i18n.t("set.security_hint"))
+        if hasattr(self, "_btn_security"):
+            self._btn_security.setToolTip(i18n.t("set.security_tip"))
+        if hasattr(self, "_disk_hint"):
+            self._disk_hint.setText(i18n.t("set.disk_hint"))
+        if hasattr(self, "_security_text"):
+            self._security_text.setText(i18n.t("set.security_text"))
+        if hasattr(self, "_btn_security_advanced"):
+            self._btn_security_advanced.setText(i18n.t("set.security_details"))
+        if hasattr(self, "btn_reset"):
+            self.btn_reset.setText(i18n.t("set.reset_auto"))
+        if hasattr(self, "btn_save"):
+            self.btn_save.setText(i18n.t("set.save"))
+        self._toggle_auto(self.chk_auto.isChecked())
+        self._refresh_auto_hint()
+
     def _toggle_auto(self, checked: bool) -> None:
         self.advanced.setVisible(not checked)
         self.btn_advanced.setText(
-            "Дополнительные настройки ▸" if checked else "Свернуть дополнительные настройки ▴"
+            i18n.t("set.advanced_show") if checked else i18n.t("set.advanced_hide")
         )
         self._refresh_auto_hint()
 
@@ -522,15 +597,26 @@ class SettingsView(QWidget):
         quota = self.simple_quota.value() or int(rec["quota_gb"])
         speed = self.simple_speed.currentText()
         gpu = (
-            f"GPU {rec.get('gpu_name') or '—'} {float(rec.get('vram_gb', 0) or 0):.1f} ГБ, "
+            i18n.t(
+                "set.gpu_found",
+                name=rec.get("gpu_name") or "—",
+                vram=float(rec.get("vram_gb", 0) or 0),
+            )
             if float(rec.get("vram_gb", 0) or 0) > 0
-            else "GPU не найдена, "
+            else i18n.t("set.gpu_none")
         )
         self.lbl_auto.setText(
-            f"Подобрано автоматически: ОЗУ ~{rec['ram_gb']:.1f} ГБ, {gpu}"
-            f"место {quota} ГБ из {rec['disk_gb']:.1f} ГБ свободно, "
-            f"контекст {context} токенов, GPU-слои {ngl}, выгрузка через {idle} мин. "
-            f"Скорость: {speed}."
+            i18n.t(
+                "set.auto_hint",
+                ram=f"{rec['ram_gb']:.1f}",
+                gpu=gpu,
+                quota=quota,
+                disk=f"{rec['disk_gb']:.1f}",
+                context=context,
+                ngl=ngl,
+                idle=idle,
+                speed=speed,
+            )
         )
 
     def _reset_auto(self) -> None:
@@ -547,15 +633,15 @@ class SettingsView(QWidget):
     def show_security_help(self) -> None:
         from .dialogs import HelpDialog
 
-        HelpDialog("Безопасность TorrAi (R1–R33)", SECURITY_HELP, self).exec()
+        HelpDialog(i18n.t("set.security_help_title"), i18n.t("set.security_help"), self).exec()
 
     def _pick_server(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Путь к llama-server")
+        path, _ = QFileDialog.getOpenFileName(self, i18n.t("set.pick_server"))
         if path:
             self.server_path.setText(path)
 
     def _pick_dir(self, field: QLineEdit) -> None:
-        path = QFileDialog.getExistingDirectory(self, "Каталог кэша моделей")
+        path = QFileDialog.getExistingDirectory(self, i18n.t("set.pick_dir"))
         if path:
             field.setText(path)
 
@@ -577,9 +663,8 @@ class SettingsView(QWidget):
             self._refresh_auto_hint()
             QMessageBox.information(
                 self,
-                "Настройки",
-                "Всё настроено автоматически.\n" + summary + "\n\n"
-                "Тонкие параметры доступны кнопкой «Дополнительные настройки».",
+                i18n.t("set.auto_done_title"),
+                i18n.t("set.auto_done_body", summary=summary),
             )
             return
         s.simple_mode = False
@@ -673,7 +758,7 @@ class SettingsView(QWidget):
 
         _i18n.set_language(s.ui_language)
         self.service.save_settings()
-        QMessageBox.information(self, "Настройки", "Сохранено. Лимит upload и язык применены сразу, некоторые изменения требуют перезапуска.")
+        QMessageBox.information(self, i18n.t("set.auto_done_title"), i18n.t("set.saved_body"))
 
 
 class RulesView(QWidget):

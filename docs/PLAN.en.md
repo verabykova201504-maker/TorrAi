@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.27 · 2026-12-10
+**Plan version:** 1.28 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -221,7 +221,7 @@ the updated KV. The demo imitation stays only in `demo` and is never disguised a
 
 | ID | P | Task and acceptance criterion | Files |
 |---|---|---|---|
-| UI-01 | P1 | 🟨 Localisation: `ui/i18n.py` infrastructure (RU/EN dictionary, language-change subscriptions, `Settings.ui_language`, settings combo) + main window/tabs/toolbars/status bar/chat buttons migrated and switchable without restart; remaining view/dialog strings follow | `ui/i18n.py` (new), `ui/main_window.py`, `ui/torrents_view.py`, `ui/chat_view.py`, `ui/settings_view.py`, `tests/` |
+| UI-01 | P1 | ✅ RU/EN localisation without restart: `ui/i18n.py` dictionary (key parity tested), `Settings.ui_language`, settings switch; main window, all views, all dialogs, tables, status bar, size/time units and model statuses migrated; remaining Russian strings are docstrings/comments and service logs only | `ui/i18n.py` (new), `ui/`, `tests/` |
 | UI-02 | P1 | Import wizard: steps, progress, speed, ETA, pause, cancel, retry | `ui/dialogs.py`, `service.py` |
 | UI-03 | P1 | Release table: search, filters, sorting, column choice, context menu | `ui/torrents_view.py` |
 | UI-04 | P1 | Details: real data, empty states, "open folder", "recheck" | `ui/details_panel.py` |
@@ -515,3 +515,4 @@ file and a URL on a real model.
 | 1.25 | 2026-12-10 | UI-01 🟨: i18n infrastructure and main window/toolbars/chat migrated to the dictionary, language switches without restart; `I18nTests` + smoke |
 | 1.26 | 2026-12-10 | UI-01 🟨 (continued): statistics/orchestrator/details/theme migrated to the dictionary, size/time units follow the language; dialogs, chat and settings remain |
 | 1.27 | 2026-12-10 | UI-01 🟨 (continued): all dialogs, torrent table and API/About windows migrated to the dictionary; chat body and settings remain |
+| 1.28 | 2026-12-10 | UI-01 ✅: chat body and settings migrated, localisation complete (switch without restart) |

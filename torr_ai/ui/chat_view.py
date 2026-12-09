@@ -95,22 +95,70 @@ class ChatView(QWidget):
         self._render_messages()
         from . import i18n as _i18n
 
-        def _retranslate_chat_buttons() -> None:
+        def _retranslate_all() -> None:
             self.btn_send.setText(_i18n.t("chat.send"))
             self.btn_stop.setText(_i18n.t("chat.stop"))
             self.btn_retry.setText(_i18n.t("chat.retry"))
+            self.btn_retry.setToolTip(_i18n.t("chat.retry_tip"))
+            self.btn_new.setText(_i18n.t("chat.new"))
+            self.btn_delete.setText(_i18n.t("chat.delete_session"))
+            self.btn_delete.setToolTip(_i18n.t("chat.delete_session_tip"))
+            self.btn_unload.setText(_i18n.t("chat.unload"))
+            self._lbl_sessions.setText(_i18n.t("chat.sessions"))
+            self._lbl_model_title.setText(_i18n.t("chat.model_select"))
+            self.input.setPlaceholderText(_i18n.t("chat.input_placeholder"))
+            self.combo_task.setToolTip(_i18n.t("chat.task_tip"))
+            self.btn_attach_image.setText(_i18n.t("chat.attach_image"))
+            self.btn_attach_audio.setText(_i18n.t("chat.attach_audio"))
+            self.btn_attach_file.setText(_i18n.t("chat.attach_file"))
+            self.attachment_list.setToolTip(_i18n.t("chat.attach_tip"))
+            self._caps_group.setTitle(_i18n.t("chat.caps_title"))
+            self._params_group.setTitle(_i18n.t("chat.params_title"))
+            self._params_hint.setText(_i18n.t("chat.params_hint"))
+            for label, title_key, desc_key, auto in getattr(self, "_param_labels", []):
+                label.setText(_i18n.t(title_key))
+                label.setToolTip(_i18n.t(desc_key))
+                auto.setText(_i18n.t("chat.auto"))
+            for widget, key in (
+                (self.auto_temp, "chat.p_temp_tip"),
+                (self.auto_top_p, "chat.p_top_p_tip"),
+                (self.auto_max, "chat.p_max_tip"),
+                (self.auto_context, "chat.p_context_tip"),
+                (self.auto_seed, "chat.p_seed_tip"),
+                (self.spin_seed, "chat.seed_spin_tip"),
+                (self.spin_priority, "chat.priority_tip"),
+                (self._lbl_priority, "chat.priority_tip"),
+            ):
+                widget.setToolTip(_i18n.t(key))
+            self._lbl_priority.setText(_i18n.t("chat.priority"))
+            self.chk_local.setText(_i18n.t("dlg.local_only"))
+            self.system.setPlaceholderText(_i18n.t("chat.system_placeholder"))
+            self._lbl_system.setToolTip(_i18n.t("chat.system_placeholder"))
+            self._route_group.setTitle(_i18n.t("chat.route_title"))
+            self._route_hint.setText(_i18n.t("chat.route_hint"))
+            self.btn_route_help.setToolTip(_i18n.t("chat.route_help_tip"))
+            self.route_tree.setHeaderLabels(
+                [_i18n.t("det.route.node"), _i18n.t("det.ph.layers"), _i18n.t("chat.route_latency")]
+            )
+            self._perf_group.setTitle(_i18n.t("chat.perf_title"))
+            for label, key in getattr(self, "_perf_labels", []):
+                label.setText(_i18n.t(key))
+            self.btn_export.setText(_i18n.t("chat.export_button"))
+            self._render_attachments()
+            self._load_params()
+            self.reload_models()
 
-        self._retranslate_chat_buttons = _retranslate_chat_buttons
-        _i18n.subscribe(_retranslate_chat_buttons)
+        self._retranslate_chat_buttons = _retranslate_all
+        _i18n.subscribe(_retranslate_all)
 
     # ---------- panels ----------
     def _left_panel(self) -> QWidget:
         w = QWidget()
         layout = QVBoxLayout(w)
-        self.btn_new = QPushButton("＋ Новый чат")
+        self.btn_new = QPushButton(i18n.t("chat.new"))
         self.btn_new.clicked.connect(self.new_chat)
-        self.btn_delete = QPushButton("🗑 Удалить")
-        self.btn_delete.setToolTip("Удалить выбранный чат (можно также нажать правой кнопкой в списке)")
+        self.btn_delete = QPushButton(i18n.t("chat.delete_session"))
+        self.btn_delete.setToolTip(i18n.t("chat.delete_session_tip"))
         self.btn_delete.clicked.connect(self._delete_selected_session)
         buttons = QHBoxLayout()
         buttons.addWidget(self.btn_new, 1)
@@ -121,20 +169,22 @@ class ChatView(QWidget):
         self.session_list.customContextMenuRequested.connect(self._session_context_menu)
         self.model_combo = QComboBox()
         self.model_combo.currentIndexChanged.connect(self._on_model_changed)
-        self.lbl_model = QLabel("Модель: не выбрана")
+        self.lbl_model = QLabel(i18n.t("chat.model_none"))
         self.lbl_model.setWordWrap(True)
-        self.lbl_mode = QLabel("")
-        self.lbl_mode.setWordWrap(True)
-        self.lbl_mode.setObjectName("hint")
-        self.btn_unload = QPushButton("Выгрузить из VRAM")
+        self.lbl_mode_hint = QLabel("")
+        self.lbl_mode_hint.setWordWrap(True)
+        self.lbl_mode_hint.setObjectName("hint")
+        self.btn_unload = QPushButton(i18n.t("chat.unload"))
         self.btn_unload.clicked.connect(self._unload)
         layout.addLayout(buttons)
-        layout.addWidget(QLabel("Сессии:"))
+        self._lbl_sessions = QLabel(i18n.t("chat.sessions"))
+        layout.addWidget(self._lbl_sessions)
         layout.addWidget(self.session_list, 2)
-        layout.addWidget(QLabel("Модель (готовые и загружаемые):"))
+        self._lbl_model_title = QLabel(i18n.t("chat.model_select"))
+        layout.addWidget(self._lbl_model_title)
         layout.addWidget(self.model_combo)
         layout.addWidget(self.lbl_model)
-        layout.addWidget(self.lbl_mode)
+        layout.addWidget(self.lbl_mode_hint)
         layout.addWidget(self.btn_unload)
         return w
 
@@ -154,20 +204,20 @@ class ChatView(QWidget):
         self.messages_layout.addStretch(1)
         self.scroll.setWidget(self.messages_host)
         self.input = QPlainTextEdit()
-        self.input.setPlaceholderText("Сообщение… Enter — отправить, Shift+Enter — новая строка")
+        self.input.setPlaceholderText(i18n.t("chat.input_placeholder"))
         self.input.setMinimumHeight(64)
         self.input.setMaximumHeight(120)
         self.input.installEventFilter(self)
 
         self.combo_task = QComboBox()
-        self.combo_task.addItem("💬 Чат")
+        self.combo_task.addItem(i18n.t("chat.task_chat"))
         self.combo_task.setItemData(0, "chat")
-        self.combo_task.setToolTip("Тип запроса определяется возможностями выбранной модели")
-        self.btn_attach_image = QPushButton("🖼 Картинка")
+        self.combo_task.setToolTip(i18n.t("chat.task_tip"))
+        self.btn_attach_image = QPushButton(i18n.t("chat.attach_image"))
         self.btn_attach_image.clicked.connect(lambda: self._pick_attachment(MediaKind.IMAGE))
-        self.btn_attach_audio = QPushButton("🎵 Звук")
+        self.btn_attach_audio = QPushButton(i18n.t("chat.attach_audio"))
         self.btn_attach_audio.clicked.connect(lambda: self._pick_attachment(MediaKind.AUDIO))
-        self.btn_attach_file = QPushButton("📎 Файл")
+        self.btn_attach_file = QPushButton(i18n.t("chat.attach_file"))
         self.btn_attach_file.clicked.connect(lambda: self._pick_attachment(MediaKind.FILE))
         tools = QHBoxLayout()
         tools.addWidget(self.combo_task)
@@ -178,9 +228,9 @@ class ChatView(QWidget):
 
         self.attachment_list = QListWidget()
         self.attachment_list.setMaximumHeight(64)
-        self.attachment_list.setToolTip("Двойной клик — убрать вложение")
+        self.attachment_list.setToolTip(i18n.t("chat.attach_tip"))
         self.attachment_list.itemDoubleClicked.connect(self._remove_attachment)
-        self.lbl_attach_hint = QLabel("Вложений нет")
+        self.lbl_attach_hint = QLabel(i18n.t("chat.attach_none"))
         self.lbl_attach_hint.setObjectName("hint")
 
         row = QHBoxLayout()
@@ -194,7 +244,7 @@ class ChatView(QWidget):
         self.btn_stop.clicked.connect(self.stop)
         self.btn_retry = QPushButton(_i18n.t("chat.retry"))
         self.btn_retry.setEnabled(False)
-        self.btn_retry.setToolTip("Повторно отправить последний запрос после ошибки")
+        self.btn_retry.setToolTip(i18n.t("chat.retry_tip"))
         self.btn_retry.clicked.connect(self.retry)
         self.lbl_state = QLabel(_i18n.t("status.ready"))
         row.addWidget(self.lbl_state, 1)
@@ -212,7 +262,8 @@ class ChatView(QWidget):
     def _right_panel(self) -> QWidget:
         w = QWidget()
         outer = QVBoxLayout(w)
-        caps_group = QGroupBox("Возможности модели")
+        caps_group = QGroupBox(i18n.t("chat.caps_title"))
+        self._caps_group = caps_group
         caps_layout = QVBoxLayout(caps_group)
         self.lbl_caps = QLabel("—")
         self.lbl_caps.setWordWrap(True)
@@ -220,20 +271,22 @@ class ChatView(QWidget):
         caps_layout.addWidget(self.lbl_caps)
         outer.addWidget(caps_group)
 
-        group = QGroupBox("Параметры генерации")
+        group = QGroupBox(i18n.t("chat.params_title"))
+        self._params_group = group
         grid = QGridLayout(group)
         grid.setContentsMargins(8, 8, 8, 8)
         grid.setHorizontalSpacing(6)
         grid.setVerticalSpacing(4)
         grid.setColumnStretch(2, 1)
 
-        hint = QLabel("«Авто» подбирает значение само. Снимите галочку, чтобы показать ползунок.")
+        hint = QLabel(i18n.t("chat.params_hint"))
+        self._params_hint = hint
         hint.setWordWrap(True)
         hint.setObjectName("hint")
         grid.addWidget(hint, 0, 0, 1, 4)
 
-        self.auto_temp = QCheckBox("Авто")
-        self.auto_temp.setToolTip("Автоматически: 0.7 — сбалансированный ответ.")
+        self.auto_temp = QCheckBox(i18n.t("chat.auto"))
+        self.auto_temp.setToolTip(i18n.t("chat.p_temp_tip"))
         self.spin_temp = QSlider(Qt.Orientation.Horizontal)
         self.spin_temp.setRange(0, 200)  # *0.01
         self.spin_temp.setSingleStep(5)
@@ -244,16 +297,16 @@ class ChatView(QWidget):
         self._add_param_row(
             grid,
             1,
-            "Температура",
-            "Насколько свободно модель отвечает. Ниже — точнее, выше — творчеснее.",
+            "chat.p_temp",
+            "chat.p_temp_desc",
             self.auto_temp,
             self.spin_temp,
             self.lbl_temp,
             self._sync_temp_label,
         )
 
-        self.auto_top_p = QCheckBox("Авто")
-        self.auto_top_p.setToolTip("Автоматически: 0.9 — хороший баланс качества и разнообразия.")
+        self.auto_top_p = QCheckBox(i18n.t("chat.auto"))
+        self.auto_top_p.setToolTip(i18n.t("chat.p_top_p_tip"))
         self.spin_top_p = QSlider(Qt.Orientation.Horizontal)
         self.spin_top_p.setRange(0, 100)  # *0.01
         self.spin_top_p.setSingleStep(5)
@@ -265,15 +318,15 @@ class ChatView(QWidget):
             grid,
             2,
             "Top-P",
-            "Сколько вариантов слов учитывает модель. Меньше — строже, больше — разнообразнее.",
+            "chat.p_top_p_desc",
             self.auto_top_p,
             self.spin_top_p,
             self.lbl_top_p,
             self._sync_top_p_label,
         )
 
-        self.auto_max = QCheckBox("Авто")
-        self.auto_max.setToolTip("Автоматически: 512 токенов (примерно абзац-страница текста).")
+        self.auto_max = QCheckBox(i18n.t("chat.auto"))
+        self.auto_max.setToolTip(i18n.t("chat.p_max_tip"))
         self.spin_max = QSlider(Qt.Orientation.Horizontal)
         self.spin_max.setRange(32, 32768)
         self.spin_max.setSingleStep(32)
@@ -284,16 +337,16 @@ class ChatView(QWidget):
         self._add_param_row(
             grid,
             3,
-            "Длина ответа",
-            "Максимальная длина ответа в токенах (примерно: 1 токен ≈ часть слова).",
+            "chat.p_max",
+            "chat.p_max_desc",
             self.auto_max,
             self.spin_max,
             self.lbl_max,
             self._sync_max_label,
         )
 
-        self.auto_context = QCheckBox("Авто")
-        self.auto_context.setToolTip("Автоматически: подбирается под объём ОЗУ и профиль ресурсов.")
+        self.auto_context = QCheckBox(i18n.t("chat.auto"))
+        self.auto_context.setToolTip(i18n.t("chat.p_context_tip"))
         self.spin_context = QSlider(Qt.Orientation.Horizontal)
         self.spin_context.setRange(1024, 131072)
         self.spin_context.setSingleStep(1024)
@@ -304,27 +357,27 @@ class ChatView(QWidget):
         self._add_param_row(
             grid,
             4,
-            "Контекст",
-            "Сколько текста модель держит в памяти в рамках диалога. Больше — дольше думает.",
+            "chat.p_context",
+            "chat.p_context_desc",
             self.auto_context,
             self.spin_context,
             self.lbl_context,
             self._sync_context_label,
         )
 
-        self.auto_seed = QCheckBox("Авто")
-        self.auto_seed.setToolTip("Автоматически: случайный seed — ответы будут разными.")
+        self.auto_seed = QCheckBox(i18n.t("chat.auto"))
+        self.auto_seed.setToolTip(i18n.t("chat.p_seed_tip"))
         self.spin_seed = QSpinBox()
         self.spin_seed.setRange(0, 2_000_000_000)
-        self.spin_seed.setToolTip("Фиксированный номер для воспроизводимого ответа. Работает, когда «Авто» выключено.")
-        self.lbl_seed = QLabel("случайный")
+        self.spin_seed.setToolTip(i18n.t("chat.seed_spin_tip"))
+        self.lbl_seed = QLabel(i18n.t("chat.seed_random"))
         self.lbl_seed.setMinimumWidth(58)
         self.lbl_seed.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self._add_param_row(
             grid,
             5,
             "Seed",
-            "Номер случайности. Авто — каждый раз по-разному. Фиксированный — повторяемый результат.",
+            "chat.p_seed_desc",
             self.auto_seed,
             self.spin_seed,
             self.lbl_seed,
@@ -334,39 +387,44 @@ class ChatView(QWidget):
         self.spin_priority = QSpinBox()
         self.spin_priority.setRange(0, 9)
         self.spin_priority.setValue(5)
-        self.spin_priority.setToolTip(
-            "Приоритет запроса в общей очереди генерации: 9 — первым, 0 — последним."
-        )
-        self.chk_local = QCheckBox("Только локальные слои (R9)")
+        self.spin_priority.setToolTip(i18n.t("chat.priority_tip"))
+        self.chk_local = QCheckBox(i18n.t("dlg.local_only"))
         self.system = QPlainTextEdit()
         self.system.setFixedHeight(56)
-        self.system.setPlaceholderText("Инструкция для модели. Оставьте как есть, если не уверены.")
-        lbl_priority = QLabel("Приоритет")
-        lbl_priority.setToolTip(self.spin_priority.toolTip())
+        self.system.setPlaceholderText(i18n.t("chat.system_placeholder"))
+        lbl_priority = QLabel(i18n.t("chat.priority"))
+        self._lbl_priority = lbl_priority
+        lbl_priority.setToolTip(i18n.t("chat.priority_tip"))
         grid.addWidget(lbl_priority, 6, 0)
         grid.addWidget(self.spin_priority, 6, 1)
         grid.addWidget(self.chk_local, 7, 0, 1, 4)
         lbl_system = QLabel("System prompt")
+        self._lbl_system = lbl_system
         lbl_system.setToolTip(self.system.placeholderText())
         grid.addWidget(lbl_system, 8, 0)
         grid.addWidget(self.system, 9, 0, 1, 4)
         outer.addWidget(group)
 
-        route_group = QGroupBox("Маршрут слоёв (R11)")
+        route_group = QGroupBox(i18n.t("chat.route_title"))
+        self._route_group = route_group
         route_layout = QVBoxLayout(route_group)
         route_header_row = QHBoxLayout()
-        route_hint = QLabel("Пинг, очередь, нагрузка и RAM/VRAM")
+        route_hint = QLabel(i18n.t("chat.route_hint"))
+        self._route_hint = route_hint
         route_hint.setObjectName("hint")
         route_hint.setWordWrap(True)
         btn_route_help = QPushButton("?")
+        self.btn_route_help = btn_route_help
         btn_route_help.setFixedWidth(30)
-        btn_route_help.setToolTip("Как строится маршрут и почему он меняется")
+        btn_route_help.setToolTip(i18n.t("chat.route_help_tip"))
         btn_route_help.clicked.connect(self.show_route_help)
         route_header_row.addWidget(route_hint, 1)
         route_header_row.addWidget(btn_route_help)
         route_layout.addLayout(route_header_row)
         self.route_tree = QTreeWidget()
-        self.route_tree.setHeaderLabels(["Узел", "Слои", "Задержка"])
+        self.route_tree.setHeaderLabels(
+            [i18n.t("det.route.node"), i18n.t("det.ph.layers"), i18n.t("chat.route_latency")]
+        )
         route_header = self.route_tree.header()
         route_header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         route_header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
@@ -375,7 +433,8 @@ class ChatView(QWidget):
         route_layout.addWidget(self.route_tree)
         outer.addWidget(route_group)
 
-        perf_group = QGroupBox("Скорость и сеть")
+        perf_group = QGroupBox(i18n.t("chat.perf_title"))
+        self._perf_group = perf_group
         perf_layout = QFormLayout(perf_group)
         self.lbl_ttft = QLabel("—")
         self.lbl_tps = QLabel("—")
@@ -385,15 +444,25 @@ class ChatView(QWidget):
         self.lbl_network.setWordWrap(True)
         self.lbl_requested_tokens = QLabel("—")
         self.lbl_served_tokens = QLabel("—")
-        perf_layout.addRow("First token:", self.lbl_ttft)
-        perf_layout.addRow("Токен/с:", self.lbl_tps)
-        perf_layout.addRow("Токенов ответа:", self.lbl_tokens)
-        perf_layout.addRow("Рантайм:", self.lbl_mode)
-        perf_layout.addRow("Сеть:", self.lbl_network)
-        perf_layout.addRow("Запрошено из сети (токенов):", self.lbl_requested_tokens)
-        perf_layout.addRow("Отдано в сеть (токенов):", self.lbl_served_tokens)
+        self._perf_labels: list[tuple[object, str]] = []
+
+        def _perf_row(key: str, widget) -> None:
+            label = QLabel(i18n.t(key))
+            self._perf_labels.append((label, key))
+            perf_layout.addRow(label, widget)
+
+        _perf_row("chat.perf_tokens_per_sec", self.lbl_tps)
+        # First token: строка добавляется первой — порядок как раньше через вставку не нужен,
+        # добавляем ttft-строку перед всеми через addRow в начало списка вручную ниже.
+        perf_layout.insertRow(0, "First token:", self.lbl_ttft)
+        _perf_row("chat.perf_answer_tokens", self.lbl_tokens)
+        _perf_row("chat.perf_runtime", self.lbl_mode)
+        _perf_row("chat.perf_network", self.lbl_network)
+        _perf_row("chat.perf_requested", self.lbl_requested_tokens)
+        _perf_row("chat.perf_served", self.lbl_served_tokens)
         outer.addWidget(perf_group)
-        btn_export = QPushButton("Экспорт чата .md")
+        btn_export = QPushButton(i18n.t("chat.export_button"))
+        self.btn_export = btn_export
         btn_export.clicked.connect(self.export)
         outer.addWidget(btn_export)
         outer.addStretch(1)
@@ -420,9 +489,10 @@ class ChatView(QWidget):
         заметно ниже. Когда «Авто» включено, само управление скрывается:
         значение уже подставлено автоматически.
         """
-        name = QLabel(title)
-        name.setToolTip(description)
+        name = QLabel(i18n.t(title))
+        name.setToolTip(i18n.t(description))
         name.setMinimumWidth(88)
+        self.__dict__.setdefault("_param_labels", []).append((name, title, description, auto))
         auto.toggled.connect(lambda _checked: sync())
         if isinstance(control, (QSlider, QSpinBox)):
             control.valueChanged.connect(lambda _value: sync())
@@ -464,7 +534,7 @@ class ChatView(QWidget):
             self._set_slider_value(self.spin_temp, round(self._auto_values()["temperature"] * 100))
         self.spin_temp.setVisible(not auto)
         self.lbl_temp.setText(
-            f"авто {self._auto_values()['temperature']:.2f}"
+            i18n.t("chat.auto_value", v=f"{self._auto_values()['temperature']:.2f}")
             if auto
             else f"{self.spin_temp.value() * 0.01:.2f}"
         )
@@ -475,7 +545,7 @@ class ChatView(QWidget):
             self._set_slider_value(self.spin_top_p, round(self._auto_values()["top_p"] * 100))
         self.spin_top_p.setVisible(not auto)
         self.lbl_top_p.setText(
-            f"авто {self._auto_values()['top_p']:.2f}"
+            i18n.t("chat.auto_value", v=f"{self._auto_values()['top_p']:.2f}")
             if auto
             else f"{self.spin_top_p.value() * 0.01:.2f}"
         )
@@ -486,7 +556,7 @@ class ChatView(QWidget):
             self._set_slider_value(self.spin_max, int(self._auto_values()["max_tokens"]))
         self.spin_max.setVisible(not auto)
         self.lbl_max.setText(
-            f"авто {self._auto_values()['max_tokens']}"
+            i18n.t("chat.auto_value", v=self._auto_values()["max_tokens"])
             if auto
             else str(int(self.spin_max.value()))
         )
@@ -497,7 +567,7 @@ class ChatView(QWidget):
             self._set_slider_value(self.spin_context, int(self._auto_values()["context"]))
         self.spin_context.setVisible(not auto)
         self.lbl_context.setText(
-            f"авто {self._auto_values()['context']}"
+            i18n.t("chat.auto_value", v=self._auto_values()["context"])
             if auto
             else str(int(self.spin_context.value()))
         )
@@ -505,29 +575,11 @@ class ChatView(QWidget):
     def _sync_seed(self) -> None:
         auto = self.auto_seed.isChecked()
         self.spin_seed.setVisible(not auto)
-        self.lbl_seed.setText("случайный" if auto else "фиксированный")
+        self.lbl_seed.setText(i18n.t("chat.seed_random") if auto else i18n.t("chat.seed_fixed"))
     def show_route_help(self) -> None:
         from .dialogs import HelpDialog
 
-        HelpDialog(
-            "Маршрут слоёв (R8–R11, R16)",
-            "<b>Как выбирается узел</b><br>"
-            "Для каждого слоя TorrAi сравнивает доступные копии по пингу, длине "
-            "очереди, загрузке, полосе, репутации и по тому, лежит слой уже в "
-            "RAM/VRAM или только на диске. RAM/VRAM быстрее, поэтому такой клон "
-            "предпочтительнее.<br><br>"
-            "<b>Критические слои</b><br>"
-            "R8–R11: критичные слои должны быть локальными или у надёжных пиров. "
-            "Удалённый узел получает только активации, промпты не передаются.<br><br>"
-            "<b>Автоматическое перестроение</b><br>"
-            "Если узел перестал отвечать, вырос пинг или сменился спрос, маршрут "
-            "перестраивается на запасной клон без ручного выбора LAN или "
-            "Интернета (R16).<br><br>"
-            "<b>Токены</b><br>"
-            "«Запрошено из сети» — обращения к удалённым слоям, «Отдано в сеть» — "
-            "запросы, которые обслужил ваш узел для других участников.",
-            self,
-        ).exec()
+        HelpDialog(i18n.t("chat.route_help_title"), i18n.t("chat.route_help_body"), self).exec()
 
     def reload_models(self) -> None:
         self.model_combo.blockSignals(True)
@@ -537,7 +589,8 @@ class ChatView(QWidget):
         # ещё недоступен.
         entries = list(self.service.entries)
         for entry in entries:
-            label = f"{entry.manifest.name} — {entry.status.value} ({entry.progress * 100:.0f}%)"
+            status_text = i18n.t(f"modelstatus.{entry.status.name.lower()}")
+            label = f"{entry.manifest.name} — {status_text} ({entry.progress * 100:.0f}%)"
             self.model_combo.addItem(label, entry.id)
         if entries:
             ids = [entry.id for entry in entries]
@@ -563,12 +616,23 @@ class ChatView(QWidget):
         entry = self.current_entry()
         if entry:
             plan = build_plan(entry, self.service.peers_for(entry), self.service.settings)
-            self.lbl_model.setText(f"{entry.manifest.name}\nстатус: {entry.status.value} · слоёв {entry.layers_ready}/{len(entry.manifest.layers)}")
+            self.lbl_model.setText(
+                entry.manifest.name
+                + "\n"
+                + i18n.t(
+                    "chat.model_status",
+                    status=i18n.t(f"modelstatus.{entry.status.name.lower()}"),
+                    ready=entry.layers_ready,
+                    total=len(entry.manifest.layers),
+                )
+            )
             self.route_tree.clear()
             for hop in plan.route:
-                self.route_tree.addTopLevelItem(QTreeWidgetItem([hop.node, hop.layers, f"{hop.latency_ms:.1f} мс"]))
+                self.route_tree.addTopLevelItem(
+                    QTreeWidgetItem([hop.node, hop.layers, i18n.t("orch.ms", v=f"{hop.latency_ms:.1f}")])
+                )
         else:
-            self.lbl_model.setText("Нет загруженных моделей — добавьте релиз во вкладке «Торренты»")
+            self.lbl_model.setText(i18n.t("chat.no_models"))
             self.route_tree.clear()
         self._update_capabilities()
         self._update_availability()
@@ -591,38 +655,29 @@ class ChatView(QWidget):
         if mode in ("demo", "distributed"):
             enabled = ready
             if selected is None:
-                reason = (
-                    "Модель не выбрана. Добавьте релиз во вкладке «Торренты» "
-                    "или дождитесь завершения текущей загрузки."
-                )
+                reason = i18n.t("chat.avail_no_model")
             elif selected.progress < 0.999 or selected.status == ModelStatus.PARTIAL:
-                reason = (
-                    f"Выбрана модель «{selected.manifest.name}»: "
-                    f"«{selected.status.value}» ({selected.progress * 100:.0f}%). "
-                    "Дождитесь полной загрузки и проверки во вкладке «Торренты» — "
-                    "после этого чат станет доступен."
+                reason = i18n.t(
+                    "chat.avail_loading",
+                    name=selected.manifest.name,
+                    status=i18n.t(f"modelstatus.{selected.status.name.lower()}"),
+                    pct=selected.progress * 100,
                 )
             elif selected.verification is None or not selected.verification.ok:
                 details = (
                     "; ".join(selected.verification.reasons[:2])
                     if selected.verification is not None
-                    else "нет результата проверки"
+                    else i18n.t("chat.avail_no_check")
                 )
-                reason = (
-                    f"Выбрана модель «{selected.manifest.name}», но она не прошла "
-                    f"проверку: {details}. Перепроверьте релиз во вкладке «Торренты»."
-                )
+                reason = i18n.t("chat.avail_unverified", name=selected.manifest.name, details=details)
             else:
                 reason = ""
         elif mode == "llama-server":
             enabled = bool(getattr(settings, "llama_server_path", "")) or self.service.gateway.runtime.active
-            reason = (
-                "Для режима llama-server укажите путь к исполняемому файлу в дополнительных "
-                "настройках — после этого чат станет доступен."
-            )
+            reason = i18n.t("chat.avail_llama")
         else:
             enabled = bool(settings.inference_base_url and settings.inference_model)
-            reason = "Укажите адрес локального API и имя модели в настройках."
+            reason = i18n.t("chat.avail_openai")
         for widget in (
             self.input,
             self.combo_task,
@@ -653,7 +708,7 @@ class ChatView(QWidget):
             mode_text = i18n.t("chat.mode_llama")
         else:
             mode_text = i18n.t("chat.mode_openai")
-        self.lbl_mode.setText(mode_text)
+        self.lbl_mode_hint.setText(mode_text)
 
     # ---------- адаптивные возможности ----------
     def _update_capabilities(self) -> None:
@@ -665,13 +720,13 @@ class ChatView(QWidget):
         self.btn_attach_file.setVisible(True)
 
         current = self.combo_task.currentData() or "chat"
-        options = [("chat", "💬 Чат")]
+        options = [("chat", i18n.t("chat.task_chat"))]
         if caps.image_output:
-            options.append(("image", "🎨 Нарисовать"))
+            options.append(("image", i18n.t("chat.task_image")))
         if caps.audio_output:
-            options.append(("audio", "🔊 Озвучить"))
+            options.append(("audio", i18n.t("chat.task_audio")))
         if caps.audio_input:
-            options.append(("transcribe", "📝 Транскрибировать"))
+            options.append(("transcribe", i18n.t("chat.task_transcribe")))
         self.combo_task.blockSignals(True)
         self.combo_task.clear()
         for value, label in options:
@@ -682,18 +737,20 @@ class ChatView(QWidget):
 
     def _pick_attachment(self, kind: str) -> None:
         filters = {
-            MediaKind.IMAGE: "Изображения (*.png *.jpg *.jpeg *.gif *.webp *.bmp);;Все файлы (*.*)",
-            MediaKind.AUDIO: "Аудио (*.wav *.mp3 *.ogg *.m4a *.flac);;Все файлы (*.*)",
-            MediaKind.FILE: "Все файлы (*.*)",
+            MediaKind.IMAGE: f"{i18n.t('chat.flt_images')};;{i18n.t('chat.flt_all')}",
+            MediaKind.AUDIO: f"{i18n.t('chat.flt_audio')};;{i18n.t('chat.flt_all')}",
+            MediaKind.FILE: i18n.t("chat.flt_all"),
         }
-        path, _ = QFileDialog.getOpenFileName(self, "Прикрепить файл", "", filters.get(kind, "*.*"))
+        path, _ = QFileDialog.getOpenFileName(
+            self, i18n.t("chat.attach_picker"), "", filters.get(kind, "*.*")
+        )
         if not path:
             return
         limit = int(getattr(self.service.settings, "max_attachment_mb", 32) or 32) * 1024 * 1024
         try:
             attachment = load_attachment(path, kind, max_bytes=limit)
         except (OSError, ValueError) as exc:
-            QMessageBox.warning(self, "Вложение", str(exc))
+            QMessageBox.warning(self, i18n.t("chat.attachment_title"), str(exc))
             return
         self._attachments.append(attachment)
         self._render_attachments()
@@ -708,10 +765,12 @@ class ChatView(QWidget):
             }.get(attachment.kind, "📎")
             item = QListWidgetItem(f"{marker} {attachment.name}")
             item.setData(Qt.ItemDataRole.UserRole, index)
-            item.setToolTip("Двойной клик — убрать вложение")
+            item.setToolTip(i18n.t("chat.attach_tip"))
             self.attachment_list.addItem(item)
         self.lbl_attach_hint.setText(
-            f"Вложений: {len(self._attachments)}" if self._attachments else "Вложений нет"
+            i18n.t("chat.attach_count", n=len(self._attachments))
+            if self._attachments
+            else i18n.t("chat.attach_none")
         )
 
     def _remove_attachment(self, item: QListWidgetItem) -> None:
@@ -751,8 +810,8 @@ class ChatView(QWidget):
         if not item:
             return
         menu = QMenu(self)
-        open_action = menu.addAction("Открыть")
-        delete_action = menu.addAction("🗑 Удалить чат")
+        open_action = menu.addAction(i18n.t("chat.open_action"))
+        delete_action = menu.addAction(i18n.t("chat.delete_chat_action"))
         chosen = menu.exec(self.session_list.mapToGlobal(pos))
         if chosen == open_action:
             self._select_session(item)
@@ -772,8 +831,8 @@ class ChatView(QWidget):
             return
         answer = QMessageBox.question(
             self,
-            "Удалить чат",
-            f"Удалить чат «{session.title}»? История сообщений будет удалена.",
+            i18n.t("chat.delete_title"),
+            i18n.t("chat.delete_question", title=session.title),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -905,7 +964,7 @@ class ChatView(QWidget):
             if pixmap.isNull():
                 pixmap.loadFromData(attachment.read_bytes())
             if pixmap.isNull():
-                preview.setText("[изображение недоступно]")
+                preview.setText(i18n.t("chat.image_unavailable"))
             else:
                 preview.setPixmap(
                     pixmap.scaled(
@@ -919,7 +978,7 @@ class ChatView(QWidget):
         elif attachment.kind == MediaKind.AUDIO:
             row = QHBoxLayout()
             row.addWidget(QLabel("🎵 " + attachment.name))
-            btn = QPushButton("▶ Открыть")
+            btn = QPushButton(i18n.t("chat.open_button"))
             btn.setMaximumWidth(90)
 
             def play() -> None:
@@ -967,9 +1026,15 @@ class ChatView(QWidget):
         for attachment in media or []:
             inner.addWidget(self._media_widget(attachment, role))
         if stats:
-            demo_note = " · демо (не модель)" if getattr(stats, "demo", False) else ""
+            demo_note = i18n.t("chat.demo_note") if getattr(stats, "demo", False) else ""
             details = QLabel(
-                f"first token {stats.ttft_ms} мс · {stats.tokens_per_sec:.1f} tok/s · {stats.tokens} токенов{demo_note}"
+                i18n.t(
+                    "chat.stats_line",
+                    ttft=stats.ttft_ms,
+                    tps=stats.tokens_per_sec,
+                    tokens=stats.tokens,
+                    demo=demo_note,
+                )
             )
             details.setObjectName("hint")
             inner.addWidget(details)
@@ -1001,13 +1066,16 @@ class ChatView(QWidget):
         task = self.combo_task.currentData() or "chat"
         prompt = self.input.toPlainText().strip()
         if not prompt:
-            defaults = {"image": "Красивая абстрактная картинка", "audio": "Короткое приветствие"}
+            defaults = {
+                "image": i18n.t("chat.default_image_prompt"),
+                "audio": i18n.t("chat.default_audio_prompt"),
+            }
             prompt = defaults.get(task, "")
             if not prompt:
                 if task == "transcribe" and not any(
                     item.kind == MediaKind.AUDIO for item in self._attachments
                 ):
-                    QMessageBox.information(self, "Транскрипция", "Прикрепите аудиофайл.")
+                    QMessageBox.information(self, i18n.t("chat.transcribe_title"), i18n.t("chat.transcribe_text"))
                     return
                 if not prompt:
                     return
@@ -1086,19 +1154,25 @@ class ChatView(QWidget):
             self.session, self._last_prompt, self._answer, handle, self._last_attachments
         )
         if chunk.stats:
-            self.lbl_ttft.setText(f"{chunk.stats.ttft_ms} мс")
+            self.lbl_ttft.setText(i18n.t("orch.ms", v=chunk.stats.ttft_ms))
             self.lbl_tps.setText(f"{chunk.stats.tokens_per_sec:.1f}")
             self.lbl_tokens.setText(str(chunk.stats.tokens))
             if self._bubble:
-                demo_note = " · демо (не модель)" if getattr(chunk.stats, "demo", False) else ""
+                demo_note = i18n.t("chat.demo_note") if getattr(chunk.stats, "demo", False) else ""
                 details = QLabel(
-                    f"first token {chunk.stats.ttft_ms} мс · {chunk.stats.tokens_per_sec:.1f} tok/s · {chunk.stats.tokens} токенов{demo_note}"
+                    i18n.t(
+                        "chat.stats_line",
+                        ttft=chunk.stats.ttft_ms,
+                        tps=chunk.stats.tokens_per_sec,
+                        tokens=chunk.stats.tokens,
+                        demo=demo_note,
+                    )
                 )
                 details.setObjectName("hint")
                 self.messages_layout.insertWidget(self.messages_layout.count() - 1, details)
         if handle.cancel_event.is_set():
             if self._bubble:
-                self._bubble.setText(self._bubble.text() + " <i>[прервано]</i>")
+                self._bubble.setText(self._bubble.text() + i18n.t("chat.interrupted"))
         self.btn_send.setEnabled(True)
         self.btn_stop.setEnabled(False)
         self.btn_retry.setEnabled(bool(getattr(chunk, "error", False)) and bool(self._last_prompt))
@@ -1111,21 +1185,27 @@ class ChatView(QWidget):
         session = self.service.gateway.session(self.session.id)
         if not session:
             return
-        lines = [f"# {session.title}", f"Модель: {session.release_id}", ""]
+        lines = [
+            f"# {session.title}",
+            i18n.t("chat.export_model_line", id=session.release_id),
+            "",
+        ]
         for message in session.messages:
             suffix = ""
             if message.attachments:
-                suffix += " · вложения: " + ", ".join(item.name for item in message.attachments)
+                suffix += i18n.t("chat.export_attachments") + ", ".join(
+                    item.name for item in message.attachments
+                )
             if message.media:
-                suffix += " · медиа: " + ", ".join(item.name for item in message.media)
+                suffix += i18n.t("chat.export_media") + ", ".join(item.name for item in message.media)
             lines.append(f"**{message.role}**: {message.content}{suffix}\n")
         from PySide6.QtWidgets import QFileDialog
 
-        path, _ = QFileDialog.getSaveFileName(self, "Экспорт чата", "chat.md", "Markdown (*.md)")
+        path, _ = QFileDialog.getSaveFileName(self, i18n.t("chat.export_title"), "chat.md", "Markdown (*.md)")
         if path:
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write("\n".join(lines))
-            QMessageBox.information(self, "Экспорт", "Чат сохранён")
+            QMessageBox.information(self, i18n.t("chat.export_done_title"), i18n.t("chat.export_done"))
 
     def eventFilter(self, watched, event) -> bool:
         from PySide6.QtCore import QEvent

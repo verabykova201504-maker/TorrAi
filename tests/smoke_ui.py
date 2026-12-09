@@ -40,10 +40,13 @@ def main() -> int:
     app.processEvents()
     assert window.tabs.tabText(0) == "Torrents", window.tabs.tabText(0)
     assert window.chat.btn_send.text().startswith("Send"), window.chat.btn_send.text()
+    assert window.chat.lbl_mode_hint.text().startswith("Mode:"), window.chat.lbl_mode_hint.text()
     assert window._act_about.text() == "About"
     assert window.torrents.details.tabs.tabText(0) == "General"
     assert window.stats.table.horizontalHeaderItem(0).text() == "Release"
     assert window.orchestrator.tabs.tabText(0) == "Layer clones"
+    assert window.chat.btn_new.text().startswith("+"), window.chat.btn_new.text()
+    assert window.settings.btn_save.text() == "Save settings", window.settings.btn_save.text()
     _i18n.set_language("ru")
     app.processEvents()
     assert window.tabs.tabText(0) == "Торренты"

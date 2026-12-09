@@ -108,7 +108,7 @@ class TorrentTableModel(QAbstractTableModel):
                 f"{entry.seeds}/{entry.peers}",
                 human_time(entry.eta),
                 str(entry.priority),
-                entry.status.value,
+                i18n.t(f"modelstatus.{entry.status.name.lower()}"),
                 entry.health,
                 m.infohash[:12],
                 m.license,
