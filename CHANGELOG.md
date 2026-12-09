@@ -14,6 +14,9 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Hugging Face import normalisation (MODEL-02): `blob`/`raw` links are rewritten to
+  direct `/resolve/` downloads (`hf.co` included), repo landing pages are rejected
+  with a hint, and agent fetch uses the same normalisation.
 - Unified import wizard (MODEL-01): `ImportWizardDialog` (source → details → review)
   for URL, local `.gguf`, `.torrent` and magnet, backed by one service-side validation
   path (`ApplicationService.import_model`, `validate_import_source`,

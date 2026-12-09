@@ -44,6 +44,48 @@ def _validate_url(url: str) -> str:
     return value
 
 
+_HF_HOSTS = {"huggingface.co", "www.huggingface.co", "hf.co"}
+
+
+def is_huggingface_url(url: str) -> bool:
+    return urllib.parse.urlparse(str(url or "")).hostname in _HF_HOSTS
+
+
+def normalise_huggingface_url(url: str) -> str:
+    """Нормализовать ссылку Hugging Face к прямой ``/resolve/`` (MODEL-02).
+
+    ``/blob/<rev>/<file>`` и ``/raw/<rev>/<file>`` ведут на HTML-страницу;
+    скачивание работает только через ``/resolve/<rev>/<file>``. Короткий
+    хост ``hf.co`` разворачивается в ``huggingface.co``. Остальные URL —
+    без изменений.
+    """
+    value = str(url or "").strip()
+    parsed = urllib.parse.urlparse(value)
+    if parsed.hostname not in _HF_HOSTS:
+        return value
+    segments = [seg for seg in parsed.path.split("/") if seg]
+    for marker in ("blob", "raw"):
+        if marker in segments:
+            idx = segments.index(marker)
+            segments[idx] = "resolve"
+            break
+    path = "/" + "/".join(segments) if segments else "/"
+    return urllib.parse.urlunparse(
+        parsed._replace(netloc="huggingface.co", path=path)
+    )
+
+
+def huggingface_file_name(url: str) -> str:
+    """Имя .gguf файла из HF-ссылки (для названия/размера в UI), пусто если не файл."""
+    parsed = urllib.parse.urlparse(normalise_huggingface_url(url))
+    if parsed.hostname not in _HF_HOSTS:
+        return ""
+    segments = [seg for seg in parsed.path.split("/") if seg]
+    if "resolve" not in segments or not segments[-1].lower().endswith(".gguf"):
+        return ""
+    return urllib.parse.unquote(segments[-1])
+
+
 def _validate_sha256(value: str) -> str:
     digest = str(value or "").strip().lower()
     if not _SHA256_RE.match(digest):
@@ -60,7 +102,7 @@ def download_file(
     max_bytes: int = _MAX_DOWNLOAD_BYTES,
 ) -> tuple[int, str]:
     """Скачать URL в ``dest`` и вернуть (размер, SHA-256)."""
-    url = _validate_url(url)
+    url = normalise_huggingface_url(_validate_url(url))
     expected = _validate_sha256(expected_sha256) if expected_sha256 else ""
     dest.parent.mkdir(parents=True, exist_ok=True)
     digest = hashlib.sha256()

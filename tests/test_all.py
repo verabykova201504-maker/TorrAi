@@ -5978,6 +5978,37 @@ class ImportSourceTests(unittest.TestCase):
             with self.assertRaises(ValueError):  # явный kind не совпал с файлом
                 validate_import_source(str(gguf), "url")
 
+    def test_huggingface_url_normalisation(self) -> None:
+        from torr_ai.pack.fetch import huggingface_file_name, normalise_huggingface_url
+
+        self.assertEqual(
+            normalise_huggingface_url(
+                "https://huggingface.co/org/repo/blob/main/model-Q4_K_M.gguf"
+            ),
+            "https://huggingface.co/org/repo/resolve/main/model-Q4_K_M.gguf",
+        )
+        self.assertEqual(
+            normalise_huggingface_url("https://hf.co/org/repo/raw/main/sub/m.gguf"),
+            "https://huggingface.co/org/repo/resolve/main/sub/m.gguf",
+        )
+        resolve_url = "https://huggingface.co/org/repo/resolve/main/model.gguf?download=true"
+        self.assertEqual(normalise_huggingface_url(resolve_url), resolve_url)
+        other = "https://example.com/blob/main/x.gguf"
+        self.assertEqual(normalise_huggingface_url(other), other)
+        self.assertEqual(huggingface_file_name(resolve_url), "model.gguf")
+        self.assertEqual(huggingface_file_name("https://huggingface.co/org/repo"), "")
+
+    def test_huggingface_repo_page_is_rejected_by_validation(self) -> None:
+        from torr_ai.app.service import validate_import_source
+
+        with self.assertRaises(ValueError):
+            validate_import_source("https://huggingface.co/org/repo")
+        kind, value = validate_import_source(
+            "https://huggingface.co/org/repo/blob/main/model.gguf"
+        )
+        self.assertEqual(kind, "url")
+        self.assertIn("/resolve/main/model.gguf", value)
+
     def test_parse_magnet_infohash_base32(self) -> None:
         import base64
 

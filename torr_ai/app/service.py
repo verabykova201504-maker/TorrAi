@@ -54,6 +54,17 @@ def validate_import_source(source: str, kind: str = "auto") -> tuple[str, str]:
     if lower.startswith(("http://", "https://")):
         if not urlparse(value).netloc:
             raise ValueError("Ссылка должна содержать хост: http(s)://<хост>/model.gguf")
+        from ..pack.fetch import is_huggingface_url, normalise_huggingface_url
+
+        if is_huggingface_url(value):
+            normalized = normalise_huggingface_url(value)
+            if "/resolve/" not in urlparse(normalized).path:
+                raise ValueError(
+                    "Это страница репозитория Hugging Face, а не файл. "
+                    "Укажите прямой путь: …/<repo>/resolve/<rev>/<file.gguf> "
+                    "(подойдёт и ссылка …/blob/<rev>/<file.gguf> — она нормализуется автоматически)"
+                )
+            value = normalized
         detected = "url"
     elif lower.startswith("magnet:"):
         parse_magnet_infohash(value)  # бросает ValueError при плохом infohash
@@ -858,6 +869,12 @@ class ApplicationService:
             raise RuntimeError("Укажите ссылку на модель")
         if not url.lower().startswith(("http://", "https://")):
             raise RuntimeError("Поддерживаются только HTTP(S) ссылки")
+        from ..pack.fetch import normalise_huggingface_url
+
+        normalized_url = normalise_huggingface_url(url)
+        if normalized_url != url:
+            self.log(f"Ссылка Hugging Face нормализована (blob/raw → resolve): {normalized_url}")
+            url = normalized_url
         if status_cb:
             status_cb("Загрузка модели...")
 
