@@ -223,6 +223,11 @@ class StorageManager:
             folder.mkdir(parents=True, exist_ok=True)
 
     def release_dir(self, release_id: str, version: str = "snapshots") -> Path:
+        """Корень релиза ``.../models--<id>/snapshots`` (MODEL-04).
+
+        Имя торрента — ``torrent_root_name(release_dir)`` (``snapshots``),
+        файлы внутри — ``model/<name>``; см. ``torr_ai.core.paths``.
+        """
         safe = re.sub(r"[^A-Za-z0-9_.\-]", "_", release_id)
         return self.model_cache / f"models--{safe}" / version
 

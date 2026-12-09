@@ -5852,6 +5852,93 @@ class LayerNodeConcurrencyTests(unittest.TestCase):
                 self.assertTrue(third)
 
 
+class ModelLayoutTests(unittest.TestCase):
+    """MODEL-04: единый источник истины раскладки релиза/торрента/save_path."""
+
+    def test_model_relative_path_sanitizes_traversal(self) -> None:
+        from torr_ai.core.paths import model_relative_path, torrent_path_parts
+
+        self.assertEqual(model_relative_path("tiny.gguf"), "model/tiny.gguf")
+        self.assertEqual(model_relative_path("../../evil.gguf"), "model/evil.gguf")
+        self.assertEqual(model_relative_path("a/b\\c.gguf"), "model/c.gguf")
+        self.assertEqual(torrent_path_parts("model/tiny.gguf"), ["model", "tiny.gguf"])
+
+    def test_torrent_layout_matches_manifest_and_save_path(self) -> None:
+        from torr_ai.core.paths import (
+            model_relative_path,
+            torrent_root_name,
+            torrent_save_path,
+        )
+        from torr_ai.swarm.bep19 import build_torrent_bytes, torrent_summary
+
+        with tempfile.TemporaryDirectory() as tmp:
+            entry_path = Path(tmp) / "models--local-x" / "snapshots"
+            files = [FileInfo(model_relative_path("tiny.gguf"), 256, 5, 0, 3)]
+            sha1s = [hashlib.sha1(b"piece%d" % i).hexdigest() for i in range(4)]
+            infohash, data = build_torrent_bytes(
+                root_name=torrent_root_name(entry_path),
+                piece_size=64,
+                files=files,
+                sha1_piece_hashes=sha1s,
+            )
+            summary = torrent_summary(data)
+            self.assertEqual(summary.infohash, infohash)
+            self.assertEqual(summary.name, "snapshots")
+            self.assertEqual([f.path for f in summary.files], [f.path for f in files])
+            # libtorrent пишет в save_path/<root_name>/<path манифеста>:
+            landed = (
+                Path(torrent_save_path(entry_path, tmp))
+                / torrent_root_name(entry_path)
+                / files[0].path
+            )
+            self.assertEqual(landed, entry_path / files[0].path)
+
+    def test_demo_manifest_uses_model_layout(self) -> None:
+        from torr_ai.trust.signing import Signer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            signer = Signer(Path(tmp) / "key.key")
+            manifest = Catalog(Path(tmp) / "catalog.json", signer).sample_manifest(
+                "hf/demo/layout"
+            )
+            self.assertTrue(
+                manifest.files[0].path.startswith("model/"), manifest.files[0].path
+            )
+
+    def test_url_import_torrent_matches_manifest_layout(self) -> None:
+        from torr_ai.swarm.bep19 import torrent_summary
+
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "tiny.gguf"
+            write_tiny_gguf(source)
+            payload = source.read_bytes()
+            server, thread = _serve_payload(payload, "/tiny.gguf")
+            url = f"http://127.0.0.1:{server.server_address[1]}/tiny.gguf"
+            service = UrlImportTests._service(tmp)
+            try:
+                entry = service.import_model_from_url(
+                    url,
+                    name="Tiny",
+                    release_id="local/url/layout",
+                    piece_mb=1,
+                    layers=4,
+                    allow_partial=False,
+                )
+                manifest = entry.manifest
+                torrent_path = service.storage.torrent_path(manifest.release_id)
+                summary = torrent_summary(torrent_path.read_bytes())
+                self.assertEqual(summary.name, Path(entry.path).name)
+                self.assertEqual(
+                    [f.path for f in summary.files],
+                    [f.path for f in manifest.files],
+                )
+                self.assertTrue(manifest.files[0].path.startswith("model/"))
+                self.assertTrue((Path(entry.path) / manifest.files[0].path).is_file())
+            finally:
+                service.store.close()
+                _stop_payload_server(server, thread)
+
+
 if __name__ == "__main__":
     unittest.main()
 

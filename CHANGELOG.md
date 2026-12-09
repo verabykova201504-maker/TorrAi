@@ -14,6 +14,11 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Unified release layout (MODEL-04): release directory + `model/<name>` is the single
+  source of truth in `torr_ai/core/paths.py` (`model_relative_path`,
+  `torrent_root_name`, `torrent_save_path`) with a shared `build_torrent_bytes` in
+  `torr_ai/swarm/bep19.py`; demo and magnet manifests now also place files under
+  `model/`. Covered by `ModelLayoutTests`.
 - Bilingual development plan (`docs/PLAN.md`, `docs/PLAN.en.md`) with a verified gap
   analysis, P0 blockers, milestones M0–M6, task IDs and acceptance criteria, a full UI/UX
   specification, testing strategy, risks and the first sprint.

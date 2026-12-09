@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.models import FileInfo, Manifest, PieceStatus
+from ..core.paths import model_relative_path
 from ..storage.cache import build_synthetic_layer_map
 from .theme import fit_to_screen, human_size, make_scroll_area
 
@@ -115,7 +116,7 @@ class AddTorrentDialog(QDialog):
             infohash = hashlib.sha256(raw.encode()).hexdigest()[:40]
             name = self.name.text().strip()
             file_name = name.replace(" ", "_") + ".gguf"
-            files = [FileInfo(file_name, total, 5, 0, max((total + piece_size - 1) // piece_size - 1, 0))]
+            files = [FileInfo(model_relative_path(file_name), total, 5, 0, max((total + piece_size - 1) // piece_size - 1, 0))]
             webseeds = []
             piece_hashes: list[str] = []
             piece_hash_alg = "sha256"

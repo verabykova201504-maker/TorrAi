@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from ..core.models import FileInfo, Settings
+from ..core.paths import torrent_path_parts
 
 MAX_TORRENT_BYTES = 64 * 1024 * 1024
 _MAX_DEPTH = 64
@@ -119,6 +120,55 @@ def encode_bencode(value: Any) -> bytes:
         items.sort(key=lambda pair: pair[0])
         return b"d" + b"".join(encode_bencode(k) + encode_bencode(v) for k, v in items) + b"e"
     raise BencodeError(f"неподдерживаемый тип bencode: {type(value).__name__}")
+
+
+def build_torrent_info(
+    *,
+    root_name: str,
+    piece_size: int,
+    files: Iterable[FileInfo],
+    sha1_piece_hashes: Iterable[str],
+) -> dict[bytes, Any]:
+    """Единый multi-file ``info`` для наших .torrent (MODEL-04).
+
+    Пути файлов берутся из манифеста как есть (``model/<name>``,
+    ``agent/<name>``), ``root_name`` — имя каталога релиза. Один источник
+    истины для URL-импорта, бандлов и fallback libtorrent-создания.
+    """
+    return {
+        b"name": str(root_name).encode("utf-8"),
+        b"piece length": int(piece_size),
+        b"pieces": b"".join(bytes.fromhex(str(h)) for h in sha1_piece_hashes),
+        b"files": [
+            {
+                b"length": max(0, int(item.size)),
+                b"path": [part.encode("utf-8") for part in torrent_path_parts(item.path)],
+            }
+            for item in files
+        ],
+    }
+
+
+def build_torrent_bytes(
+    *,
+    root_name: str,
+    piece_size: int,
+    files: Iterable[FileInfo],
+    sha1_piece_hashes: Iterable[str],
+    webseeds: Iterable[str] | None = None,
+) -> tuple[str, bytes]:
+    """Собрать .torrent; вернуть ``(infohash, bytes)``. См. :func:`build_torrent_info`."""
+    info = build_torrent_info(
+        root_name=root_name,
+        piece_size=piece_size,
+        files=files,
+        sha1_piece_hashes=sha1_piece_hashes,
+    )
+    root: dict[bytes, Any] = {b"info": info}
+    urls = [str(url) for url in (webseeds or []) if str(url).strip()]
+    if urls:
+        root[b"url-list"] = urls
+    return hashlib.sha1(encode_bencode(info)).hexdigest(), encode_bencode(root)
 
 
 def _text(value: Any) -> str:

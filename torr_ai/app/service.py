@@ -11,7 +11,7 @@ from pathlib import Path
 
 from ..core.events import EventBus
 from ..core.models import FileInfo, Manifest, ModelStatus, PieceStatus, Settings, TorrentEntry, VerificationVerdict
-from ..core.paths import safe_relative_path
+from ..core.paths import model_relative_path, safe_relative_path, torrent_root_name
 from ..core.pieces import piece_count, piece_indices
 from ..core.rules import can_seed, check_license
 from ..inference.adapters import RuntimeManager
@@ -697,10 +697,9 @@ class ApplicationService:
         root = self.storage.release_dir(release_id)
         if root.exists() and any(root.iterdir()):
             shutil.rmtree(root, ignore_errors=True)
-        (root / "model").mkdir(parents=True, exist_ok=True)
-
-        model_rel = f"model/{safe_name}"
-        model_target = root / "model" / safe_name
+        model_rel = model_relative_path(safe_name)
+        model_target = safe_relative_path(root, model_rel)
+        model_target.parent.mkdir(parents=True, exist_ok=True)
         # copy only kept prefix to release dir
         with open(source_final, "rb") as src, open(model_target, "wb") as dst:
             remaining = kept if partial else total
@@ -713,7 +712,7 @@ class ApplicationService:
 
         # build full manifest (describes full model size/hash/pieces)
         from ..storage.cache import build_synthetic_layer_map, parse_gguf_layers
-        from ..swarm.bep19 import encode_bencode
+        from ..swarm.bep19 import build_torrent_bytes
         from ..trust.signing import sign_manifest
 
         try:
@@ -725,22 +724,16 @@ class ApplicationService:
             )
             layers = build_synthetic_layer_map(total, piece_size, layer_count)
 
-        # Торрент повторяет раскладку релиза (name = имя каталога "snapshots",
-        # путь внутри — model/<safe_name>), чтобы libtorrent сохранял байты
-        # ровно туда, где их проверяет verify().
-        info = {
-            b"name": root.name.encode("utf-8"),
-            b"piece length": int(piece_size),
-            b"pieces": b"".join(bytes.fromhex(h) for h in sha1_piece_hashes),
-            b"files": [
-                {
-                    b"length": int(total),
-                    b"path": [b"model", safe_name.encode("utf-8")],
-                }
-            ],
-        }
-        torrent_bytes = encode_bencode({b"info": info})
-        infohash = hashlib.sha1(encode_bencode(info)).hexdigest()
+        # Торрент повторяет раскладку релиза (MODEL-04, единый источник истины):
+        # name = torrent_root_name(root), путь внутри — model/<safe_name>, чтобы
+        # libtorrent сохранял байты ровно туда, где их проверяет verify().
+        model_file = FileInfo(path=model_rel, size=total, sha256=file_hasher.hexdigest())
+        infohash, torrent_bytes = build_torrent_bytes(
+            root_name=torrent_root_name(root),
+            piece_size=piece_size,
+            files=[model_file],
+            sha1_piece_hashes=sha1_piece_hashes,
+        )
 
         manifest = Manifest(
             release_id=release_id,
@@ -751,7 +744,7 @@ class ApplicationService:
             quantization=quantization,
             total_size=total,
             piece_size=piece_size,
-            files=[FileInfo(path=model_rel, size=total, sha256=file_hasher.hexdigest())],
+            files=[model_file],
             layers=layers,
             infohash=infohash,
             magnet=f"magnet:?xt=urn:btih:{infohash}&dn={name}",

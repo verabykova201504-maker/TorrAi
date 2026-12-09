@@ -39,6 +39,56 @@ def safe_relative_path(root: str | Path, relative: str) -> Path:
     return target
 
 
+MODEL_DIR = "model"
+AGENT_DIR = "agent"
+
+_UNSAFE_NAME_CHARS = set('\\/:*?"<>|')
+
+
+def safe_file_name(name: str, fallback: str = "model.gguf") -> str:
+    """Безопасное имя одного файла (MODEL-04): без каталогов и спецсимволов."""
+    base = str(name or "").replace("\\", "/").rstrip("/").split("/")[-1].strip()
+    cleaned = "".join(
+        ch if (ch.isalnum() or ch in "._-") else "_" for ch in base
+    ).strip("._")
+    return cleaned or fallback
+
+
+def model_relative_path(file_name: str) -> str:
+    """Единая раскладка файла модели в релизе: ``model/<name>`` (MODEL-04)."""
+    return f"{MODEL_DIR}/{safe_file_name(file_name)}"
+
+
+def torrent_path_parts(relative: str) -> list[str]:
+    """Компоненты пути файла для секции ``path`` в .torrent (BEP19 multi-file)."""
+    parts = [part for part in str(relative).replace("\\", "/").split("/") if part]
+    return parts or [safe_file_name(str(relative))]
+
+
+def torrent_root_name(release_dir: str | Path) -> str:
+    """Имя корня торрента = имя каталога релиза (например ``snapshots``).
+
+    libtorrent записывает файлы в ``save_path/<name>/<path...>``, поэтому
+    ``name`` обязан совпадать с именем каталога, где манифест ожидает
+    относительные пути (``model/<file>``).
+    """
+    name = Path(release_dir).name
+    if not name:
+        raise UnsafePathError(f"не задан каталог релиза: {release_dir!r}")
+    return name
+
+
+def torrent_save_path(entry_path: str | Path | None, fallback_dir: str | Path) -> str:
+    """``save_path`` для libtorrent: родитель каталога релиза (MODEL-04).
+
+    Тогда libtorrent положит байты в ``save_path/<torrent_root_name>/model/<file>``
+    — ровно туда, где их ищут ``verify()`` и ``reserve()`` по путям манифеста.
+    """
+    if entry_path:
+        return str(Path(entry_path).parent)
+    return str(fallback_dir)
+
+
 def is_safe_relative(relative: str) -> bool:
     """Удобная проверка без обращения к файловой системе."""
     try:

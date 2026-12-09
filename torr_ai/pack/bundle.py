@@ -19,9 +19,9 @@ from typing import Callable, Iterable
 
 from ..core.components import component_digest
 from ..core.models import ComponentInfo, FileInfo, Manifest
-from ..core.paths import is_safe_relative, safe_relative_path
+from ..core.paths import is_safe_relative, safe_relative_path, torrent_root_name
 from ..storage.cache import build_synthetic_layer_map
-from ..swarm.bep19 import encode_bencode
+from ..swarm.bep19 import build_torrent_bytes
 from ..trust.signing import Signer, hash_file, sign_manifest
 
 _MAX_FILES = 50_000
@@ -163,25 +163,16 @@ def _build_torrent(
     ``root_name`` — имя каталога релиза (``snapshots``), а не release_id:
     libtorrent сохраняет торрент в ``Path(entry.path).parent``, поэтому корень
     торрента должен совпадать с именем каталога, где лежат ``model/`` и ``agent/``.
+
+    Раскладка — единый источник истины из ``core.paths``/``swarm.bep19`` (MODEL-04).
     """
-    info = {
-        b"name": root_name.encode("utf-8"),
-        b"piece length": int(piece_size),
-        b"pieces": b"".join(bytes.fromhex(value) for value in sha1_hashes),
-        b"files": [
-            {
-                b"length": max(0, int(item.size)),
-                b"path": [part.encode("utf-8") for part in item.path.split("/") if part],
-            }
-            for item in files
-        ],
-    }
-    root: dict[bytes, object] = {b"info": info}
-    urls = [str(url) for url in (webseeds or []) if str(url).strip()]
-    if urls:
-        root[b"url-list"] = urls
-    infohash = hashlib.sha1(encode_bencode(info)).hexdigest()
-    return infohash, encode_bencode(root)
+    return build_torrent_bytes(
+        root_name=root_name,
+        piece_size=piece_size,
+        files=files,
+        sha1_piece_hashes=sha1_hashes,
+        webseeds=webseeds,
+    )
 
 
 def _hash_range(root: Path, files: Iterable[FileInfo], offset: int, size: int) -> str:
@@ -376,7 +367,7 @@ class BundlePacker:
         webseed_list = [str(url) for url in (webseeds or []) if str(url).strip()]
         piece_hashes, sha1_hashes = _hash_pieces(self.root, file_infos, self.piece_size)
         infohash, torrent_bytes = _build_torrent(
-            root_name=self.root.name,
+            root_name=torrent_root_name(self.root),
             piece_size=self.piece_size,
             files=file_infos,
             sha1_hashes=sha1_hashes,

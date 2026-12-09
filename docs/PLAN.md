@@ -3,7 +3,7 @@
 > 🌐 **Язык / Language:** **Русский** · [English](PLAN.en.md) · [Правила](RULES.md) · [Архитектура](ARCHITECTURE.ru.md) · [Подробно](README.ru.md)
 
 **Статус:** живой документ. Обновляется в том же коммите, что и код (правило W7).
-**Версия плана:** 1.0 · 2026-12-09
+**Версия плана:** 1.1 · 2026-12-10
 **Цель:** довести TorrAi от сквозного демо-прототипа до полностью рабочего
 локального и распределённого прототипа с понятным, предсказуемым интерфейсом.
 
@@ -176,7 +176,7 @@
 | MODEL-01 | P0 | Мастер импорта: файл `.gguf`, `.torrent`, magnet, URL; единая валидация | `ui/dialogs.py`, `app/service.py` |
 | MODEL-02 | P1 | Импорт из Hugging Face: нормализация `blob`/`resolve` URL, имя, лицензия, размер | `pack/fetch.py`, `service.py` |
 | MODEL-03 | P1 | Карта слоёв из GGUF-тензоров; квантование и размер проверяются | `storage/cache.py`, `inference/gguf.py` |
-| MODEL-04 | P0 | Расклад: `release_id/model/<name>` — один источник истины для манифеста, торрента и `save_path` | `core/models.py`, `pack/bundle.py`, `swarm/backend.py` |
+| MODEL-04 | P0 | ✅ Расклад: каталог релиза (`.../models--<id>/snapshots`) + `model/<name>` — один источник истины (`torr_ai/core/paths.py`: `model_relative_path`, `torrent_root_name`, `torrent_save_path`; общий `build_torrent_bytes` в `swarm/bep19.py`) для манифеста, торрента и `save_path`; демо- и magnet-манифесты тоже под `model/`; интеграционный тест URL-импорта | `core/models.py`, `core/paths.py`, `pack/bundle.py`, `swarm/backend.py`, `swarm/bep19.py`, `tests/` |
 | MODEL-05 | P1 | Докачка: возобновление после перезапуска, проверка кусков, статус «partial/healing» | `service.py`, `swarm/`, `ui/details_panel.py` |
 | MODEL-06 | P1 | Проверка/перепроверка: SHA-256 файлов, кусков и слоёв; отчёт в UI | `trust/signing.py`, `ui/` |
 | MODEL-07 | P1 | Сидинг: согласие, лицензия, hardlink/read-only, лимит upload | `service.py`, `core/rules.py` |
@@ -488,3 +488,4 @@
 | Версия | Дата | Изменение |
 |---|---|---|
 | 1.0 | 2026-12-09 | Первая версия: аудит, M0–M6, UI-спецификация, W7 |
+| 1.1 | 2026-12-10 | MODEL-04 ✅: единая раскладка релиза/торрента/`save_path` в `core/paths.py` + общий `build_torrent_bytes`; тесты `ModelLayoutTests` |

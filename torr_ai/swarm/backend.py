@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..core.models import Manifest, ModelStatus, PeerInfo, PieceStatus, Settings, TorrentEntry
+from ..core.paths import torrent_save_path
 
 
 @dataclass
@@ -214,7 +215,7 @@ class LibtorrentSwarm(SwarmBackend):
                 fs.set_num_pieces(max(1, math.ceil(entry.manifest.total_size / entry.manifest.piece_size)))
                 creator = lt.create_torrent(fs, entry.manifest.piece_size)
                 params.ti = lt.torrent_info(creator.generate())
-        params.save_path = str(Path(entry.path).parent) if entry.path else str(Path(self.settings.data_dir) / "models")
+        params.save_path = torrent_save_path(entry.path, Path(self.settings.data_dir) / "models")
         params.storage_mode = lt.storage_mode_t.storage_mode_sparse
         handle = self.session.add_torrent(params)
         self._handles[entry.id] = handle

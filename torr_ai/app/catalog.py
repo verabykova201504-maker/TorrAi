@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 from ..core.models import FileInfo, Manifest
+from ..core.paths import model_relative_path
 from ..inference.node import layer_sha256
 from ..storage.cache import build_synthetic_layer_map
 from ..trust.signing import Signer, sign_manifest
@@ -32,7 +33,7 @@ class Catalog:
             quantization="Q4_K_M",
             total_size=size,
             piece_size=piece_size,
-            files=[FileInfo(file_name, size, 5, 0, size // piece_size - 1)],
+            files=[FileInfo(model_relative_path(file_name), size, 5, 0, size // piece_size - 1)],
             layers=layers,
             infohash=hashlib.sha256(release_id.encode()).hexdigest()[:40],
             magnet=f"magnet:?xt=urn:btih:{hashlib.sha256(release_id.encode()).hexdigest()[:40]}&dn=TorrAi-demo",
