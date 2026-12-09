@@ -14,6 +14,8 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Owner-side session KV (DIST-05): layer nodes store KV per RPC session (LRU,
+  sliding window), verified by `kv_sha256`; clients may omit KV from requests.
 - Real distributed forward (DIST-04): when a GGUF tokenizer and kernel are
   available, the coordinator encodes the prompt, walks planned layer ranges
   (local kernel or remote RPC), applies the LM head and sampler, and streams

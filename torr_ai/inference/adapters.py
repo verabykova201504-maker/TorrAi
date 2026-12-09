@@ -577,6 +577,7 @@ class DistributedAdapter(BaseAdapter):
         if setup is not None:
             yield from self._stream_real(setup, prompt, params, settings, cancel, route, plan, layers)
             return
+        session_id = f"{plan.entry_id}:{uuid.uuid4().hex}"
         remote_nodes = self._node_map(route, plan.remote_layers, plan)
         window = max(1, min(params.context, MAX_KV_TOKENS))
         # R14: KV живёт только внутри одной генерации и не утекает в другие сессии.
@@ -599,8 +600,8 @@ class DistributedAdapter(BaseAdapter):
                     if not address:
                         raise RuntimeError(f"нет узла для слоя {index}")
                     try:
-                        state, kv_cache[index] = self.remote.forward_state(
-                            address, plan.entry_id, index, state, kv_cache[index], window
+                        state, kv_cache[index] = self._forward_remote(
+                            address, plan.entry_id, index, state, kv_cache[index], window, session_id
                         )
                     except Exception as exc:
                         if self.orchestrator is not None:
@@ -688,6 +689,15 @@ class DistributedAdapter(BaseAdapter):
             ),
         )
 
+    def _forward_remote(self, address, entry_id, index, state, kv, window, session=None):
+        """DIST-05: RPC с сессионным KV; fallback для клиентов без параметра session."""
+        try:
+            return self.remote.forward_state(
+                address, entry_id, index, state, kv, window, session=session
+            )
+        except TypeError:
+            return self.remote.forward_state(address, entry_id, index, state, kv, window)
+
     def _real_setup(self, plan):
         """DIST-04: (kernel, tokenizer) для реального forward или None → stub."""
         if self.model_path_resolver is None or plan is None:
@@ -726,6 +736,7 @@ class DistributedAdapter(BaseAdapter):
         rng = sampling.make_rng()
         window = max(1, min(params.context, MAX_KV_TOKENS))
         kv_cache: dict[int, KVState] = {index: [] for index in layers}
+        session_id = f"{plan.entry_id}:{uuid.uuid4().hex}"
         remote_nodes = self._node_map(route, plan.remote_layers, plan)
 
         embed_index = next(
@@ -763,8 +774,8 @@ class DistributedAdapter(BaseAdapter):
                     if not address:
                         raise RuntimeError(f"нет узла для слоя {index}")
                     try:
-                        state, kv_cache[index] = self.remote.forward_state(
-                            address, plan.entry_id, index, state, kv_cache[index], window
+                        state, kv_cache[index] = self._forward_remote(
+                            address, plan.entry_id, index, state, kv_cache[index], window, session_id
                         )
                     except Exception:
                         if self.orchestrator is not None:

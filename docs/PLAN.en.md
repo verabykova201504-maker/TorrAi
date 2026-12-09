@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.19 · 2026-12-10
+**Plan version:** 1.20 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -210,7 +210,7 @@ the updated KV. The demo imitation stays only in `demo` and is never disguised a
 | DIST-02 | P1 | ✅ Embeddings and LM head: `GgufFile.embedding_info` (2D/dtype/hidden/vocab checks, tied embeddings, expected vocab), `GGUFLayerKernel.embedding_vector/logits`, `ensure_layer_kernel` rejects mismatched embedding/output with a warning | `inference/gguf.py`, `node.py`, `tests/` |
 | DIST-03 | P1 | ✅ Sampler `inference/sampler.py`: `SamplingParams.from_chat_params` (ChatParams gains top_k/repetition_penalty/stop), temperature→top-k→top-p, repetition penalty, seeded determinism, `truncate_at_stop`/`partial_stop_suffix_len` for streaming | `inference/sampler.py` (new), `core/models.py`, `tests/` |
 | DIST-04 | P1 | ✅ Real forward: with a GGUF tokenizer+kernel the coordinator runs encode → embedding lookup → planned layers (local kernel / remote RPC) → LM-head → sampler → streamed decoded tokens with stop handling; embed/output layers are not applied twice; without a real GGUF the previous stub path remains (`demo=True`) | `inference/adapters.py`, `inference/node.py`, `inference/gateway.py`, `tests/` |
-| DIST-05 | P1 | KV cache on the range owner, sliding window, SHA-256 checks | `inference/node.py` |
+| DIST-05 | P1 | ✅ KV cache on the range owner: server-side LRU session store (`session` in RPC, KV no longer carried in the body), sliding window on load/store, client `kv_sha256` verification; stateless mode retained without a session | `inference/node.py`, `inference/adapters.py`, `tests/` |
 | DIST-06 | P1 | RPC: TLS+HMAC, timeouts, cancel, retry, hop limits R10/R16 | `inference/node.py`, `tls.py` |
 | DIST-07 | P1 | Correctness test: fixed seed and a llama.cpp reference on a small model | `tests/` |
 | DIST-08 | P1 | UI honestly shows "real/demo" mode and the fallback reason | `ui/chat_view.py`, `ui/details_panel.py` |
@@ -507,3 +507,4 @@ file and a URL on a real model.
 | 1.17 | 2026-12-10 | DIST-02 ✅: embedding_info/embedding_vector/logits with shape checks; `GgufEmbeddingTests` |
 | 1.18 | 2026-12-10 | DIST-03 ✅: sampler (temperature/top-k/top-p/repetition penalty/seed/stop); `SamplerTests` |
 | 1.19 | 2026-12-10 | DIST-04 ✅: real autoregressive forward over layers (local and RPC) with token streaming, stub fallback; `RealForwardTests` |
+| 1.20 | 2026-12-10 | DIST-05 ✅: owner-side session KV (LRU, window, SHA-256); `KvSessionTests` |

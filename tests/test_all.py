@@ -7457,6 +7457,53 @@ class RealForwardTests(unittest.TestCase):
         self.assertFalse(chunks[-1].stats.demo)
 
 
+class KvSessionTests(unittest.TestCase):
+    """DIST-05: KV на владельце слоя по сессии, скользящее окно, LRU-ограничение."""
+
+    def test_kv_store_window_isolation_and_eviction(self) -> None:
+        from torr_ai.inference.node import MAX_KV_SESSIONS, LayerNodeServer
+
+        server = LayerNodeServer(Settings(mesh_secret="kv-store"), "node-store", {})
+        key_a = ("rel", 0, "session-a")
+        server._kv_put(key_a, [[1.0], [2.0], [3.0], [4.0]], dim=1, window=2)
+        self.assertEqual(server._kv_load(key_a, dim=1, window=2), [[3.0], [4.0]])
+        self.assertEqual(server._kv_load(("rel", 0, "other"), dim=1, window=4), [])
+        for i in range(MAX_KV_SESSIONS + 5):
+            server._kv_put(("rel", 0, f"s{i}"), [[float(i)]], dim=1, window=4)
+        self.assertEqual(len(server._kv_store), MAX_KV_SESSIONS)
+        self.assertEqual(server._kv_load(("rel", 0, "s0"), dim=1, window=4), [])
+
+    def test_rpc_session_kv_is_owned_by_node(self) -> None:
+        from torr_ai.inference.node import LayerNodeServer, LayerSource, RemoteLayerClient
+        from torr_ai.trust.signing import Signer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Settings(mesh_secret="kv-session-secret")
+            manifest = small_manifest(Signer(Path(tmp) / "key.key"))
+            node = LayerNodeServer(
+                settings, "node-kv-session", {manifest.release_id: LayerSource(manifest)}
+            )
+            address = node.start(port=0)
+            client = RemoteLayerClient(settings)
+            try:
+                _first, kv1 = client.forward_state(
+                    address, manifest.release_id, 0, [0.1, -0.2, 0.3], window=4, session="chat-1"
+                )
+                # Клиент не присылает KV второй раз — узел помнит сессию сам.
+                second, kv2 = client.forward_state(
+                    address, manifest.release_id, 0, [0.4, -0.5, 0.6], kv=[], window=4, session="chat-1"
+                )
+                self.assertEqual(len(kv1), 1)
+                self.assertEqual(len(kv2), 2)
+                self.assertEqual(kv2[-1], second)
+                _third, kv_other = client.forward_state(
+                    address, manifest.release_id, 0, [0.1, 0.2, 0.3], kv=[], window=4, session="chat-2"
+                )
+                self.assertEqual(len(kv_other), 1)
+            finally:
+                node.stop()
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import hashlib
+from collections import OrderedDict
 import hmac
 import json
 import logging
@@ -42,6 +43,7 @@ MAX_REAL_BYTES = 64 * 1024 * 1024
 MAX_ACTIVATION_DIM = 256
 MAX_FORWARD_BODY = 2 * 1024 * 1024
 MAX_KV_TOKENS = 128
+MAX_KV_SESSIONS = 128  # DIST-05: LRU-хранилище сессионного KV на владельце слоя
 FRESHNESS_SECONDS = 30
 FORWARD_PATH = "/v1/forward"
 PING_PATH = "/v1/ping"
@@ -388,6 +390,7 @@ class LayerNodeServer:
             observer_key.public_hex if observer_key is not None else ""
         )
         self._seen_nonces: dict[str, float] = {}
+        self._kv_store: OrderedDict[tuple[str, int, str], KVState] = OrderedDict()
         self._lock = threading.Lock()
         # Лимит одновременных тяжёлых RPC на узел (слои и forward).
         self._max_concurrency = max(
@@ -405,6 +408,36 @@ class LayerNodeServer:
         self.thread: threading.Thread | None = None
         self.scheme = "https" if settings.layer_node_tls else "http"
         self.handler = self._make_handler()
+
+    @staticmethod
+    def _trim_kv(kv: KVState, window: int) -> KVState:
+        """Скользящее окно: последние ``window`` строк (dict-форма — k и v)."""
+        if isinstance(kv, dict):
+            return {
+                "k": list(kv.get("k") or [])[-window:],
+                "v": list(kv.get("v") or [])[-window:],
+            }
+        if isinstance(kv, list):
+            return kv[-window:]
+        return kv
+
+    def _kv_load(self, key: tuple[str, int, str], dim: int, window: int) -> KVState:
+        """DIST-05: KV сессии с владельца слоя (LRU, скользящее окно)."""
+        with self._lock:
+            kv = self._kv_store.get(key)
+            if kv is None:
+                return []
+            self._kv_store.move_to_end(key)
+            return _clean_kv(self._trim_kv(kv, window), dim, window)
+
+    def _kv_put(self, key: tuple[str, int, str], kv: KVState, dim: int, window: int) -> KVState:
+        cleaned = _clean_kv(self._trim_kv(kv, window), dim, window)
+        with self._lock:
+            self._kv_store[key] = cleaned
+            self._kv_store.move_to_end(key)
+            while len(self._kv_store) > MAX_KV_SESSIONS:
+                self._kv_store.popitem(last=False)
+        return cleaned
 
     @contextlib.contextmanager
     def _slot(self):
@@ -861,7 +894,15 @@ class LayerNodeServer:
                     index = int(payload["index"])
                     activation = _clean_activation(payload["activation"])
                     window = max(1, min(int(payload.get("window", MAX_KV_TOKENS)), MAX_KV_TOKENS))
-                    kv = _clean_kv(payload.get("kv"), len(activation), window)
+                    # DIST-05: если клиент прислал session, KV берётся из
+                    # хранилища владельца слоя, а не из тела запроса.
+                    session_id = str(payload.get("session") or "").strip()[:128]
+                    kv_key = (release_id, index, session_id) if session_id else None
+                    kv = (
+                        outer._kv_load(kv_key, len(activation), window)
+                        if kv_key is not None
+                        else _clean_kv(payload.get("kv"), len(activation), window)
+                    )
                     source = outer.sources.get(release_id)
                     if not source or source.layer(index) is None:
                         self._send(404, b'{"error":"layer not found"}')
@@ -878,6 +919,10 @@ class LayerNodeServer:
                         result, updated_kv = layer_transform_with_kv(
                             release_id, index, activation, kv, window
                         )
+                        if kv_key is not None:
+                            updated_kv = outer._kv_put(
+                                kv_key, updated_kv, len(result), window
+                            )
                         response_data = {
                             "release": release_id,
                             "index": index,
@@ -886,6 +931,7 @@ class LayerNodeServer:
                             "kv": updated_kv,
                             "kv_sha256": hashlib.sha256(canonical_json(updated_kv)).hexdigest(),
                             "window": window,
+                            "session": session_id,
                         }
                         receipt = outer._spend_receipt(
                             payload.get("voucher"), release_id, index
@@ -1449,6 +1495,7 @@ class RemoteLayerClient:
         activation: list[float],
         kv: KVState | None,
         window: int,
+        session: str | None = None,
     ) -> tuple[list[float], KVState]:
         clean_activation = _clean_activation(activation)
         window = max(1, min(window, MAX_KV_TOKENS))
@@ -1462,6 +1509,8 @@ class RemoteLayerClient:
             "ts": int(time.time()),
             "nonce": uuid.uuid4().hex,
         }
+        if session:
+            payload["session"] = str(session)[:128]
         voucher_data: dict | None = None
         try:
             if (
@@ -1502,7 +1551,11 @@ class RemoteLayerClient:
             raise NodeUnavailable("R1: хеш активации от узла не совпал")
         if result.get("kv_sha256") != hashlib.sha256(canonical_json(updated_kv)).hexdigest():
             raise NodeUnavailable("R1: хеш KV от узла не совпал")
-        if _kv_length(updated_kv) > _kv_length(clean_kv) + 1:
+        if session:
+            # DIST-05: длину сессионного KV клиент не знает — проверяем только окно.
+            if _kv_length(updated_kv) > window:
+                raise NodeUnavailable("узел вернул слишком длинный KV-контекст")
+        elif _kv_length(updated_kv) > _kv_length(clean_kv) + 1:
             raise NodeUnavailable("узел вернул слишком длинный KV-контекст")
         if getattr(self.settings, "credit_spend_receipts_enabled", False):
             receipt = result.get("credit_receipt")
@@ -1524,13 +1577,18 @@ class RemoteLayerClient:
         activation: list[float],
         kv: KVState | None = None,
         window: int = MAX_KV_TOKENS,
+        session: str | None = None,
     ) -> tuple[list[float], KVState]:
-        """Signed RPC with rolling KV state; both activation and KV are verified."""
+        """Signed RPC with rolling KV state; both activation and KV are verified.
+
+        DIST-05: при ``session`` KV хранит владелец слоя и возвращает его
+        только для проверки SHA-256; клиентский ``kv`` игнорируется сервером.
+        """
         started = time.perf_counter()
         try:
             self._check_credit(self.settings.credit_per_forward)
             values, updated_kv = self._forward_raw(
-                address, release_id, index, activation, kv, window
+                address, release_id, index, activation, kv, window, session=session
             )
             self._record_ok(
                 address,
