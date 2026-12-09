@@ -42,7 +42,8 @@ _PALETTES: dict[str, dict[str, str]] = {
 }
 
 _TEMPLATE = Template("""
-QMainWindow, QWidget { background: $bg; color: $text; font-family: 'Segoe UI', sans-serif; font-size: 12px; }
+QMainWindow, QWidget { background: $bg; color: $text; font-family: 'Segoe UI', sans-serif; font-size: $font_size; }
+QPushButton:focus, QToolButton:focus, QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QAbstractItemView:focus { border: 1px solid $accent; }
 QToolBar { background: $toolbar; border: 0; padding: 4px; spacing: 4px; }
 QToolButton { background: $btn; border: 1px solid $border; padding: 5px 9px; border-radius: 3px; color: $text; }
 QToolButton:hover { background: $btn_hover; }
@@ -92,22 +93,32 @@ def _system_is_light() -> bool:
     return app.palette().color(QPalette.ColorRole.Window).lightness() >= 128
 
 
-def stylesheet(theme: str = "dark") -> str:
-    """UI-10: stylesheet конкретной (или системной) темы."""
+def stylesheet(theme: str = "dark", font_scale: float = 1.0) -> str:
+    """UI-10/UI-09: stylesheet конкретной (или системной) темы с масштабом шрифта."""
     resolved = resolve_theme(theme, _system_is_light() if str(theme or "").lower() == "system" else None)
-    return _TEMPLATE.substitute(_PALETTES[resolved])
+    scale = min(2.0, max(0.5, float(font_scale or 1.0)))
+    font_px = 12.0 * scale
+    font_size = f"{font_px:.0f}px" if font_px == int(font_px) else f"{font_px:.1f}px"
+    return _TEMPLATE.substitute(_PALETTES[resolved], font_size=font_size)
 
 
 STYLESHEET = stylesheet("dark")
 
 
-def apply_theme(theme: str | None) -> str:
-    """UI-10: применить тему ко всему приложению; возвращает разрешённую тему."""
+def apply_theme(theme: str | None, font_scale: float = 1.0) -> str:
+    """UI-10/UI-09: применить тему и масштаб шрифта ко всему приложению."""
     resolved = resolve_theme(theme, _system_is_light() if str(theme or "").lower() == "system" else None)
     app = QApplication.instance()
     if app is not None:
-        app.setStyleSheet(stylesheet(resolved))
+        app.setStyleSheet(stylesheet(resolved, font_scale))
     return resolved
+
+
+def set_accessible(widget, name_key: str, desc_key: str | None = None) -> None:
+    """UI-09: accessibleName/Description из словаря i18n."""
+    widget.setAccessibleName(i18n.t(name_key))
+    if desc_key:
+        widget.setAccessibleDescription(i18n.t(desc_key))
 
 
 def make_scroll_area(widget: QWidget) -> QScrollArea:

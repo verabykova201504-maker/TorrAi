@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QFontMetrics, QIcon
+from PySide6.QtGui import QAction, QFontMetrics, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QDockWidget,
     QLabel,
@@ -60,7 +60,10 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(i18n.t("window.title", version=__version__))
         fit_to_screen(self, 1360, 860)
         self.setMinimumSize(560, 360)
-        apply_theme(getattr(service.settings, "ui_theme", "dark"))
+        apply_theme(
+            getattr(service.settings, "ui_theme", "dark"),
+            float(getattr(service.settings, "ui_font_scale", 1.0) or 1.0),
+        )
 
         self.tabs = expanding(QTabWidget())
         self.torrents = TorrentsView(service)
@@ -81,6 +84,11 @@ class MainWindow(QMainWindow):
 
         self._make_toolbar()
         self._make_status()
+        # UI-09: Ctrl+1..6 — вкладки с клавиатуры.
+        for index in range(self.tabs.count()):
+            shortcut = QShortcut(QKeySequence(f"Ctrl+{index + 1}"), self)
+            shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+            shortcut.activated.connect(lambda i=index: self.tabs.setCurrentIndex(i))
         # UI-11: тосты поверх центрального виджета + журнал ошибок.
         self._error_log = ErrorLog()
         self._toasts = ToastHost(self.tabs)

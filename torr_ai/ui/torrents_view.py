@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSortFilterProxyModel, Qt, QUrl, Signal
-from PySide6.QtGui import QAction, QDesktopServices
+from PySide6.QtGui import QAction, QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -253,6 +253,11 @@ class TorrentsView(QWidget):
         self.table.doubleClicked.connect(self._on_double_click)
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._show_context_menu)
+        # UI-09: доступные имена + горячие клавиши таблицы.
+        from .theme import set_accessible
+
+        set_accessible(self.table, "a11y.torrents_table", "a11y.torrents_table_desc")
+        self._table_accessible = (self.table, "a11y.torrents_table", "a11y.torrents_table_desc")
         self.details = DetailsPanel(service)
 
         splitter = QSplitter(Qt.Orientation.Vertical)
@@ -327,6 +332,13 @@ class TorrentsView(QWidget):
             self._column_actions.append((column, action))
         self.btn_columns.setMenu(columns_menu)
         filter_row.addWidget(self.btn_columns)
+        set_accessible(self.search_edit, "a11y.search")
+        find_shortcut = QShortcut(QKeySequence("Ctrl+F"), self.table)
+        find_shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
+        find_shortcut.activated.connect(lambda: self.search_edit.setFocus())
+        delete_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Delete), self.table)
+        delete_shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
+        delete_shortcut.activated.connect(self.remove)
         filter_widget = QWidget()
         filter_widget.setLayout(filter_row)
 
@@ -415,6 +427,10 @@ class TorrentsView(QWidget):
     def _retranslate_filters(self) -> None:
         if not hasattr(self, "search_edit"):
             return
+        from .theme import set_accessible
+
+        set_accessible(self.table, "a11y.torrents_table", "a11y.torrents_table_desc")
+        set_accessible(self.search_edit, "a11y.search")
         self.search_edit.setPlaceholderText(i18n.t("tor.search_placeholder"))
         self.btn_columns.setText(i18n.t("tor.columns_button"))
         self._rebuild_status_combo()

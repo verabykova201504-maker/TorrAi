@@ -7854,6 +7854,30 @@ class ThemeTests(unittest.TestCase):
     def test_settings_default_theme_dark(self) -> None:
         self.assertEqual(Settings().ui_theme, "dark")
 
+    def test_font_scale_in_stylesheet(self) -> None:
+        from torr_ai.ui.theme import stylesheet
+
+        self.assertIn("font-size: 12px", stylesheet("dark", 1.0))
+        self.assertIn("font-size: 15px", stylesheet("dark", 1.25))
+        self.assertEqual(Settings().ui_font_scale, 1.0)
+
+    def test_palette_contrast_aa(self) -> None:
+        from torr_ai.ui.theme import _PALETTES
+
+        def luminance(hex_color: str) -> float:
+            rgb = [int(hex_color[i : i + 2], 16) / 255.0 for i in (1, 3, 5)]
+            linear = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb]
+            return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+        def contrast(fg: str, bg: str) -> float:
+            l1, l2 = sorted((luminance(fg), luminance(bg)), reverse=True)
+            return (l1 + 0.05) / (l2 + 0.05)
+
+        for theme in ("dark", "light"):
+            palette = _PALETTES[theme]
+            self.assertGreaterEqual(contrast(palette["text"], palette["bg"]), 4.5, theme)
+            self.assertGreaterEqual(contrast(palette["text"], palette["pane"]), 4.5, theme)
+
 
 class ToastLogTests(unittest.TestCase):
     """UI-11: журнал ошибок (порядок, ограничение, очистка, формат строки)."""

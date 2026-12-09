@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 from ..core.models import ModelStatus, PieceStatus, TorrentEntry
 from ..inference.planner import InferencePlan, local_ready_layers, model_completeness
 from . import i18n
-from .theme import human_size, human_speed, human_time, make_scroll_area
+from .theme import human_size, human_speed, human_time, make_scroll_area, set_accessible
 
 
 def _layer_headers() -> list[str]:
@@ -64,7 +64,14 @@ class DetailsPanel(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(2, 2, 2, 2)
         layout.addWidget(self.tabs)
+        self._apply_accessible_names()
         i18n.subscribe(self._retranslate)
+
+    def _apply_accessible_names(self) -> None:
+        set_accessible(self.layers, "a11y.details_layers")
+        set_accessible(self.files, "a11y.details_files")
+        set_accessible(self.peers, "a11y.details_peers")
+        set_accessible(self.clones, "a11y.details_clones")
 
     def _retranslate(self) -> None:
         for widget, key in (
@@ -119,6 +126,7 @@ class DetailsPanel(QWidget):
             ]
         )
         self._inference_hint.setText(i18n.t("det.inference.hint"))
+        self._apply_accessible_names()
         if self._entry is not None:
             self.update(self._entry, self._plan)
 

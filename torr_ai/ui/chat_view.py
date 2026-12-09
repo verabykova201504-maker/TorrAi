@@ -208,6 +208,9 @@ class ChatView(QWidget):
         self.input.setMinimumHeight(64)
         self.input.setMaximumHeight(120)
         self.input.installEventFilter(self)
+        from .theme import set_accessible
+
+        set_accessible(self.input, "a11y.chat_input", "a11y.chat_input_desc")
 
         self.combo_task = QComboBox()
         self.combo_task.addItem(i18n.t("chat.task_chat"))
@@ -1211,6 +1214,15 @@ class ChatView(QWidget):
         from PySide6.QtCore import QEvent
         from PySide6.QtGui import QKeyEvent
 
+        # UI-09: Esc останавливает генерацию, когда она идёт.
+        if (
+            event.type() == QEvent.Type.KeyPress
+            and isinstance(event, QKeyEvent)
+            and event.key() == Qt.Key.Key_Escape
+            and self.handle is not None
+        ):
+            self.stop()
+            return True
         if watched is self.input and event.type() == QEvent.Type.KeyPress:
             if isinstance(event, QKeyEvent) and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
                 if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:

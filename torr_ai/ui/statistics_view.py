@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import i18n
-from .theme import human_size, human_speed, human_time
+from .theme import human_size, human_speed, human_time, set_accessible
 
 
 class StatisticsView(QWidget):
@@ -57,6 +57,7 @@ class StatisticsView(QWidget):
         blayout.addWidget(self.bar)
         layout.addWidget(box)
         layout.addWidget(self.table, 1)
+        set_accessible(self.table, "a11y.stats_table")
         i18n.subscribe(self._retranslate)
 
     @staticmethod
@@ -70,6 +71,7 @@ class StatisticsView(QWidget):
         ]
 
     def _retranslate(self) -> None:
+        set_accessible(self.table, "a11y.stats_table")
         self.table.setHorizontalHeaderLabels(self._headers())
         self._box.setTitle(i18n.t("stats.summary"))
         self.lbl_head.setText(i18n.t("stats.total_head"))

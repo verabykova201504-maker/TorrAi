@@ -56,6 +56,13 @@ def main() -> int:
     _theme.apply_theme("dark")
     app.processEvents()
     assert "#1e1f22" in app.styleSheet(), app.styleSheet()[:80]
+    # UI-09: масштаб шрифта и доступные имена таблиц следуют языку.
+    _theme.apply_theme("dark", 1.25)
+    app.processEvents()
+    assert "font-size: 15px" in app.styleSheet()
+    _theme.apply_theme("dark")
+    app.processEvents()
+    assert window.torrents.table.accessibleName() == "Release table", window.torrents.table.accessibleName()
     # UI-11: тост ошибки + бейдж + центр ошибок.
     window.notify_error("SmokeTitle", "SmokeText")
     app.processEvents()

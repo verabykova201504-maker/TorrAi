@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import i18n
-from .theme import human_size, human_speed
+from .theme import human_size, human_speed, set_accessible
 
 
 class NumericItem(QTableWidgetItem):
@@ -100,9 +100,15 @@ class OrchestratorView(QWidget):
         self.tabs.addTab(self.seeds, i18n.t("orch.tab.seeds"))
         self.tabs.addTab(self.events, i18n.t("orch.tab.events"))
         layout.addWidget(self.tabs, 1)
+        self._apply_accessible_names()
         i18n.subscribe(self._retranslate)
 
+    def _apply_accessible_names(self) -> None:
+        set_accessible(self.layers, "a11y.orch_layers")
+        set_accessible(self.peers, "a11y.orch_peers")
+
     def _retranslate(self) -> None:
+        self._apply_accessible_names()
         self.btn_help.setToolTip(i18n.t("orch.help_tip"))
         self.btn_heal.setText(i18n.t("torrents.heal"))
         self.layers.setHorizontalHeaderLabels(self._layer_headers())

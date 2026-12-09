@@ -14,6 +14,10 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Accessibility (UI-09): interface font scale setting applied without restart,
+  visible focus outlines, accessible names for tables/inputs, keyboard
+  shortcuts (Ctrl+1–6 tabs, Ctrl+F search, Delete, Esc stop), and WCAG-AA
+  palette contrast covered by tests.
 - Torrent table tools (UI-03): live search, status filter, numeric column
   sorting, column visibility menu and a row context menu (chat, pause/resume,
   verify, seed, publish, open folder, copy magnet/ID, delete).

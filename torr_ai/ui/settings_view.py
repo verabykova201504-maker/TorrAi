@@ -289,6 +289,12 @@ class SettingsView(QWidget):
         theme_index = self.ui_theme.findData(str(getattr(s, "ui_theme", "dark") or "dark"))
         if theme_index >= 0:
             self.ui_theme.setCurrentIndex(theme_index)
+        self.ui_font_scale = QDoubleSpinBox()
+        self.ui_font_scale.setRange(0.8, 1.6)
+        self.ui_font_scale.setSingleStep(0.1)
+        self.ui_font_scale.setDecimals(1)
+        self.ui_font_scale.setValue(float(getattr(s, "ui_font_scale", 1.0) or 1.0))
+        self.ui_font_scale.setSuffix("×")
         self.base_url = QLineEdit(s.inference_base_url)
         self.runtime_timeout = QSpinBox()
         self.runtime_timeout.setRange(30, 3600)
@@ -354,6 +360,7 @@ class SettingsView(QWidget):
         self._row(form2, "set.mode_label", self.mode)
         self._row(form2, "settings.language", self.ui_language)
         self._row(form2, "theme.label", self.ui_theme)
+        self._row(form2, "a11y.font_scale", self.ui_font_scale)
         self._row(form2, "set.base_url", self.base_url)
         self._row(form2, "set.runtime_timeout", self.runtime_timeout)
         self._row(form2, "set.model_name", self.model_name)
@@ -714,6 +721,7 @@ class SettingsView(QWidget):
         s.inference_mode = self.mode.currentText()
         s.ui_language = str(self.ui_language.currentData() or "ru")
         s.ui_theme = str(self.ui_theme.currentData() or "dark")
+        s.ui_font_scale = float(self.ui_font_scale.value())
         s.inference_base_url = self.base_url.text()
         s.runtime_request_timeout_ms = self.runtime_timeout.value() * 1000
         s.inference_model = self.model_name.text()
@@ -770,7 +778,7 @@ class SettingsView(QWidget):
         from .theme import apply_theme
 
         _i18n.set_language(s.ui_language)
-        apply_theme(s.ui_theme)
+        apply_theme(s.ui_theme, s.ui_font_scale)
         self.service.save_settings()
         QMessageBox.information(self, i18n.t("set.auto_done_title"), i18n.t("set.saved_body"))
 

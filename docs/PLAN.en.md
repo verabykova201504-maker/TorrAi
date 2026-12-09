@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.31 · 2026-12-10
+**Plan version:** 1.32 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -229,7 +229,7 @@ the updated KV. The demo imitation stays only in `demo` and is never disguised a
 | UI-06 | P1 | Settings: groups, search, validation, reset, import/export | `ui/settings_view.py` |
 | UI-07 | P1 | Orchestrator: filters, route explanation, clone actions | `ui/orchestrator_view.py` |
 | UI-08 | P1 | Onboarding: resources, consent, folder, network, what will be downloaded | `ui/app.py`, `ui/dialogs.py` |
-| UI-09 | P1 | Accessibility: keyboard, focus, labels, contrast, scaling | `ui/` |
+| UI-09 | P1 | ✅ Accessibility: interface scale `Settings.ui_font_scale` (applied without restart), visible focus in stylesheet, accessibleName/Description for the torrent table, search, chat input and details/orchestrator/statistics tables (follow language), keyboard: Ctrl+1–6 tabs, Ctrl+F search, Delete remove, Esc stop; dark/light palette contrast ≥ WCAG AA (tested) | `ui/theme.py`, `ui/main_window.py`, `ui/torrents_view.py`, `ui/chat_view.py`, `core/models.py`, `tests/` |
 | UI-10 | P1 | ✅ Light/dark/system theme: parameterised stylesheet (dark/light palettes), `resolve_theme/apply_theme`, `Settings.ui_theme`, settings switch applied app-wide without restart | `ui/theme.py`, `ui/main_window.py`, `ui/settings_view.py`, `tests/` |
 | UI-11 | P1 | ✅ Toasts (`ui/toasts.py`: ToastHost overlay with auto-dismiss) and error centre (100-entry ErrorLog, list/copy/clear dialog, "⚠ Errors (N)" status-bar badge); wired into import/background import, bundle, seeding, publishing, reverify and log errors | `ui/toasts.py` (new), `ui/main_window.py`, `ui/torrents_view.py`, `tests/` |
 | UI-12 | P2 | Statistics: charts, CSV export | `ui/statistics_view.py` |
@@ -519,3 +519,4 @@ file and a URL on a real model.
 | 1.29 | 2026-12-10 | UI-10 ✅: dark/light/system theme applied without restart; `ThemeTests` + smoke |
 | 1.30 | 2026-12-10 | UI-11 ✅: toasts and error centre with status-bar badge; `ToastLogTests` + smoke |
 | 1.31 | 2026-12-10 | UI-03 ✅: torrent table search/filter/sort/columns/context menu; `TorrentFilterTests` + smoke |
+| 1.32 | 2026-12-10 | UI-09 ✅: font scale, focus, accessible names, hotkeys, AA contrast; `ThemeTests` + smoke |

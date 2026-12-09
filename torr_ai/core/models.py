@@ -409,6 +409,7 @@ class Settings:
     onboarding_accepted: bool = False  # согласие на нагрузку ПК и хранение данных
     ui_language: str = "ru"  # UI-01: ru | en, переключается без перезапуска
     ui_theme: str = "dark"  # UI-10: dark | light | system
+    ui_font_scale: float = 1.0  # UI-09: масштаб шрифта интерфейса (0.8–1.6)
     speed_profile: str = "auto"  # auto | moderate | slow
     resource_profile: str = "auto"  # auto | low | high
     remote_nodes_allowed: bool = True  # инверсия ChatParams.local_only по умолчанию
