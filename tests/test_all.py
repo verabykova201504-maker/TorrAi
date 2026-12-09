@@ -6858,6 +6858,96 @@ class DemoHonestyTests(unittest.TestCase):
         self.assertFalse(stats.to_dict()["demo"])
 
 
+class StreamingCancelTests(unittest.TestCase):
+    """INFER-05: отмена стриминга всегда завершается финальным чанком с метриками."""
+
+    def test_demo_cancel_in_prefill_yields_final_stats(self) -> None:
+        from torr_ai.inference.adapters import DemoAdapter
+
+        cancel = threading.Event()
+        cancel.set()
+        chunks = list(
+            DemoAdapter().stream(
+                "привет", ChatParams(), Settings(demo_tokens_per_sec=1000.0), cancel, []
+            )
+        )
+        self.assertEqual(len(chunks), 1)
+        self.assertTrue(chunks[0].done)
+        self.assertIsNotNone(chunks[0].stats)
+        self.assertEqual(chunks[0].stats.tokens, 0)
+        self.assertTrue(chunks[0].stats.demo)
+
+    def test_distributed_cancel_in_prefill_yields_final_stats(self) -> None:
+        from types import SimpleNamespace
+
+        from torr_ai.inference.adapters import DistributedAdapter
+
+        cancel = threading.Event()
+        cancel.set()
+        plan = SimpleNamespace(
+            local_layers=[0],
+            remote_layers=[],
+            entry_id="test/distributed-cancel",
+            estimated_rtt_ms=0,
+        )
+        chunks = list(
+            DistributedAdapter(None).stream(  # type: ignore[arg-type]
+                "привет",
+                ChatParams(),
+                Settings(demo_tokens_per_sec=1000.0),
+                cancel,
+                [],
+                plan=plan,
+            )
+        )
+        self.assertEqual(len(chunks), 1)
+        self.assertTrue(chunks[0].done)
+        self.assertIsNotNone(chunks[0].stats)
+        self.assertEqual(chunks[0].stats.tokens, 0)
+        self.assertTrue(chunks[0].stats.demo)
+
+    def test_openai_cancel_midstream_yields_final_stats(self) -> None:
+        from torr_ai.inference.adapters import OpenAICompatAdapter
+
+        cancel = threading.Event()
+
+        class CancellingResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def __iter__(self):
+                yield b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n'
+                cancel.set()
+                yield b'data: {"choices":[{"delta":{"content":"late"}}]}\n\n'
+                yield b"data: [DONE]\n\n"
+
+        original = adapters_module.urllib.request.urlopen
+        adapters_module.urllib.request.urlopen = lambda request, timeout=None: CancellingResponse()
+        try:
+            adapter = OpenAICompatAdapter("http://127.0.0.1:11434/v1", "llama3")
+            chunks = list(
+                adapter.stream(
+                    "привет",
+                    ChatParams(),
+                    Settings(runtime_request_timeout_ms=30000),
+                    cancel,
+                    [],
+                )
+            )
+        finally:
+            adapters_module.urllib.request.urlopen = original
+        texts = [c.text for c in chunks if c.text]
+        self.assertEqual(texts, ["ok"])
+        final = chunks[-1]
+        self.assertTrue(final.done)
+        self.assertIsNotNone(final.stats)
+        self.assertEqual(final.stats.tokens, 1)
+        self.assertGreaterEqual(final.stats.ttft_ms, 0)
+
+
 if __name__ == "__main__":
     unittest.main()
 

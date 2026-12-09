@@ -115,6 +115,18 @@ class DemoAdapter(BaseAdapter):
         ttft_ms = prefill_ms + min(len(route) * 12, 500)
         time.sleep(min(ttft_ms, 1200) / 1000.0)
         if cancel.is_set():
+            # INFER-05: отмена в prefill всё равно завершается финальным чанком с метриками.
+            yield GenerationChunk(
+                text="",
+                done=True,
+                stats=GenerationStats(
+                    ttft_ms=int((time.perf_counter() - started) * 1000),
+                    prefill_ms=prefill_ms,
+                    tokens=0,
+                    route=list(route),
+                    demo=True,
+                ),
+            )
             return
         answer = self._answer(request_text)
         words = answer.replace("\n", " \n ").split(" ")
@@ -301,6 +313,9 @@ class OpenAICompatAdapter(BaseAdapter):
         }
         data = self._request_json("images/generations", payload, settings)
         if cancel.is_set():
+            yield GenerationChunk(
+                text="", done=True, stats=GenerationStats(tokens=0, route=list(route))
+            )
             return
         item = (data.get("data") or [{}])[0]
         raw = b""
@@ -579,10 +594,27 @@ class DistributedAdapter(BaseAdapter):
         except Exception as exc:
             yield GenerationChunk(text=f"\n[ошибка RPC слоя: {exc}]", done=True)
             return
+
+        def _cancelled_chunk() -> GenerationChunk:
+            # INFER-05: отмена до первого токена — финальный чанк с метриками, не голый return.
+            return GenerationChunk(
+                text="",
+                done=True,
+                stats=GenerationStats(
+                    ttft_ms=prefill_ms,
+                    prefill_ms=prefill_ms,
+                    tokens=0,
+                    route=list(route),
+                    demo=True,
+                ),
+            )
+
         if cancel.is_set():
+            yield _cancelled_chunk()
             return
         time.sleep(min(prefill_ms, settings.remote_layer_timeout_ms + 500) / 1000.0)
         if cancel.is_set():
+            yield _cancelled_chunk()
             return
 
         digest = hashlib.sha256(json.dumps(activation).encode("utf-8")).hexdigest()[:12]

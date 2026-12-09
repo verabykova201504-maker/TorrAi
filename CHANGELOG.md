@@ -14,6 +14,8 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Streaming cancel final chunks (INFER-05): demo/distributed/OpenAI adapters now
+  always finish a cancelled stream with a final stats chunk (TTFT/tok/s).
 - Honest demo marking (INFER-04): `GenerationStats.demo` flags demo/distributed-demo
   generations, shown in chat stats and the local API (`"demo": true`).
 - OpenAI adapter retry and model list (INFER-03): connections retry before the
