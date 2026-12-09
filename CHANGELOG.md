@@ -14,6 +14,9 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Orchestrator tools (UI-07): text filter over clone/peer/route lists,
+  selected-route explanation, and per-layer replication from the UI
+  (`ApplicationService.replicate_layer`).
 - Chat drag&drop and edit (UI-05): dropping files attaches them (typed by
   extension, size-limited); user messages get an Edit button that prefills
   the input for resending.

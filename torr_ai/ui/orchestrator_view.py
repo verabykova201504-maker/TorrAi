@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLineEdit,
     QListWidget,
     QMessageBox,
     QPushButton,
@@ -86,17 +87,41 @@ class OrchestratorView(QWidget):
         self.btn_heal = btn_heal
         btn_heal.clicked.connect(self.show_incomplete)
         top.addWidget(btn_heal)
+        btn_replicate = QPushButton(i18n.t("orch.replicate_selected"))
+        self.btn_replicate = btn_replicate
+        btn_replicate.setEnabled(False)
+        btn_replicate.clicked.connect(self._replicate_selected)
+        top.addWidget(btn_replicate)
         layout.addLayout(top)
+        # UI-07: фильтр по таблицам и спискам оркестратора.
+        self.filter_edit = QLineEdit()
+        self.filter_edit.setPlaceholderText(i18n.t("orch.filter_placeholder"))
+        self.filter_edit.textChanged.connect(self._apply_filter)
+        layout.addWidget(self.filter_edit)
         self.tabs = QTabWidget()
 
         self.layers = self._table(self._layer_headers(), stretch=1)
         self.peers = self._table(self._peer_headers(), stretch=0)
+        self.layers.selectionModel().currentChanged.connect(
+            lambda _cur, _prev: self.btn_replicate.setEnabled(self.layers.currentRow() >= 0)
+        )
         self.routes = QListWidget()
+        self._route_items: list[dict | None] = []
+        self.routes.currentItemChanged.connect(self._on_route_changed)
+        self.lbl_route_explain = QLabel(i18n.t("orch.route_explain_none"))
+        self.lbl_route_explain.setWordWrap(True)
+        self.lbl_route_explain.setObjectName("hint")
+        routes_tab = QWidget()
+        routes_layout = QVBoxLayout(routes_tab)
+        routes_layout.setContentsMargins(0, 0, 0, 0)
+        routes_layout.addWidget(self.routes, 1)
+        routes_layout.addWidget(self.lbl_route_explain)
         self.seeds = QListWidget()
         self.events = QListWidget()
         self.tabs.addTab(self.layers, i18n.t("orch.tab.layers"))
         self.tabs.addTab(self.peers, i18n.t("orch.tab.peers"))
-        self.tabs.addTab(self.routes, i18n.t("orch.tab.routes"))
+        self.tabs.addTab(routes_tab, i18n.t("orch.tab.routes"))
+        self._routes_tab_widget = routes_tab
         self.tabs.addTab(self.seeds, i18n.t("orch.tab.seeds"))
         self.tabs.addTab(self.events, i18n.t("orch.tab.events"))
         layout.addWidget(self.tabs, 1)
@@ -107,16 +132,84 @@ class OrchestratorView(QWidget):
         set_accessible(self.layers, "a11y.orch_layers")
         set_accessible(self.peers, "a11y.orch_peers")
 
+    def _apply_filter(self, text: str) -> None:
+        """UI-07: фильтр по тексту таблиц и списков оркестратора."""
+        needle = str(text or "").strip().lower()
+        for table in (self.layers, self.peers):
+            for row in range(table.rowCount()):
+                haystack = " ".join(
+                    (table.item(row, col).text() if table.item(row, col) else "")
+                    for col in range(table.columnCount())
+                ).lower()
+                table.setRowHidden(row, bool(needle) and needle not in haystack)
+        for listing in (self.routes, self.seeds, self.events):
+            for row in range(listing.count()):
+                item = listing.item(row)
+                item.setHidden(bool(needle) and needle not in item.text().lower())
+
+    def _on_route_changed(self, current, _previous=None) -> None:
+        """UI-07: объяснение выбранного маршрута под списком."""
+        if current is None:
+            self.lbl_route_explain.setText(i18n.t("orch.route_explain_none"))
+            return
+        row = self.routes.row(current)
+        route = None
+        for index in range(min(row, len(self._route_items) - 1), -1, -1):
+            if self._route_items[index] is not None:
+                route = self._route_items[index]
+                break
+        if route is None:
+            self.lbl_route_explain.setText(i18n.t("orch.route_explain_none"))
+            return
+        lines = [
+            f"{route.get('route_reason', '')} — {route.get('reason', '')}".strip(" —"),
+        ]
+        for hop in route.get("hops") or []:
+            lines.append(f"{hop.get('node', '')}: {hop.get('layers', '')} ({hop.get('reason', '')})")
+        self.lbl_route_explain.setText("\n".join(line for line in lines if line))
+
+    def _replicate_selected(self) -> None:
+        """UI-07: реплицировать выбранный в таблице слой у лучшего клона."""
+        entry = self._entry()
+        row = self.layers.currentRow()
+        if entry is None or row < 0:
+            QMessageBox.information(self, "Оркестратор", i18n.t("orch.select_layer_first"))
+            return
+        try:
+            index = int(self.layers.item(row, 0).text())
+        except (TypeError, ValueError, AttributeError):
+            QMessageBox.information(self, "Оркестратор", i18n.t("orch.select_layer_first"))
+            return
+        notify_error = getattr(self.window(), "notify_error", None)
+        notify_ok = getattr(self.window(), "notify", None)
+        try:
+            ok = self.service.replicate_layer(entry.id, index)
+        except Exception as exc:
+            ok = False
+            if callable(notify_error):
+                notify_error(i18n.t("orch.replicate_failed", index=index), str(exc))
+            else:
+                QMessageBox.warning(self, "Оркестратор", i18n.t("orch.replicate_failed", index=index))
+            return
+        if ok:
+            if callable(notify_ok):
+                notify_ok(i18n.t("orch.replicated_ok", index=index), kind="success")
+        elif callable(notify_error):
+            notify_error(i18n.t("orch.replicate_failed", index=index))
+        self.refresh()
+
     def _retranslate(self) -> None:
         self._apply_accessible_names()
         self.btn_help.setToolTip(i18n.t("orch.help_tip"))
         self.btn_heal.setText(i18n.t("torrents.heal"))
+        self.btn_replicate.setText(i18n.t("orch.replicate_selected"))
+        self.filter_edit.setPlaceholderText(i18n.t("orch.filter_placeholder"))
         self.layers.setHorizontalHeaderLabels(self._layer_headers())
         self.peers.setHorizontalHeaderLabels(self._peer_headers())
         for widget, key in (
             (self.layers, "orch.tab.layers"),
             (self.peers, "orch.tab.peers"),
-            (self.routes, "orch.tab.routes"),
+            (self._routes_tab_widget, "orch.tab.routes"),
             (self.seeds, "orch.tab.seeds"),
             (self.events, "orch.tab.events"),
         ):
@@ -124,6 +217,8 @@ class OrchestratorView(QWidget):
             if index >= 0:
                 self.tabs.setTabText(index, i18n.t(key))
         self.refresh()
+        self._apply_filter(self.filter_edit.text())
+        self._on_route_changed(self.routes.currentItem())
 
     @staticmethod
     def _table(headers: list[str], *, stretch: int) -> QTableWidget:
@@ -271,7 +366,9 @@ class OrchestratorView(QWidget):
         self.peers.setSortingEnabled(True)
 
         self.routes.clear()
+        self._route_items = []
         for route in reversed(snapshot.get("routes") or []):
+            self._route_items.append(route)
             self.routes.addItem(
                 i18n.t(
                     "orch.route_line",
@@ -283,6 +380,7 @@ class OrchestratorView(QWidget):
                 )
             )
             for hop in route.get("hops") or []:
+                self._route_items.append(None)
                 self.routes.addItem(
                     f"    {hop.get('node', '')} · {hop.get('layers', '')} · "
                     f"{hop.get('reason', '')}"

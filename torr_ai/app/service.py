@@ -1851,6 +1851,21 @@ class ApplicationService:
                 self.bus.publish("torrents", self.entries)
         return {"probed": probed, "failed": failed, "replicated": replicated}
 
+    def replicate_layer(self, release_id: str, index: int) -> bool:
+        """UI-07: реплицировать один выбранный слой у лучшего клона (публичная операция UI)."""
+        entry = self.entry(release_id)
+        if entry is None:
+            raise RuntimeError("нет такого релиза")
+        layer_index = int(index)
+        if not (0 <= layer_index < len(entry.manifest.layers)):
+            raise RuntimeError(f"нет слоя с индексом {layer_index}")
+        peers = self.peers_for(entry)
+        choice = self.orchestrator.select_seed(entry, layer_index, peers, purpose="replication")
+        if choice is None:
+            self.log(f"репликация: для слоя {layer_index} нет доступного клона")
+            return False
+        return self._replicate_layer(entry, layer_index, choice.peer)
+
     def _replicate_layer(self, entry: TorrentEntry, index: int, peer) -> bool:
         """Скачать конкретный слой у выбранного оркестратором клона."""
         layer = entry.manifest.layers[index]

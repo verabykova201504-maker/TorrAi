@@ -8026,6 +8026,23 @@ class SettingsExchangeTests(unittest.TestCase):
             self.assertEqual(validate_settings_paths("", "", "", "https://ok.example/x"), [])
 
 
+class OrchestratorActionTests(unittest.TestCase):
+    """UI-07: репликация выбранного слоя сервисом."""
+
+    def test_replicate_layer_without_peers_returns_false(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            service = UrlImportTests._service(tmp)
+            try:
+                entry = service.add_torrent(small_manifest(service.signer))
+                self.assertFalse(service.replicate_layer(entry.id, 0))
+                with self.assertRaises(RuntimeError):
+                    service.replicate_layer("local/missing", 0)
+                with self.assertRaises(RuntimeError):
+                    service.replicate_layer(entry.id, 999)
+            finally:
+                service.store.close()
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -98,6 +98,16 @@ def main() -> int:
     assert window.torrents.status_combo.currentData() == "READY"
     window.torrents.status_combo.setCurrentIndex(0)
     app.processEvents()
+    # UI-07: фильтр оркестратора прячет строки таблиц.
+    window.orchestrator.filter_edit.setText("zzz-no-match")
+    app.processEvents()
+    orch_rows = window.orchestrator.layers.rowCount()
+    assert orch_rows == 0 or all(
+        window.orchestrator.layers.isRowHidden(r) for r in range(orch_rows)
+    )
+    window.orchestrator.filter_edit.clear()
+    app.processEvents()
+    assert hasattr(window.orchestrator, "lbl_route_explain")
     _i18n.set_language("ru")
     app.processEvents()
     assert window.tabs.tabText(0) == "Торренты"

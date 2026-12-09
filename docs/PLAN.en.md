@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.36 · 2026-12-10
+**Plan version:** 1.37 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -227,7 +227,7 @@ the updated KV. The demo imitation stays only in `demo` and is never disguised a
 | UI-04 | P1 | ✅ Details: real data (existing), "Open folder", "Re-verify" and "Heal" actions in the General tab, honest empty state without a selected release; also added the missing `DetailsPanel.set_entry` (called from import flow) | `ui/details_panel.py`, `tests/` |
 | UI-05 | P1 | ✅ Chat: readiness and reason banners (existing), retry after errors (INFER-06), drag&drop attachments with extension-based typing and size limit, "Edit" button on user messages (prefills the input) | `ui/chat_view.py`, `tests/smoke_ui.py` |
 | UI-06 | P1 | ✅ Settings: groups (existing), search over labelled rows (hides non-matching form rows), save-time validation (llama-server path, HDD/SSD folders not files, web-seed URLs http(s) only), auto-reset (existing), JSON export/import without secrets (`mesh_secret` excluded and never overwritten by import, view tab rebuilt) | `ui/settings_view.py`, `tests/` |
-| UI-07 | P1 | Orchestrator: filters, route explanation, clone actions | `ui/orchestrator_view.py` |
+| UI-07 | P1 | ✅ Orchestrator: text filter over clone/peer tables and route/seed/event lists, selected-route explanation under the list (reason + hops), "Replicate selected layer" via public `ApplicationService.replicate_layer` | `ui/orchestrator_view.py`, `app/service.py`, `tests/` |
 | UI-08 | P1 | Onboarding: resources, consent, folder, network, what will be downloaded | `ui/app.py`, `ui/dialogs.py` |
 | UI-09 | P1 | ✅ Accessibility: interface scale `Settings.ui_font_scale` (applied without restart), visible focus in stylesheet, accessibleName/Description for the torrent table, search, chat input and details/orchestrator/statistics tables (follow language), keyboard: Ctrl+1–6 tabs, Ctrl+F search, Delete remove, Esc stop; dark/light palette contrast ≥ WCAG AA (tested) | `ui/theme.py`, `ui/main_window.py`, `ui/torrents_view.py`, `ui/chat_view.py`, `core/models.py`, `tests/` |
 | UI-10 | P1 | ✅ Light/dark/system theme: parameterised stylesheet (dark/light palettes), `resolve_theme/apply_theme`, `Settings.ui_theme`, settings switch applied app-wide without restart | `ui/theme.py`, `ui/main_window.py`, `ui/settings_view.py`, `tests/` |
@@ -524,3 +524,4 @@ file and a URL on a real model.
 | 1.34 | 2026-12-10 | UI-02 ✅: download pause/resume and ETA in the import wizard; pause_cb test in `ImportSourceTests` |
 | 1.35 | 2026-12-10 | UI-04 ✅: release-details actions, empty state, missing `set_entry` fix; smoke |
 | 1.36 | 2026-12-10 | UI-05 ✅: chat drag&drop attachments and message edit; smoke |
+| 1.37 | 2026-12-10 | UI-07 ✅: orchestrator filter, route explanation, selected-layer replication; `OrchestratorActionTests` + smoke |
