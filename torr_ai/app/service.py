@@ -28,7 +28,7 @@ from ..swarm.service import SwarmService
 from ..swarm.webseed import WebSeedClient
 from ..trust.observer_key import ObserverKey
 from ..trust.reputation import AttestationTrust, ReputationLedger, node_key
-from ..trust.signing import Signer, hash_file, sign_manifest, verify_manifest, verify_piece_map as verify_manifest_piece_map, verify_pieces as verify_manifest_pieces, verify_release
+from ..trust.signing import Signer, hash_file, layer_integrity_map, sign_manifest, verify_manifest, verify_piece_map as verify_manifest_piece_map, verify_pieces as verify_manifest_pieces, verify_release
 from .catalog import Catalog
 from .settings_store import SettingsStore
 from .state import StateStore
@@ -1936,6 +1936,68 @@ class ApplicationService:
         return verify_manifest_pieces(
             self.storage.release_dir(entry.id), entry.manifest, indices
         )
+
+    def recheck_report(self, release_id: str) -> dict[str, object]:
+        """MODEL-06: структурированный отчёт перепроверки (файлы/куски/слои + подпись).
+
+        Побочный эффект: обновляет ``entry.verification`` как обычный reverify.
+        """
+        entry = self.entry(release_id)
+        if entry is None:
+            raise RuntimeError("нет такого релиза")
+        manifest = entry.manifest
+        root = Path(entry.path) if entry.path else self.storage.release_dir(entry.id)
+        verdict = self.verify(manifest)
+        entry.verification = verdict
+
+        files_report: list[dict[str, object]] = []
+        for info in manifest.files:
+            try:
+                target = safe_relative_path(root, info.path)
+            except ValueError:
+                files_report.append({"path": info.path, "present": False, "size_ok": False, "sha256_ok": False})
+                continue
+            present = target.exists()
+            size_ok = present and target.stat().st_size >= max(0, int(info.size))
+            sha256_ok: bool | None = None
+            if present and info.sha256:
+                sha256_ok = size_ok and hash_file(target) == info.sha256.lower()
+            files_report.append(
+                {"path": info.path, "present": present, "size_ok": bool(size_ok), "sha256_ok": sha256_ok}
+            )
+
+        piece_map = verify_manifest_piece_map(root, manifest) if manifest.piece_hashes else {}
+        total_pieces = piece_count(manifest.total_size, manifest.piece_size)
+        pieces_report = {
+            "total": total_pieces,
+            "verified": sum(1 for ok in piece_map.values() if ok),
+            "failed": sorted(i for i, ok in piece_map.items() if not ok),
+            "missing": max(0, total_pieces - len(piece_map)),
+            "has_hashes": bool(manifest.piece_hashes),
+        }
+
+        layer_map = layer_integrity_map(root, manifest)
+        layers_report = {
+            "total": len(manifest.layers),
+            "verified": sum(1 for ok in layer_map.values() if ok),
+            "failed": sorted(i for i, ok in layer_map.items() if not ok),
+            "missing_hash": sum(1 for layer in manifest.layers if not getattr(layer, "sha256", "")),
+        }
+
+        ok = bool(
+            verdict.ok
+            and not pieces_report["failed"]
+            and not layers_report["failed"]
+            and all(f["present"] and f["size_ok"] and f["sha256_ok"] is not False for f in files_report)
+        )
+        return {
+            "release_id": release_id,
+            "ok": ok,
+            "verdict": {"label": verdict.label, "signer": verdict.signer, "reasons": list(verdict.reasons)},
+            "files": files_report,
+            "pieces": pieces_report,
+            "layers": layers_report,
+        }
 
     def _dht_holders(self, entry: TorrentEntry, index: int | None = None, *, refresh: bool = False) -> list:
         """Найти держателей слоя через DHT, кэшируя результат на 30 секунд."""

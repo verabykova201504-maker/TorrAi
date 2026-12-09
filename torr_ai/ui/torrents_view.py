@@ -401,15 +401,41 @@ class TorrentsView(QWidget):
 
     def reverify(self) -> None:
         if entry := self.selected:
-            verdict = self.service.verify(entry.manifest)
-            entry.verification = verdict
-            text = f"{verdict.label}: {', '.join(verdict.reasons) or 'всё корректно'}"
-            ok, piece_errors = self.service.verify_pieces(entry.id)
-            if piece_errors:
-                text += "\nR1: " + "; ".join(piece_errors[:4])
-            elif ok and entry.manifest.piece_hashes:
-                text += "\nR1: хеши доступных кусков совпадают"
-            QMessageBox.information(self, "Проверка", text)
+            try:
+                report = self.service.recheck_report(entry.id)
+            except Exception as exc:
+                QMessageBox.warning(self, "Ошибка проверки", str(exc))
+                self.refresh()
+                return
+            verdict = report["verdict"]
+            lines = [
+                f"{'OK' if report['ok'] else 'Проблемы'} · подпись: {verdict['label']}"
+            ]
+            if verdict["reasons"]:
+                lines.append("Причины: " + "; ".join(str(r) for r in verdict["reasons"][:4]))
+            bad_files = [
+                str(f["path"])
+                for f in report["files"]
+                if not f["present"] or not f["size_ok"] or f["sha256_ok"] is False
+            ]
+            lines.append(
+                f"Файлы: {len(report['files']) - len(bad_files)}/{len(report['files'])} в порядке"
+                + (f" (проблемы: {', '.join(bad_files[:3])})" if bad_files else "")
+            )
+            pieces = report["pieces"]
+            if pieces["has_hashes"]:
+                lines.append(
+                    f"Куски: проверено {pieces['verified']}, битых {len(pieces['failed'])}, "
+                    f"отсутствует {pieces['missing']} из {pieces['total']}"
+                    + (f" (битые: {pieces['failed'][:8]})" if pieces["failed"] else "")
+                )
+            layers = report["layers"]
+            lines.append(
+                f"Слои: проверено {layers['verified']}, битых {len(layers['failed'])}, "
+                f"без хеша {layers['missing_hash']} из {layers['total']}"
+                + (f" (битые: {layers['failed'][:8]})" if layers["failed"] else "")
+            )
+            QMessageBox.information(self, "Проверка", "\n".join(lines))
         self.refresh()
 
     def download_webseed(self) -> None:

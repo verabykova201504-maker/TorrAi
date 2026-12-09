@@ -14,6 +14,9 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Structured recheck report (MODEL-06): `recheck_report` covers signature verdict,
+  file SHA-256, per-piece and per-layer integrity (`layer_integrity_map`), shown as a
+  multiline report in the UI. Covered by `RecheckReportTests`.
 - Partial/healing resume after restart (MODEL-05): background startup verification now
   marks only hash-verified pieces (`verify_piece_map`), derives progress from disk,
   re-arms wait-for-peers auto-resume, and `heal_incomplete` runs under a HEALING status

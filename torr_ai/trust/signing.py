@@ -154,6 +154,56 @@ def verify_release(root: str | Path, manifest: Manifest, verdict: VerificationVe
     return verdict
 
 
+def layer_integrity_map(root: str | Path, manifest: Manifest) -> dict[int, bool]:
+    """MODEL-06: ``{слой: совпал}`` для слоёв с SHA-256 в манифесте.
+
+    Диапазон слоя — непрерывные байты конкатенации файлов манифеста с
+    ``piece_start * piece_size`` (как ``hash_layer_bytes`` в storage.cache).
+    Слои без хеша или с недоступными байтами в карту не попадают.
+    """
+    files: list[tuple[Path, int, int]] = []
+    cursor = 0
+    for info in manifest.files:
+        try:
+            path = safe_relative_path(root, info.path)
+        except ValueError:
+            return {}
+        files.append((path, max(0, info.size), cursor))
+        cursor += max(0, info.size)
+    piece_size = max(1, manifest.piece_size)
+    results: dict[int, bool] = {}
+    for layer in manifest.layers:
+        expected = str(getattr(layer, "sha256", "") or "").lower()
+        if not expected:
+            continue
+        start = int(layer.piece_start) * piece_size
+        end = start + max(0, int(layer.size))
+        digest = hashlib.sha256()
+        complete = True
+        for path, size, file_start in files:
+            seg_start, seg_end = max(start, file_start), min(end, file_start + size)
+            if seg_start >= seg_end:
+                continue
+            if not path.exists() or path.stat().st_size < seg_end - file_start:
+                complete = False
+                break
+            with open(path, "rb") as fh:
+                fh.seek(seg_start - file_start)
+                left = seg_end - seg_start
+                while left > 0:
+                    block = fh.read(min(1024 * 1024, left))
+                    if not block:
+                        complete = False
+                        break
+                    digest.update(block)
+                    left -= len(block)
+            if not complete:
+                break
+        if complete:
+            results[int(layer.index)] = digest.hexdigest() == expected
+    return results
+
+
 def manifest_fingerprint(manifest: Manifest) -> str:
     return hashlib.sha256(canonical(manifest)).hexdigest()
 

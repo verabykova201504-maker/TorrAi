@@ -3,7 +3,7 @@
 > 🌐 **Язык / Language:** **Русский** · [English](PLAN.en.md) · [Правила](RULES.md) · [Архитектура](ARCHITECTURE.ru.md) · [Подробно](README.ru.md)
 
 **Статус:** живой документ. Обновляется в том же коммите, что и код (правило W7).
-**Версия плана:** 1.5 · 2026-12-10
+**Версия плана:** 1.6 · 2026-12-10
 **Цель:** довести TorrAi от сквозного демо-прототипа до полностью рабочего
 локального и распределённого прототипа с понятным, предсказуемым интерфейсом.
 
@@ -178,7 +178,7 @@
 | MODEL-03 | P1 | ✅ Карта слоёв из GGUF-тензоров (общий индекс `_read_gguf_tensor_index` с dtype); смещения в `[data_offset, total)` и положительные размеры слоёв проверяются с понятной ошибкой (fallback в синтетику — с логом); `gguf_tensor_summary` считает типы тензоров и при неизвестных кодах dtype импорт логирует предупреждение | `storage/cache.py`, `inference/gguf.py`, `tests/` |
 | MODEL-04 | P0 | ✅ Расклад: каталог релиза (`.../models--<id>/snapshots`) + `model/<name>` — один источник истины (`torr_ai/core/paths.py`: `model_relative_path`, `torrent_root_name`, `torrent_save_path`; общий `build_torrent_bytes` в `swarm/bep19.py`) для манифеста, торрента и `save_path`; демо- и magnet-манифесты тоже под `model/`; интеграционный тест URL-импорта | `core/models.py`, `core/paths.py`, `pack/bundle.py`, `swarm/backend.py`, `swarm/bep19.py`, `tests/` |
 | MODEL-05 | P1 | ✅ Докачка: после перезапуска фоновая проверка синхронизирует hash-проверенные куски (`verify_piece_map`, статус PARTIAL с «кусков N/M», прогресс по факту с диска) и снова ставит релиз в `_wait_for_peers` для автопродолжения; `heal_incomplete` работает в статусе HEALING и завершается PARTIAL/READY; в деталях — счётчик готовых кусков | `service.py`, `swarm/`, `trust/signing.py`, `ui/details_panel.py`, `tests/` |
-| MODEL-06 | P1 | Проверка/перепроверка: SHA-256 файлов, кусков и слоёв; отчёт в UI | `trust/signing.py`, `ui/` |
+| MODEL-06 | P1 | ✅ Проверка/перепроверка: структурированный `ApplicationService.recheck_report` (подпись/вердикт, SHA-256 файлов, `verify_piece_map` по кускам, `layer_integrity_map` по слоям) и многострочный отчёт в диалоге «Проверка» вместо обрезанного списка ошибок | `trust/signing.py`, `app/service.py`, `ui/torrents_view.py`, `tests/` |
 | MODEL-07 | P1 | Сидинг: согласие, лицензия, hardlink/read-only, лимит upload | `service.py`, `core/rules.py` |
 | MODEL-08 | P1 | Каталог: дедупликация по infohash, импорт/экспорт `manifest.json` | `app/catalog.py` |
 | MODEL-09 | P2 | Выбор размера куска и числа слоёв с рекомендациями по модели | `storage/cache.py`, `ui/dialogs.py` |
@@ -493,3 +493,4 @@
 | 1.3 | 2026-12-10 | MODEL-02 ✅: нормализация Hugging Face ссылок (`blob`/`raw` → `resolve`) в `pack/fetch.py` + валидация; тесты в `ImportSourceTests` |
 | 1.4 | 2026-12-10 | MODEL-03 ✅: проверки смещений/размеров в `parse_gguf_layers`, `gguf_tensor_summary` с предупреждением о неизвестных dtype; тесты `GgufLayerMapTests` |
 | 1.5 | 2026-12-10 | MODEL-05 ✅: resume после перезапуска с per-piece проверкой, статус HEALING, восстановление wait-for-peers; тесты `PartialHealTests` |
+| 1.6 | 2026-12-10 | MODEL-06 ✅: `recheck_report` (файлы/куски/слои) + `layer_integrity_map`, отчёт в UI; тесты `RecheckReportTests` |

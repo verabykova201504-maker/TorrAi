@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.5 · 2026-12-10
+**Plan version:** 1.6 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -178,7 +178,7 @@ The prototype is "fully working" only when all of the following hold.
 | MODEL-03 | P1 | ✅ Layer map from GGUF tensors (shared `_read_gguf_tensor_index` with dtypes); offsets within `[data_offset, total)` and positive layer sizes validated with a clear error (synthetic fallback is logged); `gguf_tensor_summary` counts tensor types and import logs a warning for unknown dtype codes | `storage/cache.py`, `inference/gguf.py`, `tests/` |
 | MODEL-04 | P0 | ✅ Layout: release directory (`.../models--<id>/snapshots`) + `model/<name>` is the single source of truth (`torr_ai/core/paths.py`: `model_relative_path`, `torrent_root_name`, `torrent_save_path`; shared `build_torrent_bytes` in `swarm/bep19.py`) for manifest, torrent and `save_path`; demo and magnet manifests also under `model/`; URL-import integration test | `core/models.py`, `core/paths.py`, `pack/bundle.py`, `swarm/backend.py`, `swarm/bep19.py`, `tests/` |
 | MODEL-05 | P1 | ✅ Healing: after restart the background check syncs hash-verified pieces (`verify_piece_map`, PARTIAL with "pieces N/M", on-disk progress) and re-arms `_wait_for_peers` for auto-resume; `heal_incomplete` runs as HEALING and finishes PARTIAL/READY; details show ready-piece counts | `service.py`, `swarm/`, `trust/signing.py`, `ui/details_panel.py`, `tests/` |
-| MODEL-06 | P1 | Verify/recheck: SHA-256 of files, pieces and layers; UI report | `trust/signing.py`, `ui/` |
+| MODEL-06 | P1 | ✅ Verify/recheck: structured `ApplicationService.recheck_report` (signature/verdict, file SHA-256, per-piece `verify_piece_map`, per-layer `layer_integrity_map`) and a multiline report in the "Проверка" dialog instead of a truncated error list | `trust/signing.py`, `app/service.py`, `ui/torrents_view.py`, `tests/` |
 | MODEL-07 | P1 | Seeding: consent, license, hardlink/read-only, upload limit | `service.py`, `core/rules.py` |
 | MODEL-08 | P1 | Catalog: dedupe by infohash, import/export `manifest.json` | `app/catalog.py` |
 | MODEL-09 | P2 | Piece size and layer count with model-aware recommendations | `storage/cache.py`, `ui/dialogs.py` |
@@ -493,3 +493,4 @@ file and a URL on a real model.
 | 1.3 | 2026-12-10 | MODEL-02 ✅: Hugging Face URL normalisation (`blob`/`raw` → `resolve`) in `pack/fetch.py` + validation; `ImportSourceTests` |
 | 1.4 | 2026-12-10 | MODEL-03 ✅: offset/size validation in `parse_gguf_layers`, `gguf_tensor_summary` with unknown-dtype warnings; `GgufLayerMapTests` |
 | 1.5 | 2026-12-10 | MODEL-05 ✅: resume after restart with per-piece checks, HEALING status, wait-for-peers restored; `PartialHealTests` |
+| 1.6 | 2026-12-10 | MODEL-06 ✅: `recheck_report` (files/pieces/layers) + `layer_integrity_map`, UI report; `RecheckReportTests` |

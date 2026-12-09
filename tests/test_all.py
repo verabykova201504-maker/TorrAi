@@ -6221,6 +6221,76 @@ class PartialHealTests(unittest.TestCase):
                 service.store.close()
 
 
+class RecheckReportTests(unittest.TestCase):
+    """MODEL-06: структурированный отчёт перепроверки (файлы/куски/слои)."""
+
+    def _setup(self, tmp: str):
+        from torr_ai.trust.signing import Signer
+
+        service = ApplicationService(data_dir=tmp)
+        pieces = [bytes([i]) * 1024 for i in range(4)]
+        data = b"".join(pieces)
+        layers = build_synthetic_layer_map(4096, 1024, 2)
+        layers[0].sha256 = hashlib.sha256(data[:2048]).hexdigest()
+        layers[1].sha256 = hashlib.sha256(data[2048:]).hexdigest()
+        manifest = Manifest(
+            release_id="test/recheck",
+            name="Recheck",
+            total_size=4096,
+            piece_size=1024,
+            files=[FileInfo("model/model.gguf", 4096, sha256=hashlib.sha256(data).hexdigest())],
+            layers=layers,
+            piece_hashes=[hashlib.sha256(p).hexdigest() for p in pieces],
+            piece_hash_alg="sha256",
+        )
+        manifest = sign_manifest(manifest, service.signer)
+        entry = service.add_torrent(manifest)
+        target = Path(entry.path) / "model" / "model.gguf"
+        return service, entry, target, data
+
+    def test_report_ok_for_intact_release(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            service, entry, target, data = self._setup(tmp)
+            try:
+                target.write_bytes(data)
+                report = service.recheck_report(entry.id)
+                self.assertTrue(report["ok"], report)
+                self.assertEqual(report["pieces"]["verified"], 4)
+                self.assertEqual(report["pieces"]["failed"], [])
+                self.assertEqual(report["layers"]["verified"], 2)
+                self.assertTrue(report["files"][0]["sha256_ok"])
+                self.assertEqual(report["verdict"]["label"], "Verified")
+            finally:
+                service.store.close()
+
+    def test_report_flags_corrupt_piece_layer_and_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            service, entry, target, data = self._setup(tmp)
+            try:
+                corrupted = bytearray(data)
+                corrupted[1500] = 0xFF  # кусок 1, слой 0
+                target.write_bytes(bytes(corrupted))
+                report = service.recheck_report(entry.id)
+                self.assertFalse(report["ok"])
+                self.assertEqual(report["pieces"]["failed"], [1])
+                self.assertEqual(report["layers"]["failed"], [0])
+                self.assertFalse(report["files"][0]["sha256_ok"])
+            finally:
+                service.store.close()
+
+    def test_report_flags_missing_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            service, entry, target, data = self._setup(tmp)
+            try:
+                target.unlink()
+                report = service.recheck_report(entry.id)
+                self.assertFalse(report["ok"])
+                self.assertFalse(report["files"][0]["present"])
+                self.assertEqual(report["pieces"]["missing"], 4)
+            finally:
+                service.store.close()
+
+
 if __name__ == "__main__":
     unittest.main()
 
