@@ -14,6 +14,11 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Unified import wizard (MODEL-01): `ImportWizardDialog` (source → details → review)
+  for URL, local `.gguf`, `.torrent` and magnet, backed by one service-side validation
+  path (`ApplicationService.import_model`, `validate_import_source`,
+  `parse_magnet_infohash`); local `.gguf` files import in a background worker with
+  progress. Covered by `ImportSourceTests`.
 - Unified release layout (MODEL-04): release directory + `model/<name>` is the single
   source of truth in `torr_ai/core/paths.py` (`model_relative_path`,
   `torrent_root_name`, `torrent_save_path`) with a shared `build_torrent_bytes` in

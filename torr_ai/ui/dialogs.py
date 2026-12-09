@@ -8,8 +8,10 @@ from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
+    QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
     QGridLayout,
@@ -25,6 +27,8 @@ from PySide6.QtWidgets import (
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
+    QWizard,
+    QWizardPage,
 )
 
 from ..core.models import FileInfo, Manifest, PieceStatus
@@ -85,57 +89,37 @@ class AddTorrentDialog(QDialog):
         root.addLayout(footer)
 
     def manifest(self) -> Manifest:
-        import hashlib
-
-        from ..swarm.bep19 import MAX_TORRENT_BYTES, torrent_summary
+        """Манифест собирает сервисный слой (MODEL-01, единая валидация)."""
+        from ..app.service import build_manifest_from_magnet, build_manifest_from_torrent_bytes
+        from ..swarm.bep19 import MAX_TORRENT_BYTES
 
         self.torrent_data = None
         raw = self.magnet.text().strip() or self.name.text()
         torrent_path = Path(raw).expanduser()
         if torrent_path.is_file():
+            if torrent_path.suffix.lower() != ".torrent":
+                raise ValueError(
+                    "Этот диалог принимает .torrent или magnet. "
+                    "Для локального .gguf используйте мастер импорта («Добавить»)."
+                )
             if torrent_path.stat().st_size > MAX_TORRENT_BYTES:
                 raise ValueError("торрент-файл слишком большой")
             self.torrent_data = torrent_path.read_bytes()
-            summary = torrent_summary(self.torrent_data)
-            piece_size = summary.piece_size
-            total = summary.total_size
-            name = self.name.text().strip()
-            if not name or name == "Локальная модель":
-                name = summary.name
-            infohash = summary.infohash
-            magnet = f"magnet:?xt=urn:btih:{infohash}"
-            release_id = "local/" + infohash[:12]
-            files = summary.files
-            webseeds = summary.webseeds  # BEP19 url-list из .torrent
-            piece_hashes = summary.piece_hashes  # R1: хеши кусков попадают в подпись
-            piece_hash_alg = "sha1"
-        else:
-            piece_size = self.piece_mb.value() * 1024 * 1024
-            total = self.size.value() * 1024**3
-            release_id = "local/" + hashlib.sha256(raw.encode()).hexdigest()[:12]
-            infohash = hashlib.sha256(raw.encode()).hexdigest()[:40]
-            name = self.name.text().strip()
-            file_name = name.replace(" ", "_") + ".gguf"
-            files = [FileInfo(model_relative_path(file_name), total, 5, 0, max((total + piece_size - 1) // piece_size - 1, 0))]
-            webseeds = []
-            piece_hashes: list[str] = []
-            piece_hash_alg = "sha256"
-            magnet = self.magnet.text().strip() or f"magnet:?xt=urn:btih:{infohash}"
-        return Manifest(
-            release_id=release_id,
-            name=name,
+            return build_manifest_from_torrent_bytes(
+                self.torrent_data,
+                name=self.name.text().strip(),
+                family=self.family.text().strip(),
+                license=self.license.text().strip(),
+                layers=self.layers.value(),
+            )
+        return build_manifest_from_magnet(
+            raw,
+            name=self.name.text().strip(),
             family=self.family.text().strip(),
             license=self.license.text().strip(),
-            total_size=total,
-            piece_size=piece_size,
-            files=files,
-            layers=build_synthetic_layer_map(total, piece_size, self.layers.value()),
-            infohash=infohash,
-            magnet=magnet,
-            piece_hashes=piece_hashes,
-            piece_hash_alg=piece_hash_alg,
-            webseeds=webseeds,
-            description="Добавлено пользователем через диалог TorrAi",
+            size_gb=float(self.size.value()),
+            layers=self.layers.value(),
+            piece_mb=self.piece_mb.value(),
         )
 
 
@@ -174,9 +158,10 @@ class _ImportUrlWorker(QThread):
 class ImportModelUrlDialog(QDialog):
     """Упрощённый импорт модели по ссылке с лимитом места и прогрессом."""
 
-    def __init__(self, service, parent=None) -> None:
+    def __init__(self, service, parent=None, preset: dict | None = None) -> None:
         super().__init__(parent)
         self.service = service
+        self._preset = dict(preset or {})
         self.worker: _ImportUrlWorker | None = None
         self.result_entry = None
         self.setWindowTitle("Добавить модель по ссылке")
@@ -217,6 +202,21 @@ class ImportModelUrlDialog(QDialog):
         layout.addRow("Размер куска:", self.piece_mb)
         layout.addRow("Слои:", self.layers)
         layout.addRow("", self.auto_publish)
+
+        # Пресет из мастера импорта (MODEL-01): поля уже заполнены пользователем.
+        preset = self._preset
+        if preset:
+            self.url.setText(str(preset.get("source", "") or preset.get("url", "")))
+            self.name.setText(str(preset.get("name", "") or ""))
+            if preset.get("max_size_gb"):
+                self.space_gb.setValue(max(1, int(float(preset["max_size_gb"]))))
+            self.quantization.setText(str(preset.get("quantization", "") or "Q4_K_M"))
+            if preset.get("piece_mb"):
+                self.piece_mb.setValue(int(preset["piece_mb"]))
+            if preset.get("layers"):
+                self.layers.setValue(int(preset["layers"]))
+            if "auto_publish" in preset:
+                self.auto_publish.setChecked(bool(preset["auto_publish"]))
 
         hint = QLabel(
             "Упрощённый сценарий: TorrAi скачает GGUF по ссылке, проверит лимит места, "
@@ -353,6 +353,229 @@ class ImportModelUrlDialog(QDialog):
         self.cancel_btn.setEnabled(False)
         self.close_btn.setEnabled(True)
         QMessageBox.critical(self, "TorrAi", message)
+
+
+class _LocalImportWorker(QThread):
+    progress = Signal(dict)
+    finished_ok = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, service, options: dict) -> None:
+        super().__init__()
+        self.service = service
+        self.options = options
+        self._cancelled = False
+
+    def cancel(self) -> None:
+        self._cancelled = True
+
+    def run(self) -> None:
+        try:
+            entry = self.service.import_local_model_file(
+                self.options["source"],
+                name=self.options.get("name", ""),
+                license=self.options.get("license", "unknown"),
+                quantization=self.options.get("quantization", "Q4_K_M"),
+                piece_mb=int(self.options.get("piece_mb", 16) or 16),
+                layers=int(self.options.get("layers", 24) or 24),
+                auto_publish=bool(self.options.get("auto_publish", False)),
+                progress_cb=lambda data: self.progress.emit(data),
+                cancel_cb=lambda: self._cancelled,
+            )
+            self.finished_ok.emit(entry)
+        except Exception as exc:  # pragma: no cover - UI thread boundary
+            self.failed.emit(str(exc))
+
+
+class _ImportSourcePage(QWizardPage):
+    """Шаг 1 мастера: тип и источник с живой валидацией (MODEL-01)."""
+
+    KINDS = [
+        ("Ссылка (URL на .gguf)", "url"),
+        ("Файл .gguf на диске", "file"),
+        ("Файл .torrent", "torrent"),
+        ("Magnet-ссылка", "magnet"),
+    ]
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setTitle("Источник модели")
+        self.setSubTitle("Выберите тип источника и укажите ссылку или путь к файлу.")
+        layout = QFormLayout(self)
+        self.kind = QComboBox()
+        for label, value in self.KINDS:
+            self.kind.addItem(label, value)
+        self.source = QLineEdit()
+        self.source.setPlaceholderText("https://…/model.gguf, путь к файлу или magnet:?xt=…")
+        self.browse = QPushButton("Выбрать файл…")
+        self.browse.clicked.connect(self._browse)
+        self.hint = QLabel("Укажите источник")
+        self.hint.setWordWrap(True)
+        row = QWidget()
+        row_layout = QHBoxLayout(row)
+        row_layout.setContentsMargins(0, 0, 0, 0)
+        row_layout.addWidget(self.source, 1)
+        row_layout.addWidget(self.browse)
+        layout.addRow("Тип:", self.kind)
+        layout.addRow("Источник:", row)
+        layout.addRow("", self.hint)
+        self._valid = False
+        self.kind.currentIndexChanged.connect(self._validate)
+        self.source.textChanged.connect(self._validate)
+        self._validate()
+
+    def kind_value(self) -> str:
+        return str(self.kind.currentData() or "url")
+
+    def _browse(self) -> None:
+        kind = self.kind_value()
+        caption = "Выберите файл модели"
+        filt = "GGUF (*.gguf)"
+        if kind == "torrent":
+            caption = "Выберите .torrent файл"
+            filt = "Torrent (*.torrent)"
+        elif kind == "file":
+            filt = "GGUF (*.gguf)"
+        else:
+            return
+        path, _selected = QFileDialog.getOpenFileName(self, caption, "", filt)
+        if path:
+            self.source.setText(path)
+
+    def _validate(self) -> None:
+        from ..app.service import validate_import_source
+
+        self.browse.setVisible(self.kind_value() in ("file", "torrent"))
+        try:
+            detected, _value = validate_import_source(self.source.text(), self.kind_value())
+        except ValueError as exc:
+            self._valid = False
+            self.hint.setText(str(exc))
+        else:
+            self._valid = True
+            labels = dict(self.KINDS)
+            label = next((text for text, value in self.KINDS if value == detected), detected)
+            self.hint.setText(f"✓ Распознан тип: {label}")
+        self.completeChanged.emit()
+
+    def isComplete(self) -> bool:  # noqa: N802 - Qt API
+        return self._valid
+
+
+class _ImportReviewPage(QWizardPage):
+    """Шаг 3 мастера: сводка перед импортом."""
+
+    def __init__(self, wizard: "ImportWizardDialog", parent=None) -> None:
+        super().__init__(parent)
+        self._wizard = wizard
+        self.setTitle("Проверка")
+        self.setSubTitle("Проверьте параметры и нажмите «Готово».")
+        layout = QVBoxLayout(self)
+        self.summary = QLabel()
+        self.summary.setWordWrap(True)
+        layout.addWidget(self.summary)
+
+    def initializePage(self) -> None:  # noqa: N802 - Qt API
+        wizard = self._wizard
+        options = wizard.options()
+        lines = [
+            f"Тип: {options['kind']}",
+            f"Источник: {options['source']}",
+        ]
+        try:
+            path = Path(options["source"]).expanduser()
+            if path.is_file():
+                lines.append(f"Размер: {human_size(path.stat().st_size)}")
+            if options["kind"] == "torrent" and path.is_file():
+                from ..swarm.bep19 import torrent_summary
+
+                summary = torrent_summary(path.read_bytes())
+                lines.append(f"Торрент: {summary.name}, файлов: {len(summary.files)}")
+        except Exception as exc:
+            lines.append(f"Предупреждение: {exc}")
+        lines.extend(
+            [
+                f"Название: {options['name'] or '(автоматически)'}",
+                f"Лицензия: {options['license']}",
+                f"Квантование: {options['quantization']}",
+                f"Слоёв: {options['layers']}, кусок: {options['piece_mb']} МБ",
+            ]
+        )
+        if options["kind"] == "url":
+            lines.append(f"Лимит места: {options['max_size_gb']:.1f} ГБ")
+        self.summary.setText("\n".join(lines))
+
+
+class ImportWizardDialog(QWizard):
+    """Единый мастер импорта: URL / .gguf / .torrent / magnet (MODEL-01)."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Импорт модели")
+        fit_to_screen(self, 680, 520)
+        self.setMinimumSize(520, 400)
+
+        self.source_page = _ImportSourcePage(self)
+        self.addPage(self.source_page)
+
+        details = QWizardPage(self)
+        details.setTitle("Параметры")
+        details.setSubTitle("Название, лицензия и нарезка модели.")
+        form = QFormLayout(details)
+        self.name = QLineEdit()
+        self.name.setPlaceholderText("Например: TinyLlama-1.1B-Q4_K_M")
+        self.license = QLineEdit("Apache-2.0")
+        self.quantization = QComboBox()
+        self.quantization.setEditable(True)
+        self.quantization.addItems(["Q4_K_M", "Q5_K_M", "Q6_K_M", "Q8_0", "F16", "Q4_0"])
+        self.layers = QSpinBox()
+        self.layers.setRange(1, 256)
+        self.layers.setValue(24)
+        self.piece_mb = QSpinBox()
+        self.piece_mb.setRange(1, 128)
+        self.piece_mb.setValue(16)
+        self.piece_mb.setSuffix(" МБ")
+        self.size_gb = QDoubleSpinBox()
+        self.size_gb.setRange(0.01, 4096.0)
+        self.size_gb.setValue(2.0)
+        self.size_gb.setSuffix(" ГБ")
+        self.max_size_gb = QDoubleSpinBox()
+        self.max_size_gb.setRange(0.0, 4096.0)
+        self.max_size_gb.setValue(16.0)
+        self.max_size_gb.setSuffix(" ГБ")
+        self.max_size_gb.setSpecialValueText("(без лимита)")
+        self.allow_partial = QCheckBox("Разрешить частичную загрузку в пределах лимита (URL)")
+        self.allow_partial.setChecked(True)
+        self.auto_publish = QCheckBox("Опубликовать после загрузки и проверки")
+        self.auto_publish.setChecked(True)
+        form.addRow("Название:", self.name)
+        form.addRow("Лицензия:", self.license)
+        form.addRow("Квантование:", self.quantization)
+        form.addRow("Слоёв:", self.layers)
+        form.addRow("Размер куска:", self.piece_mb)
+        form.addRow("Размер модели (magnet):", self.size_gb)
+        form.addRow("Лимит места (URL):", self.max_size_gb)
+        form.addRow("", self.allow_partial)
+        form.addRow("", self.auto_publish)
+        self.addPage(details)
+
+        self.review_page = _ImportReviewPage(self, self)
+        self.addPage(self.review_page)
+
+    def options(self) -> dict:
+        return {
+            "kind": self.source_page.kind_value(),
+            "source": self.source_page.source.text().strip(),
+            "name": self.name.text().strip(),
+            "license": self.license.text().strip() or "unknown",
+            "quantization": self.quantization.currentText().strip() or "Q4_K_M",
+            "layers": int(self.layers.value()),
+            "piece_mb": int(self.piece_mb.value()),
+            "size_gb": float(self.size_gb.value()),
+            "max_size_gb": float(self.max_size_gb.value()),
+            "allow_partial": bool(self.allow_partial.isChecked()),
+            "auto_publish": bool(self.auto_publish.isChecked()),
+        }
 
 
 class BundleDialog(QDialog):

@@ -5939,6 +5939,115 @@ class ModelLayoutTests(unittest.TestCase):
                 _stop_payload_server(server, thread)
 
 
+class ImportSourceTests(unittest.TestCase):
+    """MODEL-01: единая валидация источника и диспетчер импорта."""
+
+    def test_validate_import_source_detects_kinds(self) -> None:
+        from torr_ai.app.service import validate_import_source
+
+        self.assertEqual(
+            validate_import_source("https://example.com/m.gguf"), ("url", "https://example.com/m.gguf")
+        )
+        magnet = "magnet:?xt=urn:btih:" + "ab" * 20
+        self.assertEqual(validate_import_source(magnet), ("magnet", magnet))
+        self.assertEqual(validate_import_source(magnet, "magnet"), ("magnet", magnet))
+        with tempfile.TemporaryDirectory() as tmp:
+            gguf = Path(tmp) / "m.gguf"
+            gguf.write_bytes(b"GGUF")
+            torrent = Path(tmp) / "m.torrent"
+            torrent.write_bytes(b"d4:infoee")
+            self.assertEqual(validate_import_source(str(gguf))[0], "file")
+            self.assertEqual(validate_import_source(str(torrent))[0], "torrent")
+            self.assertEqual(validate_import_source(str(gguf), "file")[0], "file")
+
+    def test_validate_import_source_rejects_bad_inputs(self) -> None:
+        from torr_ai.app.service import validate_import_source
+
+        for bad in ["", "magnet:?xt=urn:btih:zz", "https://", "magnet:?dn=x"]:
+            with self.assertRaises(ValueError, msg=bad):
+                validate_import_source(bad)
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError):
+                validate_import_source(str(Path(tmp) / "missing.gguf"))
+            archive = Path(tmp) / "m.zip"
+            archive.write_bytes(b"PK")
+            with self.assertRaises(ValueError):
+                validate_import_source(str(archive))
+            gguf = Path(tmp) / "m.gguf"
+            gguf.write_bytes(b"GGUF")
+            with self.assertRaises(ValueError):  # явный kind не совпал с файлом
+                validate_import_source(str(gguf), "url")
+
+    def test_parse_magnet_infohash_base32(self) -> None:
+        import base64
+
+        from torr_ai.swarm.bep19 import parse_magnet_infohash
+
+        raw = bytes(range(20))
+        uri = "magnet:?xt=urn:btih:" + base64.b32encode(raw).decode().lower()
+        self.assertEqual(parse_magnet_infohash(uri), raw.hex())
+
+    def test_import_model_from_local_file(self) -> None:
+        from torr_ai.swarm.bep19 import torrent_summary
+
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "tiny.gguf"
+            write_tiny_gguf(source)
+            service = UrlImportTests._service(tmp)
+            try:
+                entry = service.import_model(str(source), name="TinyLocal", piece_mb=1, layers=4)
+            finally:
+                cleanup = service
+            try:
+                self.assertEqual(entry.status, ModelStatus.READY)
+                self.assertTrue(entry.verification.ok, entry.verification.reasons)
+                self.assertEqual(entry.manifest.files[0].path, "model/tiny.gguf")
+                self.assertTrue(service.signer.verify(entry.manifest, entry.manifest.signature))
+                summary = torrent_summary(
+                    service.storage.torrent_path(entry.id).read_bytes()
+                )
+                self.assertEqual([f.path for f in summary.files], ["model/tiny.gguf"])
+                self.assertEqual(summary.infohash, entry.manifest.infohash)
+            finally:
+                cleanup.store.close()
+
+    def test_import_model_from_torrent_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            torrent_file = Path(tmp) / "tiny.torrent"
+            torrent_file.write_bytes(bep19_torrent_bytes(["http://example/tiny.gguf"]))
+            service = UrlImportTests._service(tmp)
+            try:
+                entry = service.import_model(str(torrent_file), layers=4)
+                self.assertEqual(entry.manifest.total_size, 256)
+                self.assertEqual(entry.manifest.piece_size, 64)
+                self.assertEqual(entry.manifest.files[0].path, "tiny.gguf")
+                self.assertEqual(entry.manifest.webseeds, ["http://example/tiny.gguf"])
+                self.assertTrue(
+                    service.signer.verify(entry.manifest, entry.manifest.signature)
+                )
+            finally:
+                service.store.close()
+
+    def test_import_model_from_magnet(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            service = UrlImportTests._service(tmp)
+            try:
+                entry = service.import_model(
+                    "magnet:?xt=urn:btih:" + "ef" * 20 + "&dn=MagnetModel",
+                    name="MagnetModel",
+                    size_gb=0.01,
+                    piece_mb=1,
+                    layers=4,
+                )
+                self.assertEqual(entry.manifest.infohash, "ef" * 20)
+                self.assertTrue(entry.manifest.files[0].path.startswith("model/"))
+                self.assertTrue(
+                    service.signer.verify(entry.manifest, entry.manifest.signature)
+                )
+            finally:
+                service.store.close()
+
+
 if __name__ == "__main__":
     unittest.main()
 

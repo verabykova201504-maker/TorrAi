@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QMessageBox,
+    QProgressDialog,
     QSplitter,
     QTableView,
     QToolBar,
@@ -21,7 +22,9 @@ from .dialogs import (
     BundleDialog,
     ConsentDialog,
     ImportModelUrlDialog,
+    ImportWizardDialog,
     IncompleteModelsDialog,
+    _LocalImportWorker,
 )
 from .theme import human_size, human_speed, human_time
 
@@ -164,7 +167,7 @@ class TorrentsView(QWidget):
         self.details.setMinimumHeight(160)
 
         self.toolbar = QToolBar("Торренты")
-        self.toolbar.addAction("＋ Добавить", self.add_torrent)
+        self.toolbar.addAction("＋ Добавить", self.import_wizard)
         self.toolbar.addAction("🔗 По ссылке", self.import_from_url)
         self.toolbar.addAction("📦 Собрать бандл", self.pack_bundle)
         self.toolbar.addAction("★ Демо-модель", self.add_demo)
@@ -274,23 +277,87 @@ class TorrentsView(QWidget):
                 QMessageBox.warning(self, "Ошибка", str(exc))
         self.refresh()
 
+    def _select_and_offer_chat(self, entry) -> None:
+        self._selected = entry.id
+        self.details.set_entry(entry)
+        # После полной проверки/публикации предлагаем открыть чат.
+        if entry.progress >= 1.0 and entry.verification and entry.verification.ok:
+            answer = QMessageBox.question(
+                self,
+                "Модель готова",
+                "Модель загружена и проверена. Открыть чат сейчас?",
+            )
+            if answer == QMessageBox.StandardButton.Yes:
+                self.open_chat_requested.emit(entry.id)
+
     def import_from_url(self) -> None:
         dialog = ImportModelUrlDialog(self.service, self)
         dialog.exec()
         entry = getattr(dialog, "result_entry", None)
         if entry is not None:
-            self._selected = entry.id
-            self.details.set_entry(entry)
-            # После полной проверки/публикации предлагаем открыть чат.
-            if entry.progress >= 1.0 and entry.verification and entry.verification.ok:
-                answer = QMessageBox.question(
-                    self,
-                    "Модель готова",
-                    "Модель загружена и проверена. Открыть чат сейчас?",
-                )
-                if answer == QMessageBox.StandardButton.Yes:
-                    self.open_chat_requested.emit(entry.id)
+            self._select_and_offer_chat(entry)
         self.refresh()
+
+    def import_wizard(self) -> None:
+        """Единый мастер импорта (MODEL-01): URL/.gguf/.torrent/magnet."""
+        dialog = ImportWizardDialog(self)
+        if not dialog.exec():
+            return
+        options = dialog.options()
+        kind = options["kind"]
+        try:
+            if kind == "url":
+                url_dialog = ImportModelUrlDialog(self.service, self, preset=options)
+                url_dialog.exec()
+                entry = getattr(url_dialog, "result_entry", None)
+                if entry is not None:
+                    self._select_and_offer_chat(entry)
+            elif kind == "file":
+                self._import_local_file(options)
+            else:  # torrent / magnet — синхронно через единый диспетчер сервиса
+                entry = self.service.import_model(
+                    options["source"],
+                    kind=kind,
+                    name=options["name"],
+                    license=options["license"],
+                    layers=options["layers"],
+                    piece_mb=options["piece_mb"],
+                    size_gb=options["size_gb"],
+                )
+                self._select_and_offer_chat(entry)
+        except Exception as exc:
+            QMessageBox.warning(self, "Ошибка импорта", str(exc))
+        self.refresh()
+
+    def _import_local_file(self, options: dict) -> None:
+        progress = QProgressDialog("Хеширование и сборка релиза…", "Отмена", 0, 100, self)
+        progress.setWindowTitle("Импорт модели")
+        progress.setMinimumDuration(0)
+        worker = _LocalImportWorker(self.service, options)
+        self._local_import_worker = worker
+
+        def _on_progress(data: dict) -> None:
+            downloaded = int(data.get("downloaded", 0) or 0)
+            total = int(data.get("total", 0) or 0)
+            if total > 0:
+                progress.setRange(0, 100)
+                progress.setValue(min(100, int(downloaded * 100 / total)))
+
+        def _on_done(entry) -> None:
+            progress.close()
+            self._select_and_offer_chat(entry)
+            self.refresh()
+
+        def _on_failed(message: str) -> None:
+            progress.close()
+            QMessageBox.critical(self, "Ошибка импорта", message)
+            self.refresh()
+
+        progress.canceled.connect(worker.cancel)
+        worker.progress.connect(_on_progress)
+        worker.finished_ok.connect(_on_done)
+        worker.failed.connect(_on_failed)
+        worker.start()
 
     def pack_bundle(self) -> None:
         dialog = BundleDialog(self)

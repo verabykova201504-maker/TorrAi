@@ -11,7 +11,7 @@ from pathlib import Path
 
 from ..core.events import EventBus
 from ..core.models import FileInfo, Manifest, ModelStatus, PieceStatus, Settings, TorrentEntry, VerificationVerdict
-from ..core.paths import model_relative_path, safe_relative_path, torrent_root_name
+from ..core.paths import model_relative_path, safe_file_name, safe_relative_path, torrent_root_name
 from ..core.pieces import piece_count, piece_indices
 from ..core.rules import can_seed, check_license
 from ..inference.adapters import RuntimeManager
@@ -21,17 +21,136 @@ from ..inference.node import LayerNodeServer, LayerSource, RemoteLayerClient, en
 from ..inference.orchestrator import LayerOrchestrator
 from ..inference.planner import local_ready_layers
 from ..storage.cache import StorageManager, hash_layer_bytes
-from ..swarm.bep19 import torrent_summary
+from ..swarm.bep19 import parse_magnet_infohash, torrent_summary
 from ..swarm.dht import DhtLayerDiscovery, select_dht_host
 from ..swarm.discovery import LayerDiscovery
 from ..swarm.service import SwarmService
 from ..swarm.webseed import WebSeedClient
 from ..trust.observer_key import ObserverKey
 from ..trust.reputation import AttestationTrust, ReputationLedger, node_key
-from ..trust.signing import Signer, hash_file, verify_manifest, verify_pieces as verify_manifest_pieces, verify_release
+from ..trust.signing import Signer, hash_file, sign_manifest, verify_manifest, verify_pieces as verify_manifest_pieces, verify_release
 from .catalog import Catalog
 from .settings_store import SettingsStore
 from .state import StateStore
+
+
+def validate_import_source(source: str, kind: str = "auto") -> tuple[str, str]:
+    """Единая валидация источника импорта (MODEL-01).
+
+    Возвращает ``(kind, value)`` где kind — ``url``/``file``/``torrent``/``magnet``.
+    При ``kind="auto"`` тип определяется по значению; явный kind обязан совпасть.
+    Бросает ``ValueError`` с понятным сообщением для UI.
+    """
+    from urllib.parse import urlparse
+
+    value = str(source or "").strip()
+    if not value:
+        raise ValueError("Укажите источник импорта: ссылку, файл .gguf/.torrent или magnet")
+    requested = str(kind or "auto").strip().lower()
+    if requested not in ("auto", "url", "file", "torrent", "magnet"):
+        raise ValueError(f"Неизвестный тип источника импорта: {kind!r}")
+    detected = ""
+    lower = value.lower()
+    if lower.startswith(("http://", "https://")):
+        if not urlparse(value).netloc:
+            raise ValueError("Ссылка должна содержать хост: http(s)://<хост>/model.gguf")
+        detected = "url"
+    elif lower.startswith("magnet:"):
+        parse_magnet_infohash(value)  # бросает ValueError при плохом infohash
+        detected = "magnet"
+    else:
+        candidate = Path(value).expanduser()
+        if candidate.is_file():
+            if candidate.suffix.lower() == ".gguf":
+                detected = "file"
+            elif candidate.suffix.lower() == ".torrent":
+                detected = "torrent"
+            else:
+                raise ValueError("Поддерживаются только файлы .gguf и .torrent")
+        elif any(ch in value for ch in ("/", "\\")) or "." in Path(value).name:
+            raise ValueError(f"Файл не найден: {value}")
+        else:
+            raise ValueError("Источник не распознан: нужна HTTP(S)-ссылка, magnet или путь к .gguf/.torrent")
+    if requested != "auto" and requested != detected:
+        raise ValueError(f"Источник определён как «{detected}», а выбран тип «{requested}»")
+    return detected, value
+
+
+def build_manifest_from_torrent_bytes(
+    torrent_bytes: bytes,
+    *,
+    name: str = "",
+    family: str = "llama",
+    license: str = "Apache-2.0",
+    layers: int = 32,
+) -> Manifest:
+    """Манифест из готового .torrent (MODEL-01, перенесено из UI-диалога)."""
+    from ..storage.cache import build_synthetic_layer_map
+
+    summary = torrent_summary(torrent_bytes)
+    resolved_name = str(name or "").strip()
+    if not resolved_name or resolved_name == "Локальная модель":
+        resolved_name = summary.name
+    return Manifest(
+        release_id="local/" + summary.infohash[:12],
+        name=resolved_name,
+        family=str(family or "llama").strip() or "llama",
+        license=str(license or "").strip(),
+        total_size=summary.total_size,
+        piece_size=summary.piece_size,
+        files=summary.files,
+        layers=build_synthetic_layer_map(summary.total_size, summary.piece_size, max(1, int(layers))),
+        infohash=summary.infohash,
+        magnet=f"magnet:?xt=urn:btih:{summary.infohash}",
+        piece_hashes=summary.piece_hashes,  # R1: хеши кусков попадают в подпись
+        piece_hash_alg="sha1",
+        webseeds=summary.webseeds,  # BEP19 url-list из .torrent
+        description="Добавлено пользователем через импорт TorrAi",
+    )
+
+
+def build_manifest_from_magnet(
+    raw: str,
+    *,
+    name: str = "",
+    family: str = "llama",
+    license: str = "Apache-2.0",
+    size_gb: float = 2.0,
+    layers: int = 32,
+    piece_mb: int = 16,
+) -> Manifest:
+    """Манифест по magnet-ссылке (MODEL-01): infohash парсится, а не хэшируется."""
+    from ..storage.cache import build_synthetic_layer_map
+
+    infohash = parse_magnet_infohash(raw)
+    resolved_name = str(name or "").strip() or "Локальная модель"
+    piece_size = max(1, int(piece_mb)) * 1024 * 1024
+    total = max(1, int(float(size_gb) * 1024**3))
+    file_name = resolved_name.replace(" ", "_") + ".gguf"
+    return Manifest(
+        release_id="local/" + infohash[:12],
+        name=resolved_name,
+        family=str(family or "llama").strip() or "llama",
+        license=str(license or "").strip(),
+        total_size=total,
+        piece_size=piece_size,
+        files=[
+            FileInfo(
+                model_relative_path(file_name),
+                total,
+                5,
+                0,
+                max((total + piece_size - 1) // piece_size - 1, 0),
+            )
+        ],
+        layers=build_synthetic_layer_map(total, piece_size, max(1, int(layers))),
+        infohash=infohash,
+        magnet=str(raw).strip(),
+        piece_hashes=[],
+        piece_hash_alg="sha256",
+        webseeds=[],
+        description="Добавлено пользователем через импорт TorrAi",
+    )
 
 
 class ApplicationService:
@@ -558,6 +677,157 @@ class ApplicationService:
             self.log(f"Модель скачана по ссылке: {target} ({downloaded / 1024**3:.2f} ГБ)")
         return target, downloaded, (total or downloaded), partial
 
+    def _finish_gguf_import(
+        self,
+        source_final,
+        *,
+        name: str,
+        release_id: str,
+        safe_name: str,
+        quantization: str,
+        license: str = "unknown",
+        piece_size: int,
+        layer_count: int,
+        total: int,
+        kept: int,
+        partial: bool,
+        file_sha256: str,
+        piece_hashes: list[str],
+        sha1_piece_hashes: list[str],
+        source_label: str,
+        auto_publish: bool = False,
+        status_cb=None,
+    ) -> TorrentEntry:
+        """Общий хвост импорта GGUF: манифест/торрент/запись (URL и локальный файл, MODEL-01)."""
+
+        if status_cb:
+            status_cb("Сборка манифеста...")
+        root = self.storage.release_dir(release_id)
+        if root.exists() and any(root.iterdir()):
+            shutil.rmtree(root, ignore_errors=True)
+        model_rel = model_relative_path(safe_name)
+        model_target = safe_relative_path(root, model_rel)
+        model_target.parent.mkdir(parents=True, exist_ok=True)
+        # copy only kept prefix to release dir
+        with open(source_final, "rb") as src, open(model_target, "wb") as dst:
+            remaining = kept if partial else total
+            while remaining > 0:
+                block = src.read(min(1024 * 1024, remaining))
+                if not block:
+                    break
+                dst.write(block)
+                remaining -= len(block)
+
+        # build full manifest (describes full model size/hash/pieces)
+        from ..storage.cache import build_synthetic_layer_map, parse_gguf_layers
+        from ..swarm.bep19 import build_torrent_bytes
+        from ..trust.signing import sign_manifest
+
+        try:
+            layers = parse_gguf_layers(model_target, piece_size, total_size=total)
+        except Exception as exc:
+            # Частичный файл/иной формат: карта слоёв строится синтетически.
+            self.log(
+                f"Не удалось разобрать GGUF ({exc}); используется синтетическая карта слоёв"
+            )
+            layers = build_synthetic_layer_map(total, piece_size, layer_count)
+
+        # Торрент повторяет раскладку релиза (MODEL-04, единый источник истины):
+        # name = torrent_root_name(root), путь внутри — model/<safe_name>, чтобы
+        # libtorrent сохранял байты ровно туда, где их проверяет verify().
+        model_file = FileInfo(path=model_rel, size=total, sha256=file_sha256)
+        infohash, torrent_bytes = build_torrent_bytes(
+            root_name=torrent_root_name(root),
+            piece_size=piece_size,
+            files=[model_file],
+            sha1_piece_hashes=sha1_piece_hashes,
+        )
+
+        manifest = Manifest(
+            release_id=release_id,
+            name=name,
+            family="llama",
+            license=license,
+            version="1",
+            quantization=quantization,
+            total_size=total,
+            piece_size=piece_size,
+            files=[model_file],
+            layers=layers,
+            infohash=infohash,
+            magnet=f"magnet:?xt=urn:btih:{infohash}&dn={name}",
+            piece_hashes=piece_hashes,
+            piece_hash_alg="sha256",
+            kind="model",
+            description=source_label + (f" (на диске {kept / 1024**3:.2f} ГБ из {total / 1024**3:.2f} ГБ, ожидание докачки)" if partial else ""),
+        )
+        # infohash обязан попасть в подпись, поэтому подписываем после сборки торрента.
+        manifest = sign_manifest(manifest, self.signer)
+
+        # save manifest.json
+        manifest_path = root / "manifest.json"
+        manifest_path.write_text(__import__("json").dumps(manifest.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+
+        # create entry with partial pieces
+        entry = TorrentEntry(manifest=manifest, path=str(root), status=ModelStatus.CHECKING)
+        piece_count = len(piece_hashes)
+        entry.pieces = [PieceStatus.MISSING] * piece_count
+        kept_pieces = min(piece_count, (kept + piece_size - 1) // piece_size) if piece_count else 0
+        if not partial:
+            kept_pieces = piece_count
+        for i in range(min(kept_pieces, piece_count)):
+            # last kept piece may be partial; mark as MISSING unless fully kept
+            if partial and i == kept_pieces - 1:
+                full_bytes_before = i * piece_size
+                bytes_in_piece = min(piece_size, total - full_bytes_before)
+                have_in_piece = max(0, min(bytes_in_piece, kept - full_bytes_before))
+                if have_in_piece >= bytes_in_piece:
+                    entry.pieces[i] = PieceStatus.VERIFIED
+                else:
+                    entry.pieces[i] = PieceStatus.MISSING
+            else:
+                entry.pieces[i] = PieceStatus.VERIFIED
+        entry.downloaded = min(kept, total)
+        entry.progress = entry.downloaded / max(total, 1)
+        if partial:
+            entry.verification = VerificationVerdict(False, ["частичная загрузка: ожидается докачка от других сидов"], [])
+            entry.status = ModelStatus.PARTIAL
+            entry.last_error = (
+                f"Загружена только выделенная часть: {kept / 1024**3:.2f} ГБ из {total / 1024**3:.2f} ГБ. "
+                "Недостающую часть могут докачать другие участники после публикации."
+            )
+        else:
+            entry.verification = self.verify(manifest)
+            entry.status = ModelStatus.READY if entry.verification.ok else ModelStatus.UNVERIFIED
+
+        self._pending_entries.pop(entry.id, None)
+        self.storage.save_torrent_bytes(manifest.release_id, torrent_bytes)
+        self.store.save_torrent(entry)
+        manifests = [item for item in self.catalog.load() if item.release_id != entry.manifest.release_id] + [entry.manifest]
+        self.catalog.save(manifests)
+        self.swarm.add(entry)
+        self.bus.publish("torrents", self.entries)
+        self.log(f"Релиз добавлен: {name} ({entry.status})")
+
+        if auto_publish:
+            if status_cb:
+                status_cb("Публикация...")
+            try:
+                self.publish_release(entry.id)
+                entry = self.entry(entry.id) or entry
+            except Exception as exc:
+                # partial release can still be local; keep it visible
+                self.log(f"Публикация частичного релиза не завершена: {exc}")
+                entry = self.entry(entry.id) or entry
+            if partial:
+                entry.status = ModelStatus.PARTIAL
+                entry.last_error = (
+                    f"Загружена только выделенная часть: {kept / 1024**3:.2f} ГБ из {total / 1024**3:.2f} ГБ. "
+                    "Недостающую часть могут докачать другие участники."
+                )
+                self.store.save_torrent(entry)
+                self.bus.publish("torrents", self.entries)
+        return entry
     def import_model_from_url(
         self,
         url: str,
@@ -692,134 +962,188 @@ class ApplicationService:
         else:
             self.log(f"Модель скачана по ссылке: {source_final} ({downloaded / 1024**3:.2f} ГБ)")
 
-        if status_cb:
-            status_cb("Сборка манифеста...")
-        root = self.storage.release_dir(release_id)
-        if root.exists() and any(root.iterdir()):
-            shutil.rmtree(root, ignore_errors=True)
-        model_rel = model_relative_path(safe_name)
-        model_target = safe_relative_path(root, model_rel)
-        model_target.parent.mkdir(parents=True, exist_ok=True)
-        # copy only kept prefix to release dir
-        with open(source_final, "rb") as src, open(model_target, "wb") as dst:
-            remaining = kept if partial else total
-            while remaining > 0:
-                block = src.read(min(1024 * 1024, remaining))
-                if not block:
-                    break
-                dst.write(block)
-                remaining -= len(block)
-
-        # build full manifest (describes full model size/hash/pieces)
-        from ..storage.cache import build_synthetic_layer_map, parse_gguf_layers
-        from ..swarm.bep19 import build_torrent_bytes
-        from ..trust.signing import sign_manifest
-
-        try:
-            layers = parse_gguf_layers(model_target, piece_size, total_size=total)
-        except Exception as exc:
-            # Частичный файл/иной формат: карта слоёв строится синтетически.
-            self.log(
-                f"Не удалось разобрать GGUF ({exc}); используется синтетическая карта слоёв"
-            )
-            layers = build_synthetic_layer_map(total, piece_size, layer_count)
-
-        # Торрент повторяет раскладку релиза (MODEL-04, единый источник истины):
-        # name = torrent_root_name(root), путь внутри — model/<safe_name>, чтобы
-        # libtorrent сохранял байты ровно туда, где их проверяет verify().
-        model_file = FileInfo(path=model_rel, size=total, sha256=file_hasher.hexdigest())
-        infohash, torrent_bytes = build_torrent_bytes(
-            root_name=torrent_root_name(root),
-            piece_size=piece_size,
-            files=[model_file],
-            sha1_piece_hashes=sha1_piece_hashes,
-        )
-
-        manifest = Manifest(
-            release_id=release_id,
+        return self._finish_gguf_import(
+            source_final,
             name=name,
-            family="llama",
-            license="unknown",
-            version="1",
+            release_id=release_id,
+            safe_name=safe_name,
             quantization=quantization,
-            total_size=total,
             piece_size=piece_size,
-            files=[model_file],
-            layers=layers,
-            infohash=infohash,
-            magnet=f"magnet:?xt=urn:btih:{infohash}&dn={name}",
+            layer_count=layer_count,
+            total=total,
+            kept=kept,
+            partial=partial,
+            file_sha256=file_hasher.hexdigest(),
             piece_hashes=piece_hashes,
-            piece_hash_alg="sha256",
-            kind="model",
-            description=f"Импортировано по ссылке: {url}" + (f" (на диске {kept / 1024**3:.2f} ГБ из {total / 1024**3:.2f} ГБ, ожидание докачки)" if partial else ""),
+            sha1_piece_hashes=sha1_piece_hashes,
+            source_label=f"Импортировано по ссылке: {url}",
+            auto_publish=auto_publish,
+            status_cb=status_cb,
         )
-        # infohash обязан попасть в подпись, поэтому подписываем после сборки торрента.
-        manifest = sign_manifest(manifest, self.signer)
 
-        # save manifest.json
-        manifest_path = root / "manifest.json"
-        manifest_path.write_text(__import__("json").dumps(manifest.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+    def import_local_model_file(
+        self,
+        path: str | Path,
+        *,
+        name: str = "",
+        license: str = "unknown",
+        quantization: str = "Q4_K_M",
+        piece_mb: int = 16,
+        layers: int = 24,
+        auto_publish: bool = False,
+        progress_cb=None,
+        cancel_cb=None,
+        status_cb=None,
+    ) -> TorrentEntry:
+        """Импорт локального .gguf с диска (MODEL-01): хеши → общий манифест/торрент."""
+        _detected, value = validate_import_source(str(path), "file")
+        source = Path(value).expanduser()
+        total = source.stat().st_size
+        if total <= 0:
+            raise RuntimeError("Файл модели пуст")
+        ok, reason = self.storage.quota_ok(total)
+        if not ok:
+            raise RuntimeError(reason)
+        safe_name = safe_file_name(source.name)
+        stem = "".join(
+            ch if ch.isalnum() else "-" for ch in Path(safe_name).stem.lower()
+        ).strip("-")
+        release_id = f"local/file/{stem[:40] or uuid.uuid4().hex[:8]}"
+        if self.entry(release_id) is not None:
+            raise RuntimeError("такой релиз уже добавлен")
+        resolved_name = str(name or "").strip() or Path(safe_name).stem
+        piece_size = max(1, int(piece_mb)) * 1024 * 1024
+        file_hasher = hashlib.sha256()
+        piece_hashes: list[str] = []
+        sha1_piece_hashes: list[str] = []
+        piece_hasher = hashlib.sha256()
+        sha1_hasher = hashlib.sha1()
+        piece_bytes = 0
+        downloaded = 0
+        started = time.monotonic()
+        with open(source, "rb") as fh:
+            while True:
+                if cancel_cb and cancel_cb():
+                    raise RuntimeError("Импорт отменён")
+                chunk = fh.read(1024 * 1024)
+                if not chunk:
+                    break
+                downloaded += len(chunk)
+                file_hasher.update(chunk)
+                offset = 0
+                while offset < len(chunk):
+                    take = min(piece_size - piece_bytes, len(chunk) - offset)
+                    part = chunk[offset:offset + take]
+                    piece_hasher.update(part)
+                    sha1_hasher.update(part)
+                    piece_bytes += take
+                    offset += take
+                    if piece_bytes == piece_size:
+                        piece_hashes.append(piece_hasher.hexdigest())
+                        sha1_piece_hashes.append(sha1_hasher.hexdigest())
+                        piece_hasher = hashlib.sha256()
+                        sha1_hasher = hashlib.sha1()
+                        piece_bytes = 0
+                if progress_cb:
+                    elapsed = max(time.monotonic() - started, 0.001)
+                    progress_cb(
+                        {
+                            "downloaded": downloaded,
+                            "total": total,
+                            "speed": downloaded / elapsed,
+                            "path": str(source),
+                            "partial": False,
+                        }
+                    )
+        if piece_bytes > 0:
+            piece_hashes.append(piece_hasher.hexdigest())
+            sha1_piece_hashes.append(sha1_hasher.hexdigest())
+        return self._finish_gguf_import(
+            source,
+            name=resolved_name,
+            release_id=release_id,
+            safe_name=safe_name,
+            quantization=quantization,
+            license=str(license or "").strip() or "unknown",
+            piece_size=piece_size,
+            layer_count=max(1, int(layers)),
+            total=total,
+            kept=total,
+            partial=False,
+            file_sha256=file_hasher.hexdigest(),
+            piece_hashes=piece_hashes,
+            sha1_piece_hashes=sha1_piece_hashes,
+            source_label=f"Импортировано из файла: {source}",
+            auto_publish=auto_publish,
+            status_cb=status_cb,
+        )
 
-        # create entry with partial pieces
-        entry = TorrentEntry(manifest=manifest, path=str(root), status=ModelStatus.CHECKING)
-        piece_count = len(piece_hashes)
-        entry.pieces = [PieceStatus.MISSING] * piece_count
-        kept_pieces = min(piece_count, (kept + piece_size - 1) // piece_size) if piece_count else 0
-        if not partial:
-            kept_pieces = piece_count
-        for i in range(min(kept_pieces, piece_count)):
-            # last kept piece may be partial; mark as MISSING unless fully kept
-            if partial and i == kept_pieces - 1:
-                full_bytes_before = i * piece_size
-                bytes_in_piece = min(piece_size, total - full_bytes_before)
-                have_in_piece = max(0, min(bytes_in_piece, kept - full_bytes_before))
-                if have_in_piece >= bytes_in_piece:
-                    entry.pieces[i] = PieceStatus.VERIFIED
-                else:
-                    entry.pieces[i] = PieceStatus.MISSING
-            else:
-                entry.pieces[i] = PieceStatus.VERIFIED
-        entry.downloaded = min(kept, total)
-        entry.progress = entry.downloaded / max(total, 1)
-        if partial:
-            entry.verification = VerificationVerdict(False, ["частичная загрузка: ожидается докачка от других сидов"], [])
-            entry.status = ModelStatus.PARTIAL
-            entry.last_error = (
-                f"Загружена только выделенная часть: {kept / 1024**3:.2f} ГБ из {total / 1024**3:.2f} ГБ. "
-                "Недостающую часть могут докачать другие участники после публикации."
+    def import_model(
+        self,
+        source: str,
+        *,
+        kind: str = "auto",
+        name: str = "",
+        license: str = "Apache-2.0",
+        family: str = "llama",
+        quantization: str = "Q4_K_M",
+        piece_mb: int = 16,
+        layers: int = 24,
+        size_gb: float = 2.0,
+        max_size_gb: float = 0.0,
+        auto_publish: bool = False,
+        allow_partial: bool = True,
+        progress_cb=None,
+        cancel_cb=None,
+        status_cb=None,
+    ) -> TorrentEntry:
+        """Единая точка импорта (MODEL-01): URL / файл .gguf / .torrent / magnet."""
+        detected, value = validate_import_source(source, kind)
+        if detected == "url":
+            return self.import_model_from_url(
+                value,
+                name=name,
+                max_size_gb=max_size_gb,
+                quantization=quantization,
+                piece_mb=piece_mb,
+                layers=layers,
+                auto_publish=auto_publish,
+                allow_partial=allow_partial,
+                progress_cb=progress_cb,
+                cancel_cb=cancel_cb,
+                status_cb=status_cb,
             )
-        else:
-            entry.verification = self.verify(manifest)
-            entry.status = ModelStatus.READY if entry.verification.ok else ModelStatus.UNVERIFIED
-
-        self._pending_entries.pop(entry.id, None)
-        self.storage.save_torrent_bytes(manifest.release_id, torrent_bytes)
-        self.store.save_torrent(entry)
-        manifests = [item for item in self.catalog.load() if item.release_id != entry.manifest.release_id] + [entry.manifest]
-        self.catalog.save(manifests)
-        self.swarm.add(entry)
-        self.bus.publish("torrents", self.entries)
-        self.log(f"Релиз добавлен: {name} ({entry.status})")
-
-        if auto_publish:
-            if status_cb:
-                status_cb("Публикация...")
-            try:
-                self.publish_release(entry.id)
-                entry = self.entry(entry.id) or entry
-            except Exception as exc:
-                # partial release can still be local; keep it visible
-                self.log(f"Публикация частичного релиза не завершена: {exc}")
-                entry = self.entry(entry.id) or entry
-            if partial:
-                entry.status = ModelStatus.PARTIAL
-                entry.last_error = (
-                    f"Загружена только выделенная часть: {kept / 1024**3:.2f} ГБ из {total / 1024**3:.2f} ГБ. "
-                    "Недостающую часть могут докачать другие участники."
-                )
-                self.store.save_torrent(entry)
-                self.bus.publish("torrents", self.entries)
-        return entry
+        if detected == "file":
+            return self.import_local_model_file(
+                value,
+                name=name,
+                license=license,
+                quantization=quantization,
+                piece_mb=piece_mb,
+                layers=layers,
+                auto_publish=auto_publish,
+                progress_cb=progress_cb,
+                cancel_cb=cancel_cb,
+                status_cb=status_cb,
+            )
+        if detected == "torrent":
+            data = Path(value).expanduser().read_bytes()
+            manifest = build_manifest_from_torrent_bytes(
+                data, name=name, family=family, license=license, layers=layers
+            )
+            manifest = sign_manifest(manifest, self.signer)
+            return self.add_torrent(manifest, torrent_bytes=data)
+        manifest = build_manifest_from_magnet(
+            value,
+            name=name,
+            family=family,
+            license=license,
+            size_gb=size_gb,
+            layers=layers,
+            piece_mb=piece_mb,
+        )
+        manifest = sign_manifest(manifest, self.signer)
+        return self.add_torrent(manifest)
 
     def start_url_import_background(
         self,

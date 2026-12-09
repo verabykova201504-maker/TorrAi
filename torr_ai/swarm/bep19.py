@@ -171,6 +171,39 @@ def build_torrent_bytes(
     return hashlib.sha1(encode_bencode(info)).hexdigest(), encode_bencode(root)
 
 
+def parse_magnet_infohash(value: str) -> str:
+    """Infohash (40 hex) из magnet-ссылки ``xt=urn:btih:`` (hex или base32)."""
+    import base64
+
+    text = str(value or "").strip()
+    parsed = urllib.parse.urlparse(text)
+    if parsed.scheme.lower() != "magnet":
+        raise ValueError("нужна magnet-ссылка вида magnet:?xt=urn:btih:<infohash>")
+    xt = ""
+    for pair in parsed.query.split("&"):
+        key, _, val = pair.partition("=")
+        if key.strip().lower() == "xt":
+            xt = urllib.parse.unquote(val).strip()
+            break
+    if not xt.lower().startswith("urn:btih:"):
+        raise ValueError("magnet без xt=urn:btih:<infohash> не поддерживается")
+    digest = xt[len("urn:btih:"):].strip()
+    if len(digest) == 40:
+        try:
+            int(digest, 16)
+        except ValueError as exc:
+            raise ValueError("infohash в magnet должен быть 40 hex-символов") from exc
+        return digest.lower()
+    if len(digest) == 32:
+        try:
+            raw = base64.b32decode(digest.upper())
+        except Exception as exc:
+            raise ValueError("infohash в magnet должен быть 40 hex или 32 base32") from exc
+        if len(raw) == 20:
+            return raw.hex()
+    raise ValueError("infohash в magnet должен быть 40 hex или 32 base32 символа")
+
+
 def _text(value: Any) -> str:
     if isinstance(value, bytes):
         return value.decode("utf-8", errors="replace")
