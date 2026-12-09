@@ -11,7 +11,8 @@
 | [Краткий обзор](../README.md) | что это, ключевые возможности, быстрый старт |
 | [Подробное описание](README.ru.md) | все подсистемы, настройки, очереди, API и ограничения |
 | [Архитектура](ARCHITECTURE.ru.md) | схемы Mermaid: компоненты, жизненный цикл релиза, инференс, модули, доверие |
-| [Правила R1–R33 и W1–W6](RULES.md) | нормативные правила, workflow репозитория и где они реализованы |
+| [Правила R1–R33 и W1–W7](RULES.md) | нормативные правила, workflow репозитория и где они реализованы |
+| [План развития](PLAN.md) | приоритеты, задачи с ID, критерии приёмки и спецификация интерфейса |
 | [GitHub Pages](index.md) | публичная страница документации |
 | [AGENTS.md](../AGENTS.md) · [CONTRIBUTING.md](../CONTRIBUTING.md) · [SECURITY.md](../SECURITY.md) | обязательный workflow, коммиты, безопасность |
 
@@ -60,7 +61,8 @@ run.bat       запуск на Windows
 | [Short overview](../README.md) | what it is, highlights, quick start |
 | [Detailed guide](README.en.md) | all subsystems, settings, queues, API and limitations |
 | [Architecture](ARCHITECTURE.en.md) | Mermaid diagrams: components, release lifecycle, inference, modules, trust |
-| [Rules R1–R33 and W1–W6](RULES.en.md) | normative rules, repository workflow and where they are implemented |
+| [Rules R1–R33 and W1–W7](RULES.en.md) | normative rules, repository workflow and where they are implemented |
+| [Development plan](PLAN.en.md) | priorities, tasks with IDs, acceptance criteria and the interface specification |
 | [GitHub Pages](index.md) | public documentation page |
 | [AGENTS.md](../AGENTS.md) · [CONTRIBUTING.md](../CONTRIBUTING.md) · [SECURITY.md](../SECURITY.md) | mandatory workflow, commits, security |
 

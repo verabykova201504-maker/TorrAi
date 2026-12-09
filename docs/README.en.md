@@ -1,6 +1,6 @@
 # TorrAi — detailed documentation (EN)
 
-> 🌐 **Language / Язык:** **English** · [Русский](README.ru.md) · [Short overview](../README.md) · [Architecture](ARCHITECTURE.en.md) · [Rules R1–R33](RULES.en.md)
+> 🌐 **Language / Язык:** **English** · [Русский](README.ru.md) · [Short overview](../README.md) · [Architecture](ARCHITECTURE.en.md) · [Rules R1–R33](RULES.en.md) · [Development plan](PLAN.en.md)
 
 TorrAi is torrent-style distributed storage and execution of local AI models. The interface
 follows uTorrent: a release list, peer table, a map of "pieces" (here: model layers), speeds,
@@ -23,6 +23,7 @@ quota, seeding, trust and a separate streaming chat tab.
 - [Architecture](#architecture)
 - [What affects performance](#what-affects-performance)
 - [Limitations of the current version](#limitations-of-the-current-version)
+- [Development plan](PLAN.en.md)
 
 ## Quick start
 

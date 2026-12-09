@@ -69,7 +69,8 @@ $env:PYTHONPATH='.'; python tests/simulate_process.py  # end-to-end simulation
 | Краткий обзор | этот файл | [this file](#english) |
 | Подробное описание | [docs/README.ru.md](docs/README.ru.md) | [docs/README.en.md](docs/README.en.md) |
 | Архитектура и схемы | [docs/ARCHITECTURE.ru.md](docs/ARCHITECTURE.ru.md) | [docs/ARCHITECTURE.en.md](docs/ARCHITECTURE.en.md) |
-| Правила R1–R33 и W1–W6 | [docs/RULES.md](docs/RULES.md) | [docs/RULES.en.md](docs/RULES.en.md) |
+| Правила R1–R33 и W1–W7 | [docs/RULES.md](docs/RULES.md) | [docs/RULES.en.md](docs/RULES.en.md) |
+| План развития (функции и UI) | [docs/PLAN.md](docs/PLAN.md) | [docs/PLAN.en.md](docs/PLAN.en.md) |
 | История изменений | [CHANGELOG.md](CHANGELOG.md) | [CHANGELOG.md](CHANGELOG.md) |
 | GitHub Pages | [docs/index.md](docs/index.md) | [docs/index.md](docs/index.md) |
 | Участие и безопасность | [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) | [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) |
@@ -140,7 +141,8 @@ $env:PYTHONPATH='.'; python tests/simulate_process.py  # end-to-end simulation
 | Short overview | [этот файл](#русский) | this file |
 | Detailed guide | [docs/README.ru.md](docs/README.ru.md) | [docs/README.en.md](docs/README.en.md) |
 | Architecture and diagrams | [docs/ARCHITECTURE.ru.md](docs/ARCHITECTURE.ru.md) | [docs/ARCHITECTURE.en.md](docs/ARCHITECTURE.en.md) |
-| Rules R1–R33 and W1–W6 | [docs/RULES.md](docs/RULES.md) | [docs/RULES.en.md](docs/RULES.en.md) |
+| Rules R1–R33 and W1–W7 | [docs/RULES.md](docs/RULES.md) | [docs/RULES.en.md](docs/RULES.en.md) |
+| Development plan (features and UI) | [docs/PLAN.md](docs/PLAN.md) | [docs/PLAN.en.md](docs/PLAN.en.md) |
 | Changelog | [CHANGELOG.md](CHANGELOG.md) | [CHANGELOG.md](CHANGELOG.md) |
 | GitHub Pages | [docs/index.md](docs/index.md) | [docs/index.md](docs/index.md) |
 | Contributing and security | [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) | [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) |
@@ -158,12 +160,13 @@ problems. See [limitations](docs/README.en.md#limitations-of-the-current-version
 
 Обязательный workflow для агентов и контрибьюторов: [AGENTS.md](AGENTS.md) ·
 [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md). После каждого значимого
-изменения обновляйте документацию RU/EN, делайте атомарный коммит и отправляйте его в
-`origin/main` (правила W1–W6).
+изменения работайте по [плану развития](docs/PLAN.md), обновляйте документацию RU/EN,
+делайте атомарный коммит и отправляйте его в `origin/main` (правила W1–W7).
 
 Mandatory workflow for agents and contributors: [AGENTS.md](AGENTS.md) ·
 [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md). After every meaningful change,
-update the RU/EN docs, make an atomic commit and push it to `origin/main` (rules W1–W6).
+follow the [development plan](docs/PLAN.en.md), update the RU/EN docs, make an atomic commit
+and push it to `origin/main` (rules W1–W7).
 
 ## Лицензия · License
 

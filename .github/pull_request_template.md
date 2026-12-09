@@ -13,8 +13,10 @@ Describe the change and why it is needed.
 - [ ] Packaging / bundles
 - [ ] Documentation / CI
 
-## Checklist (W1–W6)
+## Checklist (W1–W7)
 
+- [ ] The task exists in the development plan and its status is updated (W7).
+- [ ] Acceptance criteria from the plan are met (W7).
 - [ ] RU and EN documentation updated (W1).
 - [ ] Commits are atomic and use Conventional Commits (W2).
 - [ ] `python tools/check_docs.py` passes (W6).

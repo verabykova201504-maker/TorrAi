@@ -14,6 +14,11 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Bilingual development plan (`docs/PLAN.md`, `docs/PLAN.en.md`) with a verified gap
+  analysis, P0 blockers, milestones M0–M6, task IDs and acceptance criteria, a full UI/UX
+  specification, testing strategy, risks and the first sprint.
+- Workflow rule **W7**: agents and contributors must follow the development plan, keep task
+  statuses current in the same commit, and never present a demo/imitation as a real result.
 - Logical torrent-layer orchestrator (`LayerOrchestrator`): per-layer clone catalog,
   disk vs RAM/VRAM readiness, live ping/queue/load telemetry, replication targets and
   rare-layer prioritization.

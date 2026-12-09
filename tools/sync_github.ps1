@@ -1,4 +1,4 @@
-# One-command GitHub sync for TorrAi (rules W1-W6).
+# One-command GitHub sync for TorrAi (rules W1-W7).
 # Usage:
 #   powershell -File tools/sync_github.ps1 -Message "docs: update architecture"
 #   powershell -File tools/sync_github.ps1 -Message "feat: ..." -SkipTests

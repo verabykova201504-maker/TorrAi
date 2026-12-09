@@ -49,6 +49,7 @@ explore the UI and API.
 | Подробно / Detailed | [docs/README.ru.md](README.ru.md) | [docs/README.en.md](README.en.md) |
 | Архитектура / Architecture | [ARCHITECTURE.ru.md](ARCHITECTURE.ru.md) | [ARCHITECTURE.en.md](ARCHITECTURE.en.md) |
 | Правила / Rules R1–R33 | [RULES.md](RULES.md) | [RULES.en.md](RULES.en.md) |
+| План / Plan (features and UI) | [PLAN.md](PLAN.md) | [PLAN.en.md](PLAN.en.md) |
 | Contributing | [CONTRIBUTING.md](../CONTRIBUTING.md) | [CONTRIBUTING.md](../CONTRIBUTING.md) |
 | Security | [SECURITY.md](../SECURITY.md) | [SECURITY.md](../SECURITY.md) |
 

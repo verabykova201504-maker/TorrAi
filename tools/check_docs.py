@@ -20,6 +20,8 @@ REQUIRED = [
     "docs/ARCHITECTURE.en.md",
     "docs/RULES.md",
     "docs/RULES.en.md",
+    "docs/PLAN.md",
+    "docs/PLAN.en.md",
     "docs/index.md",
     "AGENTS.md",
     "CONTRIBUTING.md",

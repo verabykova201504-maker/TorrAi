@@ -53,7 +53,7 @@ Full statements and implementation: `torr_ai/core/rules.py` (R1–R19),
 `torr_ai/trust/reputation.py` (R12, R20–R30), `torr_ai/trust/credits.py` (R31–R33),
 `torr_ai/swarm/dht.py` (R27/R28/R32), `torr_ai/inference/node.py` (R20/R24/R29/R31–R33).
 
-## Repository workflow rules (W1–W6)
+## Repository workflow rules (W1–W7)
 
 | ID | Rule |
 |---|---|
@@ -63,6 +63,8 @@ Full statements and implementation: `torr_ai/core/rules.py` (R1–R19),
 | W4 | The repository description, topics, homepage and README keywords are kept up to date. |
 | W5 | Secrets, private keys, `mesh_secret`, model weights and torrents never enter the repository. |
 | W6 | `python tools/check_docs.py` and relevant tests run before push; failures are not hidden. |
+| W7 | Work follows the [development plan](PLAN.en.md): pick a task by priority, add new scope to the plan with an ID and acceptance criteria first, update the status in the same commit, and never present a demo/imitation as a real result. |
 
-These rules are mandatory for agents and contributors; see [AGENTS.md](../AGENTS.md) and
-[CONTRIBUTING.md](../CONTRIBUTING.md).
+These rules are mandatory for agents and contributors; see [AGENTS.md](../AGENTS.md),
+[CONTRIBUTING.md](../CONTRIBUTING.md) and the [development plan](PLAN.en.md) ·
+[Русский](PLAN.md).

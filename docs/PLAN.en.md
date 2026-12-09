@@ -1,0 +1,490 @@
+# TorrAi — development plan (functionality and interface)
+
+> 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
+
+**Status:** living document. Updated in the same commit as the code (rule W7).
+**Plan version:** 1.0 · 2026-12-09
+**Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
+distributed prototype with a clear, predictable interface.
+
+---
+
+## 0. How to use this plan
+
+The plan is the single source of priorities. Before starting work an agent must read this
+file (and its Russian mirror), pick a task by priority and mark its status.
+
+### 0.1. Legend
+
+| Marker | Meaning |
+|---|---|
+| ✅ | done and covered by tests |
+| 🟨 | in progress (PR names the owner/branch) |
+| ⬜ | planned |
+| ⛔ | blocked (reason stated) |
+| 🧪 | implemented but needs verification on real data |
+| **P0** | blocker: the prototype does not work without it |
+| **P1** | required for a "fully working prototype" |
+| **P2** | important improvement, after P0/P1 |
+| **P3** | research and future work |
+
+### 0.2. Plan rules
+
+1. Every piece of work has an ID (`FIX-01`, `MODEL-03`, `UI-07`, …), a priority and acceptance criteria.
+2. The PR/commit references the task ID; the status in the plan changes in the same commit.
+3. Work cannot start "outside the plan": add a task with an ID and criteria first.
+4. A task cannot be closed without meeting its acceptance criteria and updating RU/EN docs.
+5. P0 is done before P1, P1 before P2. Exception: an explicit user decision.
+6. The Russian and English plans must match in meaning and IDs.
+
+---
+
+## 1. Definition of Done
+
+The prototype is "fully working" only when all of the following hold.
+
+### 1.1. Functionality
+
+- [ ] Clean install on Windows 10/11 + Python 3.10+ from `requirements.txt`; `run.py` starts.
+- [ ] A real GGUF model is imported from a file, `.torrent`, magnet or HTTP(S) URL.
+- [ ] Import verifies SHA-256, manifest signature, quota and license; progress, pause,
+      resume, cancel and healing work without data loss.
+- [ ] A correct `.torrent` is built from the imported model; libtorrent sees the same file
+      layout as the manifest and does not reset progress to 0.
+- [ ] A second app instance discovers the release (LAN/DHT/web-seed), downloads, verifies
+      and runs it.
+- [ ] Chat produces real tokens in at least one mode (`llama-server` or `openai`);
+      streaming, Stop, retry and errors behave predictably.
+- [ ] `distributed` mode either produces real text on a supported model or is clearly
+      labelled experimental and never imitates an answer.
+- [ ] The local OpenAI-compatible API answers `/v1/models`, `/v1/status`,
+      `/v1/chat/completions` (SSE) and returns correct errors.
+- [ ] Publishing and seeding require explicit consent; quarantine and rules R1–R33 are not weakened.
+
+### 1.2. Interface
+
+- [ ] No dead buttons, placeholder tabs or menu items without an action.
+- [ ] Every long action has progress, cancel and a clear error.
+- [ ] Empty, loading and error states are designed and translated.
+- [ ] The interface switches between Russian and English without a restart.
+- [ ] Keyboard navigation, focus, screen-reader labels and font scaling work.
+- [ ] Light and dark themes; the UI survives 125–200% scaling and a narrow window.
+
+### 1.3. Quality
+
+- [ ] `python tools/check_docs.py` — clean.
+- [ ] `python -m unittest discover -s tests -v` — green.
+- [ ] `python tests/smoke_ui.py` — green.
+- [ ] `$env:PYTHONPATH='.'; python tests/simulate_process.py` — all scenarios pass.
+- [ ] GitHub Actions CI repeats these checks on Windows and Linux (where applicable).
+- [ ] No mojibake (`?????`), secrets, weights or torrents in the repository.
+
+---
+
+## 2. Current state and gaps
+
+### 2.1. Verified baseline (at audit time)
+
+- Local `main` matches `origin/main` (commit `c7debe2`).
+- 147 unit/integration tests pass; `tests/smoke_ui.py` and `tests/simulate_process.py` pass.
+- `python tools/check_docs.py` passes.
+- Demo mode, UI, signatures, quotas, planner, orchestrator and the local API broadly work.
+
+### 2.2. P0 blockers (confirmed in code)
+
+| ID | Defect | Location | Impact | Fix |
+|---|---|---|---|---|
+| FIX-01 | `FileInfo` is used but not imported | `torr_ai/app/service.py:727` (imports at `:13`) | `NameError` on URL import | Import `FileInfo` from `torr_ai.core.models` |
+| FIX-02 | Import of the missing `torr_ai.pack.bencode` module | `torr_ai/app/service.py:738` | `ModuleNotFoundError` on URL import | Use `torr_ai.swarm.bep19.encode_bencode` (or add a thin re-export) |
+| FIX-03 | Manifest is signed before `infohash` is set | `service.py:735` → `:747` | Signature becomes invalid | Compute `infohash`, set the field, then sign |
+| FIX-04 | `.torrent` layout does not match the manifest | `service.py:739-747` | libtorrent writes to the wrong place, progress resets to 0 | One layout: multi-file torrent rooted at `release_id` with `model/<name>`, matching `save_path`; real libtorrent test |
+| FIX-05 | `Path` is not imported | `torr_ai/inference/adapters.py:635` | `llama-server` mode crashes on start | `from pathlib import Path` + start test |
+| FIX-06 | Mojibake `?????` in strings | `service.py:468-558,826-842`, `swarm/backend.py:127,154` | Users see `?????` instead of text | Restore UTF-8 strings; add a static check |
+| FIX-07 | URL import builds a synthetic layer map | `service.py:715-728` | Layers do not match the real GGUF | Use `parse_gguf_layers()`; keep synthetic only as a logged fallback |
+| FIX-08 | No regression tests for URL import and llama-server | `tests/` | Defects come back | Add tests with a local HTTP server and a fake binary |
+
+### 2.3. Functional gaps
+
+| Area | Today | Needed for the prototype |
+|---|---|---|
+| Model import | URL import is broken; file/`.torrent`/magnet partially | One import wizard: file, `.torrent`, magnet, URL, Hugging Face; validation and preview |
+| Layout and torrent | Manifest and torrent layouts diverge | A single source of truth for paths, pieces and `save_path` |
+| Healing | Partial download exists but is fragile | Resume after restart, per-piece verification, clear status |
+| Real GGUF | Parser exists, but URL import does not use it | Layer map from tensors, quantisation check, warnings |
+| Local inference | `llama-server` is broken; `openai` and `demo` work | Stable start/stop, health check, logs, timeouts, restart |
+| Distributed inference | Deterministic imitation; no tokenizer, embeddings, LM head or sampler | Real forward: tokenizer → embeddings → layers → LM head → sampler → detokenizer |
+| Tokenizer | Missing | Read the tokenizer from GGUF (BPE/SentencePiece) or use an optional dependency |
+| Sampler | Missing | temperature, top-p, top-k, repetition penalty, seed, stop strings |
+| Trust | Many R12–R33 rules, no global consensus | Document the limits honestly; never promise Byzantine consensus |
+| API | Basic OpenAI-compatible set | Parameter validation, error codes, cancellation, OpenAPI schema |
+| Packaging | Run from source | Portable build and Windows installer |
+
+### 2.4. UI/UX gaps
+
+| Area | Today | Needed |
+|---|---|---|
+| UI localisation | Strings hard-coded in Russian | RU/EN switch without restart |
+| Import wizard | One dialog with few states | Step-by-step wizard, progress, pause, cancel, errors, license |
+| Release table | 13 columns, no filters/settings | Search, filters, sorting, column choice, context actions |
+| Release details | Some tabs are read-only | Real data, empty states, "open folder", "recheck" |
+| Chat | Works, but errors are unclear | Model readiness, error banners, retry, edit, drag&drop |
+| Settings | Many flat toggles | Groups, search, validation, reset, import/export |
+| Orchestrator | Table exists | Filters, route explanation, clone actions |
+| Accessibility | Not verified | Keyboard, focus, contrast, screen readers, scaling |
+| Themes | One theme | Light/dark/system |
+| Notifications | Log only | Toasts, error centre, "do not disturb" |
+
+---
+
+## 3. Roadmap
+
+| Milestone | Goal | Exit criterion | Priority |
+|---|---|---|---|
+| **M0. Stabilisation** | Remove P0 defects and cover them with tests | URL import and `llama-server` work; no mojibake; tests green | P0 |
+| **M1. Model lifecycle** | Real import, verification, layout, healing, seeding | A model goes file/URL → verify → torrent → second node | P0/P1 |
+| **M2. Local inference** | Reliable `llama-server`/`openai`, honest `demo` | Real tokens, streaming, Stop, errors, metrics | P1 |
+| **M3. Distributed inference** | Real layer forward | Tokenizer + embeddings + LM head + sampler + RPC | P1 |
+| **M4. Interface and UX** | Complete, clear, localised UI | Definition of Done §1.2 | P1 |
+| **M5. Trust and credits** | Honest limits and robustness | No false promises; critical flows covered | P2 |
+| **M6. Release and CI** | Reproducible build and checks | CI, portable build, installer, release notes | P2 |
+
+---
+
+## 4. Tasks by milestone
+
+> Format: `ID · P · task → acceptance criterion (files)`.
+> Status is ⬜ by default unless stated otherwise.
+
+### M0. Stabilisation (P0)
+
+| ID | P | Task and acceptance criterion | Files |
+|---|---|---|---|
+| FIX-01 | P0 | Import `FileInfo`; URL import no longer raises `NameError` | `torr_ai/app/service.py` |
+| FIX-02 | P0 | Replace the bencode import with `torr_ai.swarm.bep19`; `.torrent` is built | `torr_ai/app/service.py`, `torr_ai/swarm/bep19.py` |
+| FIX-03 | P0 | Sign the manifest after `infohash`; `verify_manifest()` passes | `torr_ai/app/service.py`, `torr_ai/trust/signing.py` |
+| FIX-04 | P0 | One torrent/manifest layout; libtorrent does not reset progress; integration test | `service.py`, `pack/bundle.py`, `swarm/backend.py`, `tests/` |
+| FIX-05 | P0 | Import `Path`; `llama-server` passes `ensure()` with a fake binary | `torr_ai/inference/adapters.py`, `tests/` |
+| FIX-06 | P0 | Remove all `?????`; strings are readable in the UI and logs | `service.py`, `swarm/backend.py` |
+| FIX-07 | P0 | URL import uses `parse_gguf_layers()` for `.gguf`; fallback is logged | `service.py`, `storage/cache.py` |
+| FIX-08 | P0 | Tests: URL import (local HTTP), llama-server, no mojibake | `tests/test_all.py` or a new module |
+| FIX-09 | P0 | `python -m compileall torr_ai` and static checks find no undefined names | CI/`tools/` |
+
+### M1. Model lifecycle (P0/P1)
+
+| ID | P | Task and acceptance criterion | Files |
+|---|---|---|---|
+| MODEL-01 | P0 | Import wizard: `.gguf` file, `.torrent`, magnet, URL; one validation path | `ui/dialogs.py`, `app/service.py` |
+| MODEL-02 | P1 | Hugging Face import: normalise `blob`/`resolve` URLs, name, license, size | `pack/fetch.py`, `service.py` |
+| MODEL-03 | P1 | Layer map from GGUF tensors; quantisation and size checked | `storage/cache.py`, `inference/gguf.py` |
+| MODEL-04 | P0 | Layout: `release_id/model/<name>` is the single source of truth for manifest, torrent and `save_path` | `core/models.py`, `pack/bundle.py`, `swarm/backend.py` |
+| MODEL-05 | P1 | Healing: resume after restart, piece checks, "partial/healing" status | `service.py`, `swarm/`, `ui/details_panel.py` |
+| MODEL-06 | P1 | Verify/recheck: SHA-256 of files, pieces and layers; UI report | `trust/signing.py`, `ui/` |
+| MODEL-07 | P1 | Seeding: consent, license, hardlink/read-only, upload limit | `service.py`, `core/rules.py` |
+| MODEL-08 | P1 | Catalog: dedupe by infohash, import/export `manifest.json` | `app/catalog.py` |
+| MODEL-09 | P2 | Piece size and layer count with model-aware recommendations | `storage/cache.py`, `ui/dialogs.py` |
+| MODEL-10 | P2 | Remove a release with confirmation and cache/history cleanup | `service.py`, `app/state.py`, `ui/` |
+
+### M2. Local inference (P1)
+
+| ID | P | Task and acceptance criterion | Files |
+|---|---|---|---|
+| INFER-01 | P1 | `llama-server`: start, health check, port, args, stop, logs | `inference/adapters.py` |
+| INFER-02 | P1 | `llama-server`: crash/timeout → clear error, optional auto-restart | `inference/adapters.py`, `ui/` |
+| INFER-03 | P1 | `openai`: self-loop guard, timeouts, retry, model list, modalities | `inference/adapters.py` |
+| INFER-04 | P1 | `demo`: explicit "diagnostic" label, never passed off as a real answer | `inference/adapters.py`, `ui/chat_view.py` |
+| INFER-05 | P1 | Streaming: Stop, cancel, final chunk, first-token and tok/s metrics | `gateway.py`, `api.py`, `chat_view.py` |
+| INFER-06 | P1 | Errors: one format, code, hint, "Retry" button | `inference/`, `ui/` |
+| INFER-07 | P1 | GGUF kernel: supported quants, mmap, careful logged fallback | `inference/gguf.py`, `node.py` |
+| INFER-08 | P2 | GPU layer offload by VRAM (when a backend is available) | `inference/`, `core/autoconfig.py` |
+| INFER-09 | P2 | Multimodality: image/audio for OpenAI mode, size limits | `core/multimodal.py`, `inference/adapters.py` |
+
+### M3. Distributed inference (P1)
+
+Target path: pipeline parallelism over layer ranges. The coordinator owns the tokenizer,
+embeddings, LM head and sampler; nodes apply their layer ranges and return activations and
+the updated KV. The demo imitation stays only in `demo` and is never disguised as a real answer.
+
+| ID | P | Task and acceptance criterion | Files |
+|---|---|---|---|
+| DIST-01 | P1 | Load the tokenizer from GGUF (vocab, merges, special tokens), encode/decode | `inference/tokenizer.py` (new) |
+| DIST-02 | P1 | Embeddings and LM head from GGUF; size and quant checks | `inference/gguf.py`, `node.py` |
+| DIST-03 | P1 | Sampler: temperature, top-p, top-k, repetition penalty, seed, stop | `inference/sampler.py` (new) |
+| DIST-04 | P1 | Real forward over layer ranges, token streaming | `inference/adapters.py`, `node.py`, `planner.py` |
+| DIST-05 | P1 | KV cache on the range owner, sliding window, SHA-256 checks | `inference/node.py` |
+| DIST-06 | P1 | RPC: TLS+HMAC, timeouts, cancel, retry, hop limits R10/R16 | `inference/node.py`, `tls.py` |
+| DIST-07 | P1 | Correctness test: fixed seed and a llama.cpp reference on a small model | `tests/` |
+| DIST-08 | P1 | UI honestly shows "real/demo" mode and the fallback reason | `ui/chat_view.py`, `ui/details_panel.py` |
+| DIST-09 | P2 | Q2_K/Q3_K/IQ/TQ support or a clear refusal message | `inference/gguf.py` |
+| DIST-10 | P2 | Benchmark: tok/s, RTT, loss, route rebuilds | `tests/`, `ui/statistics_view.py` |
+
+### M4. Interface and UX (P1)
+
+| ID | P | Task and acceptance criterion | Files |
+|---|---|---|---|
+| UI-01 | P1 | RU/EN localisation without restart; all strings via a dictionary | `ui/`, new `ui/i18n.py` |
+| UI-02 | P1 | Import wizard: steps, progress, speed, ETA, pause, cancel, retry | `ui/dialogs.py`, `service.py` |
+| UI-03 | P1 | Release table: search, filters, sorting, column choice, context menu | `ui/torrents_view.py` |
+| UI-04 | P1 | Details: real data, empty states, "open folder", "recheck" | `ui/details_panel.py` |
+| UI-05 | P1 | Chat: readiness, error banners, retry, edit, drag&drop | `ui/chat_view.py` |
+| UI-06 | P1 | Settings: groups, search, validation, reset, import/export | `ui/settings_view.py` |
+| UI-07 | P1 | Orchestrator: filters, route explanation, clone actions | `ui/orchestrator_view.py` |
+| UI-08 | P1 | Onboarding: resources, consent, folder, network, what will be downloaded | `ui/app.py`, `ui/dialogs.py` |
+| UI-09 | P1 | Accessibility: keyboard, focus, labels, contrast, scaling | `ui/` |
+| UI-10 | P1 | Light/dark/system theme | `ui/theme.py` |
+| UI-11 | P1 | Toasts and error centre | `ui/main_window.py`, new component |
+| UI-12 | P2 | Statistics: charts, CSV export | `ui/statistics_view.py` |
+| UI-13 | P2 | Log: levels, filter, copy, save | `ui/main_window.py` |
+| UI-14 | P2 | Narrow window and high DPI without clipping | `ui/` |
+
+### M5. Trust and credits (P2)
+
+| ID | P | Task and acceptance criterion | Files |
+|---|---|---|---|
+| TRUST-01 | P2 | Document the limits of R12–R33: gossip, not Byzantine consensus | `docs/RULES.*.md` |
+| TRUST-02 | P2 | Export/import credits and reputation with signature checks | `trust/` |
+| TRUST-03 | P2 | Licenses and takedown: explicit NC/gated labels, decision log | `core/rules.py`, `ui/` |
+| TRUST-04 | P3 | Research CAS/catalog consensus | `docs/`, `swarm/dht.py` |
+
+### M6. Release, CI and documentation (P2)
+
+| ID | P | Task and acceptance criterion | Files |
+|---|---|---|---|
+| OPS-01 | P1 | GitHub Actions: docs, unit, UI smoke, simulation, Windows | `.github/workflows/` |
+| OPS-02 | P1 | Mandatory `python -m compileall torr_ai` and a mojibake check | CI/`tools/` |
+| OPS-03 | P2 | Portable build (PyInstaller) and a Windows installer | `tools/`, `docs/` |
+| OPS-04 | P2 | Versioning and release notes | `CHANGELOG.md`, `docs/` |
+| OPS-05 | P2 | Benchmarks for import, download and inference | `tests/`, `docs/` |
+| OPS-06 | P2 | OpenAPI schema for the local API | `inference/api.py`, `docs/` |
+
+---
+
+## 5. Interface specification (UI/UX)
+
+### 5.1. Principles
+
+1. **Honesty.** The user always sees what is real and what is demo/imitation.
+2. **Reversibility.** Every long action can be stopped; deletion requires confirmation.
+3. **Predictability.** The same state looks and is named the same way.
+4. **Progress.** A long operation shows the stage, percentage, speed and ETA.
+5. **Accessibility.** Keyboard control, readable contrast, scalable fonts.
+6. **Bilingual.** RU/EN switch live; text is never clipped.
+
+### 5.2. Information architecture
+
+```text
+Main window
+├── Menu: File · Edit · View · Network · Tools · Help
+├── Toolbar: Add · Import by URL · Pause · Stop · Recheck · Nodes · Settings
+├── Release list (table + search + filters)
+├── Details panel (tabs)
+│   ├── General
+│   ├── Layers
+│   ├── Files
+│   ├── Peers
+│   ├── Trackers
+│   ├── Speed
+│   ├── RAM + HDD
+│   ├── Inference
+│   └── Orchestrator
+├── Bottom panel: Chat · Statistics · Log
+└── Status bar: network · speed · tokens · balance · version
+```
+
+### 5.3. Screens and states
+
+#### Onboarding
+
+- What TorrAi does, what data is stored and where.
+- Resources: CPU, GPU/VRAM, RAM, disk, network.
+- Storage folder and quota; an "Edit" button.
+- Network: LAN + DHT + web-seeds (default), no manual mode selection.
+- Mandatory consent; "Continue" is disabled without it.
+- "More details" expands the explanation without blocking the main path.
+
+#### Main window
+
+- Empty state: "No releases" + "Add model" + "Demo model".
+- Loading: skeleton/progress, never a blank screen.
+- Error: banner with text, code and a "Retry" button.
+
+#### Release list
+
+- Columns: name, status, progress, size, downloaded, uploaded, ↓/↑ speed, peers, seeds,
+  rating, license, mode, updated.
+- Search by name/ID, filters by status/license/mode.
+- Sort by any column; layout is saved.
+- Context menu: open, pause, recheck, heal, publish, delete.
+- Bulk actions for selected rows.
+- Badges: "demo", "partial", "quarantine", "verified", "seeding".
+
+#### Release details
+
+- "General": signature, hashes, infohash, license, source, action buttons.
+- "Layers": virtual grid, per-layer status, copy SHA-256.
+- "Files": paths, sizes, hashes, "open folder".
+- "Peers": address, client, progress, speed, reputation, country (if available).
+- "Trackers": URL, status, error, manual refresh.
+- "Speed": ↓/↑ chart over time.
+- "RAM + HDD": two progress bars, RAM volatility warning, tokens.
+- "Inference": mode, model, readiness, first token, tok/s, queue.
+- "Orchestrator": clones, ping, queue, load, model share, selection reason.
+
+#### Import wizard
+
+1. Source: file, `.torrent`, magnet, URL, Hugging Face.
+2. Validation: size, quantisation, license, free space.
+3. Plan: folder, pieces, layers, partial download.
+4. Download: progress, speed, ETA, pause/resume, cancel, retry.
+5. Verify: SHA-256, signature, report.
+6. Done: "Open in chat", "Publish", "Show in list".
+
+#### Chat
+
+- Left column: sessions and models; search, rename, delete with confirmation.
+- Centre: dialogue, streaming output, Stop, retry, edit the last message.
+- Right column: parameters (Auto/manual), metrics, layer route.
+- Attachments: drag&drop, preview, size limit, clear error.
+- Banners: "model not ready", "demo mode", "node connection lost", "stopped".
+- Export `.md` and copy the answer.
+
+#### Settings
+
+- Groups: General, Storage, Network, Inference, Trust, API, Appearance, Advanced.
+- Search across settings.
+- Inline validation: path, port, URL, number, range.
+- "Apply" and "Reset group"; a restart warning when needed.
+- Import/export settings without secrets.
+
+#### Orchestrator
+
+- Live table: node, clones, disk/RAM/VRAM, ping, queue, load, model share.
+- Filters by layer/node/state.
+- Route explanation: why this node was chosen, why a reroute happened.
+- Actions: enable/disable a node, pin, replicate a layer.
+
+#### Statistics and log
+
+- Statistics: downloaded/uploaded, tokens, credits, successful/failed nodes, CSV export.
+- Log: levels, filter, search, copy, save, auto-scroll with pause.
+
+### 5.4. Feedback and states
+
+| State | Requirement |
+|---|---|
+| Empty | Explanation + primary action |
+| Loading | Progress/skeleton, UI never freezes |
+| Success | Short toast + data refresh |
+| Error | What happened, why, what to do, "Retry"/"Details" |
+| Offline | Clear status, local features still available |
+| Quarantine | Red badge, Run disabled, reason visible |
+
+### 5.5. Accessibility
+
+- Full keyboard navigation, visible focus, logical Tab order.
+- `accessibleName`/`accessibleDescription` for icons and tables.
+- Contrast at least WCAG AA; never rely on colour alone.
+- Font scaling and high DPI without clipping; a sensible minimum window size.
+- Respect the system reduced-motion setting.
+
+### 5.6. Localisation
+
+- All strings go through `ui/i18n.py`; no literals in widgets.
+- RU/EN switch without restart; the selected language is persisted.
+- Plurals and number/date/size formatting via locale.
+- Documentation and UI share one terminology (layer, piece, release, seeding).
+
+### 5.7. Visual system
+
+- Dark theme by default; light and system themes optional.
+- Consistent spacing, radii, typography and icons.
+- Colour tokens for success, warning, error and information.
+- Charts and progress bars readable in both themes.
+
+---
+
+## 6. Testing and CI
+
+### 6.1. Levels
+
+| Level | What it checks | Command |
+|---|---|---|
+| Unit | models, rules, signatures, pieces, planner | `python -m unittest discover -s tests -v` |
+| Integration | URL import, torrent layout, libtorrent, healing | `tests/` + a local HTTP server |
+| UI smoke | window start, tabs, chat do not crash | `python tests/smoke_ui.py` |
+| Simulation | end-to-end process scenarios | `$env:PYTHONPATH='.'; python tests/simulate_process.py` |
+| Docs | links, fences, required files, RU/EN | `python tools/check_docs.py` |
+| Static | `compileall`, undefined names, mojibake | CI |
+| E2E (P2) | two nodes: import → seed → download → chat | separate scenario |
+
+### 6.2. Mandatory regressions
+
+- URL import: `FileInfo`, bencode, signing order, layout, progress.
+- `llama-server`: `ensure()` with a fake binary and without a path.
+- No `?????` in sources or UI strings.
+- Tokenizer/sampler: fixed seed, reference tokens.
+- API: SSE, cancellation, error codes.
+
+### 6.3. CI
+
+- GitHub Actions: Windows (primary) and Linux (docs/unit where possible).
+- Steps: install → compileall → docs → unit → smoke → simulation.
+- pip cache; failure logs as artifacts.
+- No merge on red CI.
+
+---
+
+## 7. Risks and mitigations
+
+| Risk | Likelihood | Impact | Mitigation |
+|---|---|---|---|
+| Real weights cannot live in the repository | High | Medium | Download/import, demo without weights, licenses |
+| libtorrent is unavailable on a machine | Medium | High | Simulation + explicit status, optional integration tests |
+| Distributed forward is harder than it looks | High | High | Tokenizer/sampler first, llama.cpp reference, a small model |
+| NAT/firewall blocks DHT/LAN | Medium | Medium | LAN fallback, web-seeds, clear errors |
+| Different GPUs/quants | High | Medium | Support a subset, clear refusal, fallback |
+| RPC security | Medium | High | TLS+HMAC, SHA-256, limits, no public RPC |
+| UI scope creep | High | Medium | Priorities, Definition of Done, staged delivery |
+| Mojibake returns | Medium | Low | Static check in CI |
+
+---
+
+## 8. First sprint (2 weeks)
+
+Goal: close M0 and prepare M1.
+
+| Day | Work | Result |
+|---|---|---|
+| 1–2 | FIX-01…FIX-03, FIX-05 | URL import and `llama-server` no longer crash |
+| 3–4 | FIX-04 + integration test | libtorrent sees the correct layout |
+| 5 | FIX-06, FIX-09 | No mojibake or undefined names |
+| 6–7 | FIX-07, FIX-08 | Real layer map + regressions |
+| 8–9 | MODEL-01, MODEL-04 | Import wizard and one layout |
+| 10 | UI-02 (draft) | Progress/pause/cancel in the wizard |
+| 11 | OPS-01, OPS-02 | CI with docs/unit/compileall |
+| 12 | Update the plan and docs | Statuses, CHANGELOG, RU/EN |
+
+Sprint exit criterion: all P0 closed, tests and CI green, the import wizard works for a
+file and a URL on a real model.
+
+---
+
+## 9. Agent responsibilities (rule W7)
+
+1. Read `docs/PLAN.en.md` and `docs/PLAN.md` before starting work.
+2. Pick the highest-priority task; do not start P1 while P0 is open.
+3. Confirm the task exists in the plan; if not, add it with an ID and criteria first.
+4. Implement the task, meet the acceptance criteria, add/update tests.
+5. Update the task status and, if needed, the plan in the same commit.
+6. Update the RU/EN documentation (W1), including `docs/PLAN.*.md`.
+7. Run `python tools/check_docs.py` and the relevant tests (W6).
+8. Make an atomic `feat|fix|docs|test|refactor|chore: ... (ID)` commit and push to `origin/main` (W2/W3).
+9. Never hide a failure: if blocked, set ⛔ and state the reason.
+10. Do not weaken R1–R33 and never present a demo/imitation as a real result.
+
+---
+
+## 10. Plan change log
+
+| Version | Date | Change |
+|---|---|---|
+| 1.0 | 2026-12-09 | First version: audit, M0–M6, UI specification, W7 |
