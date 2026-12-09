@@ -3,7 +3,7 @@
 > 🌐 **Язык / Language:** **Русский** · [English](PLAN.en.md) · [Правила](RULES.md) · [Архитектура](ARCHITECTURE.ru.md) · [Подробно](README.ru.md)
 
 **Статус:** живой документ. Обновляется в том же коммите, что и код (правило W7).
-**Версия плана:** 1.15 · 2026-12-10
+**Версия плана:** 1.16 · 2026-12-10
 **Цель:** довести TorrAi от сквозного демо-прототипа до полностью рабочего
 локального и распределённого прототипа с понятным, предсказуемым интерфейсом.
 
@@ -206,7 +206,7 @@
 
 | ID | P | Задача и критерий приёмки | Файлы |
 |---|---|---|---|
-| DIST-01 | P1 | Загрузка токенизатора из GGUF (vocab, merges, special tokens), encode/decode | `inference/tokenizer.py` (новый) |
+| DIST-01 | P1 | ✅ Загрузка токенизатора из GGUF (`GgufTokenizer.from_gguf`: vocab, merges, scores, special/bos/eos/unk), byte-level BPE encode/decode с llama-претокенизацией, SentencePiece fallback без merges, `tokenizer_for_model` | `inference/tokenizer.py` (новый), `inference/gguf.py`, `tests/` |
 | DIST-02 | P1 | Эмбеддинги и LM-head из GGUF; проверка размеров и квантов | `inference/gguf.py`, `node.py` |
 | DIST-03 | P1 | Сэмплер: temperature, top-p, top-k, repetition penalty, seed, stop | `inference/sampler.py` (новый) |
 | DIST-04 | P1 | Реальный forward по диапазонам слоёв, стриминг токенов | `inference/adapters.py`, `node.py`, `planner.py` |
@@ -503,3 +503,4 @@
 | 1.13 | 2026-12-10 | INFER-05 ✅: отмена стриминга всегда с финальным чанком и метриками; тесты `StreamingCancelTests` |
 | 1.14 | 2026-12-10 | INFER-06 ✅: единый формат ошибок с кодами, кнопка «Повторить» в чате, error в SSE; тесты `UnifiedErrorTests` |
 | 1.15 | 2026-12-10 | INFER-07 ✅: mmap-чтение тензоров, строгий dtype-гейт в `supports()`, warning при stub-fallback; тесты `GgufKernelFallbackTests` |
+| 1.16 | 2026-12-10 | DIST-01 ✅: токенизатор из GGUF (BPE + SentencePiece fallback, encode/decode, specials); тесты `GgufTokenizerTests` |

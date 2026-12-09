@@ -14,6 +14,9 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- GGUF tokenizer (DIST-01): new `inference/tokenizer.py` loads vocab/merges/scores
+  and special tokens from GGUF metadata, with byte-level BPE encode/decode and a
+  SentencePiece fallback. Covered by `GgufTokenizerTests`.
 - GGUF kernel hardening (INFER-07): per-call mmap tensor reads, strict supported-
   dtype gating in `supports()`, and logged warnings when falling back to the stub
   transform instead of silently swallowing kernel load failures.

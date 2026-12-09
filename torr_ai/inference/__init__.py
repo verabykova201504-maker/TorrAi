@@ -2,6 +2,7 @@ from .adapters import DemoAdapter, GenerationChunk, OpenAICompatAdapter, Runtime
 from .planner import InferencePlan, build_plan
 from .gateway import ChatGateway, GenerationHandle
 from .gguf import GGUFLayerKernel, GgufFile
+from .tokenizer import GgufTokenizer, tokenizer_for_model
 from .node import (
     LayerNodeServer,
     LayerSource,
@@ -16,6 +17,8 @@ from .node import (
 __all__ = [
     "GGUFLayerKernel",
     "GgufFile",
+    "GgufTokenizer",
+    "tokenizer_for_model",
     "LayerNodeServer",
     "LayerSource",
     "NodeUnavailable",

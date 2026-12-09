@@ -7087,6 +7087,92 @@ class GgufKernelFallbackTests(unittest.TestCase):
             self.assertTrue(any("falling back" in line for line in logs.output))
 
 
+class GgufTokenizerTests(unittest.TestCase):
+    """DIST-01: токенизатор из GGUF (vocab/merges/specials, BPE и SentencePiece)."""
+
+    TOKENS = ["<|begin_of_text|>", "h", "e", "l", "o", "he", "lo", "<|end_of_text|>"]
+    MERGES = ["h e", "l o"]
+
+    def _write_tokenizer_gguf(self, path: Path) -> None:
+        from torr_ai.storage.cache import gguf_data_offset
+
+        def w_string(value: str) -> bytes:
+            encoded = value.encode("utf-8")
+            return struct.pack("<Q", len(encoded)) + encoded
+
+        def kv_string(key: str, value: str) -> bytes:
+            return w_string(key) + struct.pack("<I", 8) + w_string(value)
+
+        def kv_uint(key: str, value: int) -> bytes:
+            return w_string(key) + struct.pack("<I", 4) + struct.pack("<I", value)
+
+        def kv_str_array(key: str, values: list[str]) -> bytes:
+            out = w_string(key) + struct.pack("<I", 9) + struct.pack("<I", 8) + struct.pack("<Q", len(values))
+            for value in values:
+                out += w_string(value)
+            return out
+
+        entries = [
+            kv_string("tokenizer.ggml.model", "gpt2"),
+            kv_str_array("tokenizer.ggml.tokens", self.TOKENS),
+            kv_str_array("tokenizer.ggml.merges", self.MERGES),
+            kv_uint("tokenizer.ggml.bos_token_id", 0),
+            kv_uint("tokenizer.ggml.eos_token_id", 7),
+        ]
+        header = bytearray(
+            b"GGUF" + struct.pack("<I", 3) + struct.pack("<QQ", 1, len(entries))
+        )
+        for entry in entries:
+            header.extend(entry)
+        name = b"tok_embeddings.weight"
+        header.extend(struct.pack("<Q", len(name)) + name)
+        header.extend(struct.pack("<I", 1) + struct.pack("<Q", 1))
+        header.extend(struct.pack("<I", 0) + struct.pack("<Q", 0))
+        header.extend(b"\0" * (gguf_data_offset(len(header)) - len(header)))
+        path.write_bytes(bytes(header) + struct.pack("<f", 0.0))
+
+    def test_bpe_encode_decode_and_specials(self) -> None:
+        from torr_ai.inference.tokenizer import GgufTokenizer
+
+        tok = GgufTokenizer(self.TOKENS, merges=self.MERGES, bos_id=0, eos_id=7)
+        ids = tok.encode("hello")
+        self.assertEqual(ids, [5, 3, 6])  # he + l + lo по рангам merges
+        self.assertEqual(tok.decode(ids), "hello")
+        with_special = tok.encode("hello<|end_of_text|>")
+        self.assertEqual(with_special[-1], 7)
+        self.assertEqual(tok.decode(with_special), "hello")
+        self.assertEqual(tok.decode(with_special, skip_special=False), "hello<|end_of_text|>")
+
+    def test_sentencepiece_fallback_encode_decode(self) -> None:
+        from torr_ai.inference.tokenizer import GgufTokenizer
+
+        tok = GgufTokenizer(
+            ["<unk>", "<s>", "▁hello", "▁world"],
+            scores=[0.0, 0.0, -1.0, -2.0],
+            unk_id=0,
+            bos_id=1,
+        )
+        ids = tok.encode("hello world")
+        self.assertEqual(ids, [2, 3])
+        self.assertEqual(tok.decode(ids), "hello world")
+        self.assertEqual(tok.encode("hello", add_bos=True), [1, 2])
+
+    def test_from_gguf_reads_vocab_merges_and_specials(self) -> None:
+        from torr_ai.inference.tokenizer import GgufTokenizer, tokenizer_for_model
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "tiny-tokenizer.gguf"
+            self._write_tokenizer_gguf(path)
+            tok = GgufTokenizer.from_gguf(path)
+            self.assertEqual(tok.vocab_size, len(self.TOKENS))
+            self.assertEqual(tok.model, "gpt2")
+            self.assertEqual(tok.bos_id, 0)
+            self.assertEqual(tok.eos_id, 7)
+            self.assertEqual(tok.decode(tok.encode("hello")), "hello")
+            self.assertIsNotNone(tokenizer_for_model(path))
+            self.assertIsNone(tokenizer_for_model(Path(tmp) / "absent.gguf"))
+
+
 if __name__ == "__main__":
     unittest.main()
 
