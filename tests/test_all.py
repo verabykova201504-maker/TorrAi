@@ -7955,6 +7955,49 @@ class TorrentFilterTests(unittest.TestCase):
         self.assertLess(torrent_sort_key(big, 0), torrent_sort_key(small, 0))
 
 
+class SettingsExchangeTests(unittest.TestCase):
+    """UI-06: экспорт без секретов, импорт с сохранением секретов, валидация путей."""
+
+    def test_export_excludes_secrets(self) -> None:
+        from torr_ai.ui.settings_view import export_settings_dict
+
+        settings = Settings(mesh_secret="top-secret", quota_gb=42)
+        exported = export_settings_dict(settings)
+        self.assertNotIn("mesh_secret", exported)
+        self.assertEqual(exported["quota_gb"], 42)
+
+    def test_import_preserves_secret_and_ignores_unknown(self) -> None:
+        from torr_ai.ui.settings_view import import_settings_dict
+
+        base = Settings(mesh_secret="keep-me", quota_gb=1)
+        imported = import_settings_dict(
+            {"quota_gb": 99, "mesh_secret": "hacked", "no_such_field": 1}, base
+        )
+        self.assertEqual(imported.mesh_secret, "keep-me")
+        self.assertEqual(imported.quota_gb, 99)
+
+    def test_import_rejects_non_object(self) -> None:
+        from torr_ai.ui.settings_view import import_settings_dict
+
+        with self.assertRaises(ValueError):
+            import_settings_dict(["not", "a", "dict"], Settings())
+
+    def test_validate_settings_paths(self) -> None:
+        from torr_ai.ui.settings_view import validate_settings_paths
+
+        with tempfile.TemporaryDirectory() as tmp:
+            file_path = Path(tmp) / "a-file"
+            file_path.write_bytes(b"x")
+            problems = validate_settings_paths(
+                str(Path(tmp) / "missing-server"),
+                str(file_path),
+                tmp,
+                "ftp://bad.example/x, https://ok.example/m.gguf",
+            )
+            self.assertEqual(len(problems), 3)
+            self.assertEqual(validate_settings_paths("", "", "", "https://ok.example/x"), [])
+
+
 if __name__ == "__main__":
     unittest.main()
 

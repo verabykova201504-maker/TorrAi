@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.32 · 2026-12-10
+**Plan version:** 1.33 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -226,7 +226,7 @@ the updated KV. The demo imitation stays only in `demo` and is never disguised a
 | UI-03 | P1 | ✅ Release table: search by name/ID/license/infohash, status filter, sorting on any column (numeric keys), column visibility choice, context menu (chat/pause/resume/verify/seed/publish/open folder/copy magnet and ID/delete) | `ui/torrents_view.py`, `tests/` |
 | UI-04 | P1 | Details: real data, empty states, "open folder", "recheck" | `ui/details_panel.py` |
 | UI-05 | P1 | Chat: readiness, error banners, retry, edit, drag&drop | `ui/chat_view.py` |
-| UI-06 | P1 | Settings: groups, search, validation, reset, import/export | `ui/settings_view.py` |
+| UI-06 | P1 | ✅ Settings: groups (existing), search over labelled rows (hides non-matching form rows), save-time validation (llama-server path, HDD/SSD folders not files, web-seed URLs http(s) only), auto-reset (existing), JSON export/import without secrets (`mesh_secret` excluded and never overwritten by import, view tab rebuilt) | `ui/settings_view.py`, `tests/` |
 | UI-07 | P1 | Orchestrator: filters, route explanation, clone actions | `ui/orchestrator_view.py` |
 | UI-08 | P1 | Onboarding: resources, consent, folder, network, what will be downloaded | `ui/app.py`, `ui/dialogs.py` |
 | UI-09 | P1 | ✅ Accessibility: interface scale `Settings.ui_font_scale` (applied without restart), visible focus in stylesheet, accessibleName/Description for the torrent table, search, chat input and details/orchestrator/statistics tables (follow language), keyboard: Ctrl+1–6 tabs, Ctrl+F search, Delete remove, Esc stop; dark/light palette contrast ≥ WCAG AA (tested) | `ui/theme.py`, `ui/main_window.py`, `ui/torrents_view.py`, `ui/chat_view.py`, `core/models.py`, `tests/` |
@@ -520,3 +520,4 @@ file and a URL on a real model.
 | 1.30 | 2026-12-10 | UI-11 ✅: toasts and error centre with status-bar badge; `ToastLogTests` + smoke |
 | 1.31 | 2026-12-10 | UI-03 ✅: torrent table search/filter/sort/columns/context menu; `TorrentFilterTests` + smoke |
 | 1.32 | 2026-12-10 | UI-09 ✅: font scale, focus, accessible names, hotkeys, AA contrast; `ThemeTests` + smoke |
+| 1.33 | 2026-12-10 | UI-06 ✅: settings search, path/URL validation, secret-free import/export; `SettingsExchangeTests` + smoke |

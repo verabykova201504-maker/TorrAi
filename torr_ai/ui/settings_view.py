@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import json
+from dataclasses import fields as dataclass_fields
+from pathlib import Path
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -26,10 +30,56 @@ from ..core.autoconfig import (
     recommended,
     speed_limits,
 )
+from ..core.models import Settings
 from ..core.multimodal import CAPABILITY_MODES
 from ..core.rules import RULES
 from . import i18n
 from .theme import make_scroll_area
+
+SECRET_SETTINGS_KEYS = {"mesh_secret"}
+
+
+def export_settings_dict(settings: Settings) -> dict:
+    """UI-06: настройки для экспорта без секретов."""
+    return {
+        field.name: getattr(settings, field.name)
+        for field in dataclass_fields(Settings)
+        if field.name not in SECRET_SETTINGS_KEYS
+    }
+
+
+def import_settings_dict(data: object, base: Settings) -> Settings:
+    """UI-06: слить импортированный JSON поверх текущих настроек (секреты сохраняются)."""
+    if not isinstance(data, dict):
+        raise ValueError("settings file must contain a JSON object")
+    allowed = {field.name for field in dataclass_fields(Settings)} - SECRET_SETTINGS_KEYS
+    merged = export_settings_dict(base)
+    # Секреты в экспорт не попадают, но текущие значения обязаны сохраниться:
+    # без этого Settings(**merged) подставил бы дефолтный mesh_secret.
+    for key in SECRET_SETTINGS_KEYS:
+        merged[key] = getattr(base, key)
+    for key, value in data.items():
+        if key in allowed:
+            merged[key] = value
+    return Settings(**merged)
+
+
+def validate_settings_paths(
+    server_path: str, hdd_dir: str, ssd_dir: str, webseed_urls_text: str
+) -> list[str]:
+    """UI-06: проверка путей/URL перед сохранением; список проблем (пусто — ок)."""
+    problems: list[str] = []
+    server = str(server_path or "").strip()
+    if server and not Path(server).is_file():
+        problems.append(i18n.t("set.err_server_path", path=server))
+    for directory in (hdd_dir, ssd_dir):
+        value = str(directory or "").strip()
+        if value and Path(value).is_file():
+            problems.append(i18n.t("set.err_dir_is_file", path=value))
+    for url in (item.strip() for item in str(webseed_urls_text or "").split(",")):
+        if url and not url.lower().startswith(("http://", "https://")):
+            problems.append(i18n.t("set.err_webseed_url", url=url))
+    return problems
 
 
 
@@ -49,6 +99,7 @@ class SettingsView(QWidget):
 
         # UI-01: подписи/группы регистрируются для живой смены языка.
         self._form_labels: list[tuple] = []
+        self._search_rows: list[tuple] = []
         self._check_labels: list[tuple] = []
         self._combo_items: list[tuple] = []
         self._spin_suffixes: list[tuple] = []
@@ -507,6 +558,10 @@ class SettingsView(QWidget):
             check.toggled.connect(self._simple_changed)
         self._toggle_auto(self.chk_auto.isChecked())
 
+        self.search_edit = QLineEdit()
+        self.search_edit.setPlaceholderText(i18n.t("set.search_placeholder"))
+        self.search_edit.textChanged.connect(self._apply_settings_search)
+        outer.addWidget(self.search_edit)
         outer.addWidget(make_scroll_area(content), 1)
         footer = QHBoxLayout()
         footer.setContentsMargins(8, 8, 8, 8)
@@ -514,6 +569,12 @@ class SettingsView(QWidget):
         self.btn_reset = QPushButton(i18n.t("set.reset_auto"))
         self.btn_reset.clicked.connect(self._reset_auto)
         footer.addWidget(self.btn_reset)
+        self.btn_export_settings = QPushButton(i18n.t("set.export"))
+        self.btn_export_settings.clicked.connect(self.export_settings)
+        footer.addWidget(self.btn_export_settings)
+        self.btn_import_settings = QPushButton(i18n.t("set.import"))
+        self.btn_import_settings.clicked.connect(self.import_settings)
+        footer.addWidget(self.btn_import_settings)
         btn_save = QPushButton(i18n.t("set.save"))
         self.btn_save = btn_save
         btn_save.clicked.connect(self.save)
@@ -523,13 +584,24 @@ class SettingsView(QWidget):
 
     # ---------- простой режим ----------
     def _row(self, form: QFormLayout, key: str, widget) -> None:
-        """UI-01: строка формы с подписью из словаря (живая смена языка)."""
+        """UI-01/UI-06: строка формы с подписью из словаря (живая смена языка + поиск)."""
         form.addRow(i18n.t(key), widget)
-        label = form.itemAt(form.rowCount() - 1, QFormLayout.ItemRole.LabelRole).widget()
+        row_index = form.rowCount() - 1
+        label = form.itemAt(row_index, QFormLayout.ItemRole.LabelRole).widget()
         if label is not None:
             self._form_labels.append((label, key))
+        self._search_rows.append((form, row_index, key))
+
+    def _apply_settings_search(self, text: str) -> None:
+        """UI-06: показать только строки настроек, подходящие под запрос."""
+        needle = str(text or "").strip().lower()
+        for form, row_index, key in self._search_rows:
+            form.setRowVisible(row_index, not needle or needle in i18n.t(key).lower())
 
     def _retranslate(self) -> None:
+        if hasattr(self, "search_edit"):
+            self.search_edit.setPlaceholderText(i18n.t("set.search_placeholder"))
+            self._apply_settings_search(self.search_edit.text())
         for label, key in self._form_labels:
             label.setText(i18n.t(key))
         for checkbox, key in self._check_labels:
@@ -663,6 +735,61 @@ class SettingsView(QWidget):
         if path:
             field.setText(path)
 
+    def export_settings(self) -> None:
+        """UI-06: экспорт настроек в JSON без секретов."""
+        path, _ = QFileDialog.getSaveFileName(
+            self, i18n.t("set.export_title"), "torrai-settings.json", "JSON (*.json)"
+        )
+        if not path:
+            return
+        try:
+            Path(path).write_text(
+                json.dumps(
+                    export_settings_dict(self.service.settings),
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            QMessageBox.warning(self, i18n.t("set.error_title"), str(exc))
+            return
+        QMessageBox.information(self, i18n.t("set.auto_done_title"), i18n.t("set.export_done"))
+
+    def import_settings(self) -> None:
+        """UI-06: импорт настроек (секреты не перезаписываются), вкладка пересоздаётся."""
+        path, _ = QFileDialog.getOpenFileName(self, i18n.t("set.import_title"), "", "JSON (*.json)")
+        if not path:
+            return
+        try:
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
+            imported = import_settings_dict(data, self.service.settings)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            QMessageBox.warning(
+                self, i18n.t("set.error_title"), i18n.t("set.import_error", exc=exc)
+            )
+            return
+        for field in dataclass_fields(Settings):
+            setattr(self.service.settings, field.name, getattr(imported, field.name))
+        self.service.gateway.set_mode(self.service.settings.inference_mode)
+        self.service.set_upload_limit(self.service.settings.upload_limit_kbps)
+        i18n.set_language(self.service.settings.ui_language)
+        from .theme import apply_theme
+
+        apply_theme(self.service.settings.ui_theme, self.service.settings.ui_font_scale)
+        self.service.save_settings()
+        window = self.main_window
+        if window is not None and hasattr(window, "tabs"):
+            index = window.tabs.indexOf(self)
+            if index >= 0:
+                i18n.unsubscribe(self._retranslate)
+                fresh = SettingsView(self.service, window)
+                window.tabs.removeTab(index)
+                window.tabs.insertTab(index, fresh, i18n.t("tab.settings"))
+                window.settings = fresh
+                window.tabs.setCurrentWidget(fresh)
+        QMessageBox.information(self, i18n.t("set.auto_done_title"), i18n.t("set.import_done"))
+
     def save(self) -> None:
         s = self.service.settings
         if self.chk_auto.isChecked():
@@ -684,6 +811,15 @@ class SettingsView(QWidget):
                 i18n.t("set.auto_done_title"),
                 i18n.t("set.auto_done_body", summary=summary),
             )
+            return
+        problems = validate_settings_paths(
+            self.server_path.text(),
+            self.hdd_dir.text(),
+            self.ssd_dir.text(),
+            self.webseed_urls.text(),
+        )
+        if problems:
+            QMessageBox.warning(self, i18n.t("set.error_title"), "\n".join(problems))
             return
         s.simple_mode = False
         s.speed_profile = self.simple_speed.currentData() or "auto"

@@ -63,6 +63,15 @@ def main() -> int:
     _theme.apply_theme("dark")
     app.processEvents()
     assert window.torrents.table.accessibleName() == "Release table", window.torrents.table.accessibleName()
+    # UI-06: поиск по настройкам прячет неподходящие строки.
+    window.settings.chk_auto.setChecked(False)
+    app.processEvents()
+    window.settings.search_edit.setText("zzz-no-such-setting")
+    app.processEvents()
+    assert window.settings.listen.isHidden(), "unmatched settings row should hide"
+    window.settings.search_edit.clear()
+    app.processEvents()
+    assert not window.settings.listen.isHidden()
     # UI-11: тост ошибки + бейдж + центр ошибок.
     window.notify_error("SmokeTitle", "SmokeText")
     app.processEvents()
