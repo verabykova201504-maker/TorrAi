@@ -7253,6 +7253,66 @@ class GgufEmbeddingTests(unittest.TestCase):
             self.assertIsNone(result)
 
 
+class SamplerTests(unittest.TestCase):
+    """DIST-03: temperature/top-p/top-k/repetition penalty/seed/stop."""
+
+    def test_greedy_and_temperature_determinism(self) -> None:
+        from torr_ai.inference.sampler import SamplingParams, sample_token
+
+        logits = [0.1, 2.0, 0.5]
+        greedy = SamplingParams(temperature=0.0)
+        self.assertEqual(sample_token(logits, greedy, greedy.make_rng()), 1)
+        params = SamplingParams(temperature=0.7, seed=42)
+        first = [sample_token(logits, params, params.make_rng()) for _ in range(1)]
+        second = [sample_token(logits, params, params.make_rng()) for _ in range(1)]
+        self.assertEqual(first, second)
+        rng_a, rng_b = SamplingParams(seed=7).make_rng(), SamplingParams(seed=7).make_rng()
+        seq_a = [sample_token(logits, SamplingParams(seed=7), rng_a) for _ in range(5)]
+        seq_b = [sample_token(logits, SamplingParams(seed=7), rng_b) for _ in range(5)]
+        self.assertEqual(seq_a, seq_b)
+
+    def test_top_k_and_top_p_filter_tail(self) -> None:
+        import random
+
+        from torr_ai.inference.sampler import SamplingParams, filter_top_p, sample_token
+
+        logits = [3.0, 2.0, 1.0, 0.0]
+        top1 = SamplingParams(temperature=0.7, top_k=1, top_p=1.0, seed=1)
+        for seed in range(10):
+            self.assertEqual(sample_token(logits, top1, random.Random(seed)), 0)
+        probs = [0.7, 0.2, 0.07, 0.03]
+        self.assertEqual(filter_top_p(probs, 0.75), {0, 1})
+        self.assertEqual(filter_top_p(probs, 0.5), {0})
+
+    def test_repetition_penalty_flips_choice(self) -> None:
+        from torr_ai.inference.sampler import SamplingParams, apply_repetition_penalty, sample_token
+
+        logits = [2.0, 1.9]
+        penalised = apply_repetition_penalty(logits, [0], 2.0)
+        self.assertAlmostEqual(penalised[0], 1.0)
+        greedy = SamplingParams(temperature=0.0, repetition_penalty=2.0)
+        self.assertEqual(sample_token(logits, greedy, greedy.make_rng(), seen_ids=[0]), 1)
+        self.assertEqual(apply_repetition_penalty([-2.0], [0], 2.0), [-4.0])
+
+    def test_stop_truncation_and_partial_suffix(self) -> None:
+        from torr_ai.inference.sampler import partial_stop_suffix_len, truncate_at_stop
+
+        self.assertEqual(truncate_at_stop("hello STOP tail", ["STOP"]), "hello ")
+        self.assertEqual(truncate_at_stop("no stop here", ["STOP", "END"]), "no stop here")
+        self.assertEqual(partial_stop_suffix_len("abc ST", ["STOP"]), 2)
+        self.assertEqual(partial_stop_suffix_len("abc", ["STOP"]), 0)
+
+    def test_from_chat_params(self) -> None:
+        from torr_ai.core.models import ChatParams
+        from torr_ai.inference.sampler import SamplingParams
+
+        params = ChatParams(temperature=0.5, top_p=0.8, top_k=40, repetition_penalty=1.1, seed=123)
+        sampling = SamplingParams.from_chat_params(params)
+        self.assertEqual(sampling.top_k, 40)
+        self.assertAlmostEqual(sampling.repetition_penalty, 1.1)
+        self.assertEqual(sampling.seed, 123)
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -14,6 +14,9 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Token sampler (DIST-03): `inference/sampler.py` with temperature/top-k/top-p,
+  repetition penalty, seeded sampling and stop-string helpers; `ChatParams`
+  gains `top_k`, `repetition_penalty` and `stop`.
 - GGUF embeddings and LM head (DIST-02): `embedding_info` validation (shapes,
   dtypes, tied embeddings, vocab expectations), `embedding_vector`/`logits` on
   the layer kernel, and registration-time rejection of mismatched tensors.
