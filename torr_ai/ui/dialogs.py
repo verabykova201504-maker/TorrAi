@@ -1107,6 +1107,16 @@ class WelcomeDialog(QDialog):
         brief.setObjectName("hint")
         layout.addWidget(brief)
 
+        quota_row = QHBoxLayout()
+        quota_row.addWidget(QLabel(i18n.t("dlg.welcome.quota")))
+        self.quota_spin = QSpinBox()
+        self.quota_spin.setRange(1, 4096)
+        self.quota_spin.setValue(int(float(getattr(service.settings, "quota_gb", 200) or 200)))
+        self.quota_spin.setSuffix(i18n.t("dlg.gb_suffix"))
+        quota_row.addWidget(self.quota_spin)
+        quota_row.addStretch(1)
+        layout.addLayout(quota_row)
+
         buttons_row = QHBoxLayout()
         btn_more = QPushButton(i18n.t("dlg.welcome.more"))
         btn_more.clicked.connect(self.show_details)
@@ -1142,6 +1152,7 @@ class WelcomeDialog(QDialog):
         if not self.consent.isChecked():
             return
         settings = self.service.settings
+        settings.quota_gb = float(self.quota_spin.value())
         settings.onboarding_accepted = True
         settings.hybrid_network = True
         settings.remote_nodes_allowed = True

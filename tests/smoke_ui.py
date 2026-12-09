@@ -25,6 +25,7 @@ def main() -> int:
     ok_button = welcome.buttons.button(QDialogButtonBox.StandardButton.Ok)
     assert not ok_button.isEnabled(), "onboarding must require explicit consent"
     assert not welcome.agreed
+    assert welcome.quota_spin.value() >= 1
     welcome.consent.setChecked(True)
     assert ok_button.isEnabled()
     welcome.close()

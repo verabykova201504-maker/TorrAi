@@ -14,6 +14,8 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Onboarding quota (UI-08): first-launch dialog now lets the user pick the
+  model disk quota before consenting.
 - Orchestrator tools (UI-07): text filter over clone/peer/route lists,
   selected-route explanation, and per-layer replication from the UI
   (`ApplicationService.replicate_layer`).
