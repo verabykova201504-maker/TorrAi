@@ -407,6 +407,7 @@ class Settings:
     # переключение источников и перестроение маршрута выполняются автоматически.
     hybrid_network: bool = True
     onboarding_accepted: bool = False  # согласие на нагрузку ПК и хранение данных
+    ui_language: str = "ru"  # UI-01: ru | en, переключается без перезапуска
     speed_profile: str = "auto"  # auto | moderate | slow
     resource_profile: str = "auto"  # auto | low | high
     remote_nodes_allowed: bool = True  # инверсия ChatParams.local_only по умолчанию

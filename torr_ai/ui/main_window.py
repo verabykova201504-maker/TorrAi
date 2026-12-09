@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import __version__
+from . import i18n
 from .chat_view import ChatView
 from .orchestrator_view import OrchestratorView
 from .settings_view import RulesView, SettingsView
@@ -54,7 +55,7 @@ class MainWindow(QMainWindow):
     def __init__(self, service) -> None:
         super().__init__()
         self.service = service
-        self.setWindowTitle(f"TorrAi {__version__} — распределённые модели, BitTorrent-стиль")
+        self.setWindowTitle(i18n.t("window.title", version=__version__))
         fit_to_screen(self, 1360, 860)
         self.setMinimumSize(560, 360)
         self.setStyleSheet(STYLESHEET)
@@ -66,12 +67,12 @@ class MainWindow(QMainWindow):
         self.orchestrator = OrchestratorView(service)
         self.settings = SettingsView(service, self)
         self.rules = RulesView()
-        self.tabs.addTab(self.torrents, "Торренты")
-        self.tabs.addTab(self.chat, "Чат")
-        self.tabs.addTab(self.orchestrator, "Оркестратор")
-        self.tabs.addTab(self.stats, "Статистика")
-        self.tabs.addTab(self.settings, "Настройки")
-        self.tabs.addTab(self.rules, "Правила R1–R33")
+        self.tabs.addTab(self.torrents, i18n.t("tab.torrents"))
+        self.tabs.addTab(self.chat, i18n.t("tab.chat"))
+        self.tabs.addTab(self.orchestrator, i18n.t("tab.orchestrator"))
+        self.tabs.addTab(self.stats, i18n.t("tab.stats"))
+        self.tabs.addTab(self.settings, i18n.t("tab.settings"))
+        self.tabs.addTab(self.rules, i18n.t("tab.rules"))
         self.torrents.open_chat_requested.connect(self._goto_chat)
         self.tabs.currentChanged.connect(self._on_tab_changed)
         self.setCentralWidget(self.tabs)
@@ -83,7 +84,8 @@ class MainWindow(QMainWindow):
         self.log_view.setReadOnly(True)
         self.log_view.setMinimumHeight(70)
         self.log_view.setMaximumHeight(160)
-        dock = QDockWidget("Лог", self)
+        dock = QDockWidget(i18n.t("dock.log"), self)
+        self._dock = dock
         dock.setWidget(self.log_view)
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, dock)
 
@@ -95,27 +97,53 @@ class MainWindow(QMainWindow):
         self.timer.timeout.connect(self._tick)
         self.timer.start(200)
         self._ticks = 0
+        i18n.subscribe(self.retranslate)
+        self._tick()
+
+    def retranslate(self) -> None:
+        """UI-01: перерисовать строки главного окна при смене языка (без перезапуска)."""
+        self.setWindowTitle(i18n.t("window.title", version=__version__))
+        for widget, key in (
+            (self.torrents, "tab.torrents"),
+            (self.chat, "tab.chat"),
+            (self.orchestrator, "tab.orchestrator"),
+            (self.stats, "tab.stats"),
+            (self.settings, "tab.settings"),
+            (self.rules, "tab.rules"),
+        ):
+            index = self.tabs.indexOf(widget)
+            if index >= 0:
+                self.tabs.setTabText(index, i18n.t(key))
+        for action, key in (
+            (self._act_chat, "action.chat"),
+            (self._act_torrents, "action.torrents"),
+            (self._act_nodes, "action.nodes"),
+            (self._act_api, "action.api"),
+            (self._act_about, "action.about"),
+        ):
+            action.setText(i18n.t(key))
+        self._dock.setWindowTitle(i18n.t("dock.log"))
         self._tick()
 
     def _make_toolbar(self) -> None:
         bar = QToolBar("Главная")
         self.addToolBar(bar)
-        act_chat = QAction("💬 Чат", self)
-        act_chat.triggered.connect(lambda: self.tabs.setCurrentWidget(self.chat))
-        bar.addAction(act_chat)
-        act_torrents = QAction("📦 Торренты", self)
-        act_torrents.triggered.connect(lambda: self.tabs.setCurrentWidget(self.torrents))
-        bar.addAction(act_torrents)
+        self._act_chat = QAction(i18n.t("action.chat"), self)
+        self._act_chat.triggered.connect(lambda: self.tabs.setCurrentWidget(self.chat))
+        bar.addAction(self._act_chat)
+        self._act_torrents = QAction(i18n.t("action.torrents"), self)
+        self._act_torrents.triggered.connect(lambda: self.tabs.setCurrentWidget(self.torrents))
+        bar.addAction(self._act_torrents)
         bar.addSeparator()
-        act_nodes = QAction("🌐 Узлы слоёв", self)
-        act_nodes.triggered.connect(self._show_nodes)
-        bar.addAction(act_nodes)
-        act_api = QAction("API", self)
-        act_api.triggered.connect(self._show_api)
-        bar.addAction(act_api)
-        act_about = QAction("О программе", self)
-        act_about.triggered.connect(self._about)
-        bar.addAction(act_about)
+        self._act_nodes = QAction(i18n.t("action.nodes"), self)
+        self._act_nodes.triggered.connect(self._show_nodes)
+        bar.addAction(self._act_nodes)
+        self._act_api = QAction(i18n.t("action.api"), self)
+        self._act_api.triggered.connect(self._show_api)
+        bar.addAction(self._act_api)
+        self._act_about = QAction(i18n.t("action.about"), self)
+        self._act_about.triggered.connect(self._about)
+        bar.addAction(self._act_about)
 
     def _make_status(self) -> None:
         self.lbl_dht = ElidedLabel("DHT: —")
@@ -136,7 +164,7 @@ class MainWindow(QMainWindow):
             (self.lbl_api, 1),
         ):
             self.statusBar().addWidget(widget, stretch)
-        self.statusBar().showMessage("Готово")
+        self.statusBar().showMessage(i18n.t("status.ready"))
 
     def _tick(self) -> None:
         entries = self.service.entries
@@ -153,13 +181,18 @@ class MainWindow(QMainWindow):
         dl = sum(e.dl_speed for e in entries)
         ul = sum(e.ul_speed for e in entries)
         tokens = self.service.token_counters()
-        self.lbl_dht.setText(f"DHT: {sum(e.seeds for e in entries)} сидов · {sum(e.peers for e in entries)} пиров")
-        self.lbl_network.setText(f"Сеть: {self.service.network_mode}")
-        self.lbl_tokens.setText(
-            f"Запрошено из сети (токенов): {tokens['requested']} · "
-            f"Отдано в сеть (токенов): {tokens['served']}"
+        self.lbl_dht.setText(
+            i18n.t(
+                "status.dht",
+                seeds=sum(e.seeds for e in entries),
+                peers=sum(e.peers for e in entries),
+            )
         )
-        self.lbl_disk.setText(f"Свободно: {human_size(self.service.storage.free_bytes())}")
+        self.lbl_network.setText(i18n.t("status.network", mode=self.service.network_mode))
+        self.lbl_tokens.setText(
+            i18n.t("status.tokens", requested=tokens["requested"], served=tokens["served"])
+        )
+        self.lbl_disk.setText(i18n.t("status.free", size=human_size(self.service.storage.free_bytes())))
         self.lbl_speed.setText(f"↓ {human_speed(dl)}   ↑ {human_speed(ul)}")
 
     def _on_tab_changed(self, index: int) -> None:
@@ -211,5 +244,6 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self.timer.stop()
+        i18n.unsubscribe(self.retranslate)
         self.service.bus.unsubscribe("log", self.log_bridge.line.emit)
         super().closeEvent(event)

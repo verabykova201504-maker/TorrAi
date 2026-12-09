@@ -7759,6 +7759,57 @@ class RealForwardProbeTests(unittest.TestCase):
                 service.shutdown()
 
 
+class I18nTests(unittest.TestCase):
+    """UI-01: словарь RU/EN, fallback, подписка на смену языка."""
+
+    def tearDown(self) -> None:
+        from torr_ai.ui import i18n
+
+        i18n.set_language("ru")
+
+    def test_ru_default_and_en_switch(self) -> None:
+        from torr_ai.ui import i18n
+
+        i18n.set_language("ru")
+        self.assertEqual(i18n.t("tab.chat"), "Чат")
+        i18n.set_language("en")
+        self.assertEqual(i18n.t("tab.chat"), "Chat")
+        self.assertEqual(i18n.language(), "en")
+
+    def test_unknown_language_falls_back_to_ru(self) -> None:
+        from torr_ai.ui import i18n
+
+        i18n.set_language("de")
+        self.assertEqual(i18n.language(), "ru")
+        self.assertEqual(i18n.t("tab.torrents"), "Торренты")
+
+    def test_missing_key_and_format(self) -> None:
+        from torr_ai.ui import i18n
+
+        self.assertEqual(i18n.t("no.such.key"), "no.such.key")
+        i18n.set_language("en")
+        self.assertIn("1.0", i18n.t("window.title", version="1.0"))
+
+    def test_subscribers_notified_on_switch(self) -> None:
+        from torr_ai.ui import i18n
+
+        seen: list[str] = []
+
+        def callback() -> None:
+            seen.append(i18n.language())
+
+        i18n.subscribe(callback)
+        try:
+            i18n.set_language("en")
+            i18n.set_language("en")  # без изменений — без уведомления
+        finally:
+            i18n.unsubscribe(callback)
+        self.assertEqual(seen, ["en"])
+
+    def test_settings_default_language_ru(self) -> None:
+        self.assertEqual(Settings().ui_language, "ru")
+
+
 if __name__ == "__main__":
     unittest.main()
 

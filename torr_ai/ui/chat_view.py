@@ -38,6 +38,7 @@ from ..core.models import ChatParams, ModelStatus, TorrentEntry
 from ..core.multimodal import ChatAttachment, MediaKind, ModelCapabilities, load_attachment
 from ..inference.adapters import GenerationChunk
 from ..inference.planner import build_plan
+from . import i18n
 from .theme import make_scroll_area
 
 
@@ -92,6 +93,15 @@ class ChatView(QWidget):
         self.reload_models()
         self._load_params()
         self._render_messages()
+        from . import i18n as _i18n
+
+        def _retranslate_chat_buttons() -> None:
+            self.btn_send.setText(_i18n.t("chat.send"))
+            self.btn_stop.setText(_i18n.t("chat.stop"))
+            self.btn_retry.setText(_i18n.t("chat.retry"))
+
+        self._retranslate_chat_buttons = _retranslate_chat_buttons
+        _i18n.subscribe(_retranslate_chat_buttons)
 
     # ---------- panels ----------
     def _left_panel(self) -> QWidget:
@@ -174,17 +184,19 @@ class ChatView(QWidget):
         self.lbl_attach_hint.setObjectName("hint")
 
         row = QHBoxLayout()
-        self.btn_send = QPushButton("Отправить ▶")
+        from . import i18n as _i18n
+
+        self.btn_send = QPushButton(_i18n.t("chat.send"))
         self.btn_send.clicked.connect(self.send)
-        self.btn_stop = QPushButton("Stop")
+        self.btn_stop = QPushButton(_i18n.t("chat.stop"))
         self.btn_stop.setObjectName("danger")
         self.btn_stop.setEnabled(False)
         self.btn_stop.clicked.connect(self.stop)
-        self.btn_retry = QPushButton("↻ Повторить")
+        self.btn_retry = QPushButton(_i18n.t("chat.retry"))
         self.btn_retry.setEnabled(False)
         self.btn_retry.setToolTip("Повторно отправить последний запрос после ошибки")
         self.btn_retry.clicked.connect(self.retry)
-        self.lbl_state = QLabel("Готово")
+        self.lbl_state = QLabel(_i18n.t("status.ready"))
         row.addWidget(self.lbl_state, 1)
         row.addWidget(self.btn_retry)
         row.addWidget(self.btn_stop)
@@ -775,7 +787,7 @@ class ChatView(QWidget):
             self._bubble = None
             self.btn_send.setEnabled(True)
             self.btn_stop.setEnabled(False)
-            self.lbl_state.setText("Готово")
+            self.lbl_state.setText(i18n.t("status.ready"))
         self.service.gateway.delete_session(session_id)
         if is_current:
             remaining = self.service.gateway.sessions()
@@ -1009,7 +1021,9 @@ class ChatView(QWidget):
         self._add_bubble("user", prompt, attachments=attachments)
         self._bubble = self._add_bubble("assistant", "")
         self._answer = ""
-        self.lbl_state.setText("Генерация…")
+        from .i18n import t as _t
+
+        self.lbl_state.setText(_t("status.generating"))
         self.btn_send.setEnabled(False)
         self.btn_retry.setEnabled(False)
         self.btn_stop.setEnabled(True)
@@ -1043,7 +1057,9 @@ class ChatView(QWidget):
     def stop(self) -> None:
         if self.handle:
             self.handle.cancel()
-            self.lbl_state.setText("Остановлено")
+            from .i18n import t as _t
+
+            self.lbl_state.setText(_t("status.stopped"))
 
     def retry(self) -> None:
         """INFER-06: повторить последний запрос (промпт и вложения сохранены)."""
@@ -1086,7 +1102,7 @@ class ChatView(QWidget):
         self.btn_send.setEnabled(True)
         self.btn_stop.setEnabled(False)
         self.btn_retry.setEnabled(bool(getattr(chunk, "error", False)) and bool(self._last_prompt))
-        self.lbl_state.setText("Готово")
+        self.lbl_state.setText(i18n.t("status.ready"))
         self.reload_sessions()
         self._render_messages()
         self._bubble = None

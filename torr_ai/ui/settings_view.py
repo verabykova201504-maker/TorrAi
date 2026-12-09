@@ -266,6 +266,12 @@ class SettingsView(QWidget):
         self.mode = QComboBox()
         self.mode.addItems(["demo", "distributed", "openai", "llama-server"])
         self.mode.setCurrentText(s.inference_mode)
+        self.ui_language = QComboBox()
+        self.ui_language.addItem("Русский", "ru")
+        self.ui_language.addItem("English", "en")
+        lang_index = self.ui_language.findData(str(getattr(s, "ui_language", "ru") or "ru"))
+        if lang_index >= 0:
+            self.ui_language.setCurrentIndex(lang_index)
         self.base_url = QLineEdit(s.inference_base_url)
         self.runtime_timeout = QSpinBox()
         self.runtime_timeout.setRange(30, 3600)
@@ -319,6 +325,7 @@ class SettingsView(QWidget):
         self.remote_concurrency.setRange(1, 64)
         self.remote_concurrency.setValue(int(getattr(s, "max_remote_layer_concurrency", 4) or 4))
         form2.addRow("Режим:", self.mode)
+        form2.addRow("Язык интерфейса:", self.ui_language)
         form2.addRow("Base URL:", self.base_url)
         form2.addRow("Таймаут рантайма:", self.runtime_timeout)
         form2.addRow("Имя модели:", self.model_name)
@@ -609,6 +616,7 @@ class SettingsView(QWidget):
         s.dht_bootstrap_nodes = self.bootstrap.text().strip()
         s.mesh_secret = self.secret.text()
         s.inference_mode = self.mode.currentText()
+        s.ui_language = str(self.ui_language.currentData() or "ru")
         s.inference_base_url = self.base_url.text()
         s.runtime_request_timeout_ms = self.runtime_timeout.value() * 1000
         s.inference_model = self.model_name.text()
@@ -661,8 +669,11 @@ class SettingsView(QWidget):
         s.observer_key_source = self.observer_source.currentData() or "independent"
         self.service.gateway.set_mode(s.inference_mode)
         self.service.set_upload_limit(s.upload_limit_kbps)
+        from . import i18n as _i18n
+
+        _i18n.set_language(s.ui_language)
         self.service.save_settings()
-        QMessageBox.information(self, "Настройки", "Сохранено. Лимит upload применён сразу, некоторые изменения требуют перезапуска.")
+        QMessageBox.information(self, "Настройки", "Сохранено. Лимит upload и язык применены сразу, некоторые изменения требуют перезапуска.")
 
 
 class RulesView(QWidget):

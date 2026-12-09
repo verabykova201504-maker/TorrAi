@@ -32,6 +32,18 @@ def main() -> int:
     service.start()
     window = MainWindow(service)
     window.show()
+    # UI-01: смена языка главного окна и кнопок чата без перезапуска.
+    from torr_ai.ui import i18n as _i18n
+
+    assert window.tabs.tabText(0) == "Торренты"
+    _i18n.set_language("en")
+    app.processEvents()
+    assert window.tabs.tabText(0) == "Torrents", window.tabs.tabText(0)
+    assert window.chat.btn_send.text().startswith("Send"), window.chat.btn_send.text()
+    assert window._act_about.text() == "About"
+    _i18n.set_language("ru")
+    app.processEvents()
+    assert window.tabs.tabText(0) == "Торренты"
     incomplete = IncompleteModelsDialog(service, window)
     incomplete.refresh()
     incomplete.close()

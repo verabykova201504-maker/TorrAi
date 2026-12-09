@@ -167,24 +167,40 @@ class TorrentsView(QWidget):
         self.details.setMinimumHeight(160)
 
         self.toolbar = QToolBar("Торренты")
-        self.toolbar.addAction("＋ Добавить", self.import_wizard)
-        self.toolbar.addAction("🔗 По ссылке", self.import_from_url)
-        self.toolbar.addAction("📦 Собрать бандл", self.pack_bundle)
-        self.toolbar.addAction("★ Демо-модель", self.add_demo)
+        # UI-01: тексты действий — через словарь i18n, смена языка без перезапуска.
+        from . import i18n as _i18n
+
+        self._toolbar_actions: dict[str, object] = {}
+
+        def _add_action(key: str, handler) -> None:
+            action = self.toolbar.addAction(_i18n.t(key), handler)
+            self._toolbar_actions[key] = action
+
+        _add_action("torrents.add", self.import_wizard)
+        _add_action("torrents.by_link", self.import_from_url)
+        _add_action("torrents.bundle", self.pack_bundle)
+        _add_action("torrents.demo", self.add_demo)
         self.toolbar.addSeparator()
-        self.toolbar.addAction("▶ Старт", self.resume)
-        self.toolbar.addAction("❚❚ Пауза", self.pause)
-        self.toolbar.addAction("■ Run/Stop", self.toggle_runtime)
+        _add_action("torrents.start", self.resume)
+        _add_action("torrents.pause", self.pause)
+        _add_action("torrents.run_stop", self.toggle_runtime)
         self.toolbar.addSeparator()
-        self.toolbar.addAction("✓ Проверить", self.reverify)
-        self.toolbar.addAction("⬇ Web-seed/BEP19", self.download_webseed)
-        self.toolbar.addAction("⇩ DHT", self.download_dht)
-        self.toolbar.addAction("🩹 Докачка", self.show_incomplete)
-        self.toolbar.addAction("?", self.help_incomplete)
-        self.toolbar.addAction("♻ Сидить из кэша", self.seed_from_cache)
-        self.toolbar.addAction("📤 Опубликовать", self.publish)
-        self.toolbar.addAction("💬 Чат", self._open_chat)
-        self.toolbar.addAction("✕ Удалить", self.remove)
+        _add_action("torrents.verify", self.reverify)
+        _add_action("torrents.webseed", self.download_webseed)
+        _add_action("torrents.dht", self.download_dht)
+        _add_action("torrents.heal", self.show_incomplete)
+        _add_action("torrents.help", self.help_incomplete)
+        _add_action("torrents.seed_cache", self.seed_from_cache)
+        _add_action("torrents.publish", self.publish)
+        _add_action("torrents.chat", self._open_chat)
+        _add_action("torrents.remove", self.remove)
+
+        def _retranslate_toolbar() -> None:
+            for key, action in self._toolbar_actions.items():
+                action.setText(_i18n.t(key))  # type: ignore[attr-defined]
+
+        self._retranslate_toolbar = _retranslate_toolbar
+        _i18n.subscribe(_retranslate_toolbar)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
