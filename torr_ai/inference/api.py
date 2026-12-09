@@ -346,10 +346,13 @@ def make_handler(gateway, entries_provider: Callable[[], list]) -> type[BaseHTTP
             stream = bool(payload.get("stream", False))
             if not stream:
                 answer, media = self._collect(session, prompt, entry, attachments, "chat", history)
+                last_stats = session.messages[-1].stats if session.messages else None
                 completion = {
                     "id": "chatcmpl-torrai",
                     "object": "chat.completion",
                     "model": release_id,
+                    # INFER-04: честный маркер демо-генерации для API-клиентов.
+                    "demo": bool(last_stats and getattr(last_stats, "demo", False)),
                     "choices": [
                         {
                             "index": 0,

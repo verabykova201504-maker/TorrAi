@@ -297,6 +297,7 @@ class GenerationStats:
     tokens: int = 0
     tokens_per_sec: float = 0.0
     route: list[RouteHop] = field(default_factory=list)
+    demo: bool = False  # INFER-04: токены сгенерированы демо-заглушкой, не моделью
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

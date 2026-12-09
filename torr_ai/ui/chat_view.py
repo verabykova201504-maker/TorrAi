@@ -927,8 +927,9 @@ class ChatView(QWidget):
         for attachment in media or []:
             inner.addWidget(self._media_widget(attachment, role))
         if stats:
+            demo_note = " · демо (не модель)" if getattr(stats, "demo", False) else ""
             details = QLabel(
-                f"first token {stats.ttft_ms} мс · {stats.tokens_per_sec:.1f} tok/s · {stats.tokens} токенов"
+                f"first token {stats.ttft_ms} мс · {stats.tokens_per_sec:.1f} tok/s · {stats.tokens} токенов{demo_note}"
             )
             details.setObjectName("hint")
             inner.addWidget(details)
@@ -1035,8 +1036,9 @@ class ChatView(QWidget):
             self.lbl_tps.setText(f"{chunk.stats.tokens_per_sec:.1f}")
             self.lbl_tokens.setText(str(chunk.stats.tokens))
             if self._bubble:
+                demo_note = " · демо (не модель)" if getattr(chunk.stats, "demo", False) else ""
                 details = QLabel(
-                    f"first token {chunk.stats.ttft_ms} мс · {chunk.stats.tokens_per_sec:.1f} tok/s · {chunk.stats.tokens} токенов"
+                    f"first token {chunk.stats.ttft_ms} мс · {chunk.stats.tokens_per_sec:.1f} tok/s · {chunk.stats.tokens} токенов{demo_note}"
                 )
                 details.setObjectName("hint")
                 self.messages_layout.insertWidget(self.messages_layout.count() - 1, details)

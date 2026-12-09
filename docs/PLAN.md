@@ -3,7 +3,7 @@
 > 🌐 **Язык / Language:** **Русский** · [English](PLAN.en.md) · [Правила](RULES.md) · [Архитектура](ARCHITECTURE.ru.md) · [Подробно](README.ru.md)
 
 **Статус:** живой документ. Обновляется в том же коммите, что и код (правило W7).
-**Версия плана:** 1.11 · 2026-12-10
+**Версия плана:** 1.12 · 2026-12-10
 **Цель:** довести TorrAi от сквозного демо-прототипа до полностью рабочего
 локального и распределённого прототипа с понятным, предсказуемым интерфейсом.
 
@@ -191,7 +191,7 @@
 | INFER-01 | P1 | ✅ `llama-server`: запуск с аргументами из настроек (`-m/--host/--port`, GPU-оверрайд), поллинг `GET /health` до `llama_health_timeout_s` (503 = загрузка), порт — поле `Settings.llama_port`, stdout/stderr в `logs/llama-server.log` с хвостом последней строки в ошибке раннего выхода, остановка terminate/kill и перезапуск нездорового активного процесса; по таймауту процесс останавливается | `inference/adapters.py`, `core/models.py`, `tests/` |
 | INFER-02 | P1 | ✅ `llama-server`: crash/timeout даёт понятную ошибку (ранний выход — с хвостом лога, таймаут — с портом и путём лога, отказ соединения в стриме — с подсказкой про `logs/llama-server.log`); флаг `llama_auto_restart` включает один повторный запуск, счётчик `restarts`, публичный `restart()`; нездоровый активный процесс перезапускается в `ensure()` | `inference/adapters.py`, `core/models.py`, `tests/` |
 | INFER-03 | P1 | ✅ `openai`: self-loop guard и таймауты (были), retry до получения ответа (refused/reset/timeout/502/503/504, без дублей стрима), `list_models()` по `GET /models`, модальности image/audio/transcribe (были) | `inference/adapters.py`, `tests/` |
-| INFER-04 | P1 | `demo`: явная пометка «диагностика», не выдаётся за реальный ответ | `inference/adapters.py`, `ui/chat_view.py` |
+| INFER-04 | P1 | ✅ `demo`: текст ответа всегда начинается с «[Демо-режим]… не ответ реальной модели»; `GenerationStats.demo=True` у демо- и распределённого (демо-текст) адаптеров, пометка «· демо (не модель)» в UI, поле `demo` в нестриминговом API-ответе | `inference/adapters.py`, `ui/chat_view.py`, `inference/api.py`, `tests/` |
 | INFER-05 | P1 | Стриминг: Stop, отмена, финальный чанк, метрики первого токена и tok/s | `gateway.py`, `api.py`, `chat_view.py` |
 | INFER-06 | P1 | Ошибки: единый формат, код, подсказка, кнопка «Повторить» | `inference/`, `ui/` |
 | INFER-07 | P1 | GGUF-ядро: поддерживаемые кванты, mmap, аккуратный fallback с предупреждением | `inference/gguf.py`, `node.py` |
@@ -499,3 +499,4 @@
 | 1.9 | 2026-12-10 | INFER-01 ✅: llama-server health-check/логи/порт/аргументы, ранний выход с хвостом лога; тесты `LlamaServerRuntimeTests` |
 | 1.10 | 2026-12-10 | INFER-02 ✅: понятные crash/timeout ошибки, опциональный автоперезапуск `llama_auto_restart`, `restart()`; тесты в `LlamaServerRuntimeTests` |
 | 1.11 | 2026-12-10 | INFER-03 ✅: retry до первого байта и `list_models()` в OpenAI-адаптере; тесты `OpenAiRetryTests` |
+| 1.12 | 2026-12-10 | INFER-04 ✅: `GenerationStats.demo` + пометки в UI/API, демо не маскируется под реальный ответ; тесты `DemoHonestyTests` |

@@ -77,7 +77,7 @@ class DemoAdapter(BaseAdapter):
             yield GenerationChunk(
                 text="Демо-режим: сгенерирована тестовая картинка.",
                 done=True,
-                stats=GenerationStats(tokens=0, route=list(route)),
+                stats=GenerationStats(tokens=0, route=list(route), demo=True),
                 media=[
                     ChatAttachment(
                         MediaKind.IMAGE,
@@ -92,7 +92,7 @@ class DemoAdapter(BaseAdapter):
             yield GenerationChunk(
                 text="Демо-режим: сгенерирован тестовый звуковой файл.",
                 done=True,
-                stats=GenerationStats(tokens=0, route=list(route)),
+                stats=GenerationStats(tokens=0, route=list(route), demo=True),
                 media=[
                     ChatAttachment(
                         MediaKind.AUDIO,
@@ -108,7 +108,7 @@ class DemoAdapter(BaseAdapter):
             yield GenerationChunk(
                 text=f"Демо-режим: транскрипция «{names}» недоступна без модели распознавания речи.",
                 done=True,
-                stats=GenerationStats(tokens=0, route=list(route)),
+                stats=GenerationStats(tokens=0, route=list(route), demo=True),
             )
             return
         prefill_ms = int(min(len(request_text), params.context) * 0.55) + 80
@@ -138,6 +138,7 @@ class DemoAdapter(BaseAdapter):
                 tokens=emitted,
                 tokens_per_sec=emitted / max(elapsed, 0.001),
                 route=list(route),
+                demo=True,
             ),
         )
 
@@ -621,6 +622,8 @@ class DistributedAdapter(BaseAdapter):
                 tokens=emitted,
                 tokens_per_sec=emitted / max(elapsed, 0.001),
                 route=list(route),
+                # INFER-04: текст ответа берётся из DemoAdapter._answer — помечаем честно.
+                demo=True,
             ),
         )
 

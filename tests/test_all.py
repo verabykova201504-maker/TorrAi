@@ -6820,6 +6820,44 @@ class OpenAiRetryTests(unittest.TestCase):
             self._restore(original)
 
 
+class DemoHonestyTests(unittest.TestCase):
+    """INFER-04: демо-генерация честно помечена в тексте, статистике и сериализации."""
+
+    def test_demo_chat_stats_marked_demo(self) -> None:
+        from torr_ai.inference.adapters import DemoAdapter
+
+        adapter = DemoAdapter()
+        settings = Settings(demo_tokens_per_sec=1000.0)
+        chunks = list(adapter.stream("привет?", ChatParams(), settings, threading.Event(), []))
+        text = "".join(c.text for c in chunks)
+        self.assertIn("[Демо-режим]", text)
+        self.assertIn("не ответ реальной", text)
+        final = chunks[-1]
+        self.assertTrue(final.done)
+        self.assertIsNotNone(final.stats)
+        self.assertTrue(final.stats.demo)
+        self.assertTrue(final.stats.to_dict()["demo"])
+
+    def test_demo_image_stats_marked_demo(self) -> None:
+        from torr_ai.inference.adapters import DemoAdapter
+
+        chunks = list(
+            DemoAdapter().stream(
+                "картинка", ChatParams(), Settings(), threading.Event(), [], task="image"
+            )
+        )
+        self.assertEqual(len(chunks), 1)
+        self.assertTrue(chunks[0].stats.demo)
+        self.assertTrue(chunks[0].media)
+
+    def test_real_stats_default_not_demo(self) -> None:
+        from torr_ai.core.models import GenerationStats
+
+        stats = GenerationStats(tokens=3)
+        self.assertFalse(stats.demo)
+        self.assertFalse(stats.to_dict()["demo"])
+
+
 if __name__ == "__main__":
     unittest.main()
 

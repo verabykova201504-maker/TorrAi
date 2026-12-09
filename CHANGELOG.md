@@ -14,6 +14,8 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Honest demo marking (INFER-04): `GenerationStats.demo` flags demo/distributed-demo
+  generations, shown in chat stats and the local API (`"demo": true`).
 - OpenAI adapter retry and model list (INFER-03): connections retry before the
   first byte (refused/timeout/502/503/504) without duplicating streamed tokens,
   plus `list_models()` over `GET /models`.
