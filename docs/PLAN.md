@@ -3,7 +3,7 @@
 > 🌐 **Язык / Language:** **Русский** · [English](PLAN.en.md) · [Правила](RULES.md) · [Архитектура](ARCHITECTURE.ru.md) · [Подробно](README.ru.md)
 
 **Статус:** живой документ. Обновляется в том же коммите, что и код (правило W7).
-**Версия плана:** 1.7 · 2026-12-10
+**Версия плана:** 1.8 · 2026-12-10
 **Цель:** довести TorrAi от сквозного демо-прототипа до полностью рабочего
 локального и распределённого прототипа с понятным, предсказуемым интерфейсом.
 
@@ -180,7 +180,7 @@
 | MODEL-05 | P1 | ✅ Докачка: после перезапуска фоновая проверка синхронизирует hash-проверенные куски (`verify_piece_map`, статус PARTIAL с «кусков N/M», прогресс по факту с диска) и снова ставит релиз в `_wait_for_peers` для автопродолжения; `heal_incomplete` работает в статусе HEALING и завершается PARTIAL/READY; в деталях — счётчик готовых кусков | `service.py`, `swarm/`, `trust/signing.py`, `ui/details_panel.py`, `tests/` |
 | MODEL-06 | P1 | ✅ Проверка/перепроверка: структурированный `ApplicationService.recheck_report` (подпись/вердикт, SHA-256 файлов, `verify_piece_map` по кускам, `layer_integrity_map` по слоям) и многострочный отчёт в диалоге «Проверка» вместо обрезанного списка ошибок | `trust/signing.py`, `app/service.py`, `ui/torrents_view.py`, `tests/` |
 | MODEL-07 | P1 | ✅ Сидинг: публикация только с явным согласием (`publish_release(consent=...)`, без него PermissionError R3; UI — диалог согласия, автопубликация — флажок пользователя); лицензия NC/gated блокируется в `can_seed` (R12); hardlink-вид ставит read-only на fallback-копии (hardlink делит inode с кэшем); лимит upload применяется к живой libtorrent-сессии без перезапуска (`set_upload_limit` + хук в настройках) | `service.py`, `core/rules.py`, `storage/cache.py`, `swarm/backend.py`, `ui/`, `tests/` |
-| MODEL-08 | P1 | Каталог: дедупликация по infohash, импорт/экспорт `manifest.json` | `app/catalog.py` |
+| MODEL-08 | P1 | ✅ Каталог: дедупликация по infohash в `save`/`load`/`upsert` (последняя версия выигрывает); `export_manifest`/`import_manifest_file` и сервисные `export_manifest`/`import_manifest` с отказом при дубле по infohash и опциональным строгим гейтом подписи (`require_valid_signature`) | `app/catalog.py`, `app/service.py`, `tests/` |
 | MODEL-09 | P2 | Выбор размера куска и числа слоёв с рекомендациями по модели | `storage/cache.py`, `ui/dialogs.py` |
 | MODEL-10 | P2 | Удаление релиза с подтверждением и очисткой кэша/истории | `service.py`, `app/state.py`, `ui/` |
 
@@ -495,3 +495,4 @@
 | 1.5 | 2026-12-10 | MODEL-05 ✅: resume после перезапуска с per-piece проверкой, статус HEALING, восстановление wait-for-peers; тесты `PartialHealTests` |
 | 1.6 | 2026-12-10 | MODEL-06 ✅: `recheck_report` (файлы/куски/слои) + `layer_integrity_map`, отчёт в UI; тесты `RecheckReportTests` |
 | 1.7 | 2026-12-10 | MODEL-07 ✅: consent-гейт публикации, лицензия в `can_seed`, read-only fallback в hardlink-view, runtime upload-лимит; тесты `SeedingGateTests` |
+| 1.8 | 2026-12-10 | MODEL-08 ✅: дедупликация каталога по infohash, импорт/экспорт `manifest.json` с гейтом подписи; тесты `CatalogDedupeTests` |

@@ -14,6 +14,10 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Catalog dedupe and manifest exchange (MODEL-08): dedupe by infohash in
+  save/load/upsert, `export_manifest`/`import_manifest` for `manifest.json` with
+  duplicate rejection and an optional strict signature gate. Covered by
+  `CatalogDedupeTests`.
 - Seeding gates (MODEL-07): `publish_release` requires explicit consent (R3),
   restricted licenses block seeding in `can_seed` (R12), hardlink-view fallback
   copies are read-only, and the upload limit applies to the live libtorrent

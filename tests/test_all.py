@@ -6380,6 +6380,96 @@ class SeedingGateTests(unittest.TestCase):
                 service.store.close()
 
 
+class CatalogDedupeTests(unittest.TestCase):
+    """MODEL-08: дедупликация каталога по infohash, импорт/экспорт манифестов."""
+
+    def _manifest(self, signer, release_id: str, infohash: str, name: str = "M") -> Manifest:
+        manifest = Manifest(
+            release_id=release_id,
+            name=name,
+            total_size=1024,
+            piece_size=1024,
+            files=[FileInfo("model/m.gguf", 1024)],
+            layers=build_synthetic_layer_map(1024, 1024, 1),
+            infohash=infohash,
+        )
+        return sign_manifest(manifest, signer)
+
+    def test_dedupe_by_infohash_keeps_last(self) -> None:
+        from torr_ai.trust.signing import Signer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            catalog = Catalog(Path(tmp) / "catalog.json", Signer(Path(tmp) / "k.key"))
+            signer = catalog.signer
+            first = self._manifest(signer, "a/1", "AA" * 20, "first")
+            second = self._manifest(signer, "b/2", "aa" * 20, "second")
+            other = self._manifest(signer, "c/3", "bb" * 20, "other")
+            deduped = catalog.dedupe_manifests([first, other, second])
+            self.assertEqual([m.name for m in deduped], ["second", "other"])
+
+    def test_save_load_dedupes_legacy_file(self) -> None:
+        from torr_ai.trust.signing import Signer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            signer = Signer(Path(tmp) / "k.key")
+            path = Path(tmp) / "catalog.json"
+            catalog = Catalog(path, signer)
+            one = self._manifest(signer, "a/1", "cc" * 20, "one")
+            two = self._manifest(signer, "a/2", "cc" * 20, "two")
+            path.write_text(
+                json.dumps([one.to_dict(), two.to_dict()]), encoding="utf-8"
+            )
+            loaded = catalog.load()
+            self.assertEqual([m.name for m in loaded], ["two"])
+            catalog.save([one, two, one])
+            on_disk = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(len(on_disk), 1)
+
+    def test_export_import_roundtrip_and_duplicate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            source_service = UrlImportTests._service(tmp + "/a")
+            try:
+                manifest = small_manifest(source_service.signer)
+                manifest.infohash = "ab" * 20
+                manifest.magnet = f"magnet:?xt=urn:btih:{'ab' * 20}"
+                sign_manifest(manifest, source_service.signer)
+                source_service.add_torrent(manifest)
+                exported = Path(tmp) / "shared" / "manifest.json"
+                source_service.export_manifest(manifest.release_id, exported)
+                self.assertTrue(exported.is_file())
+            finally:
+                source_service.store.close()
+
+            target_service = UrlImportTests._service(tmp + "/b")
+            try:
+                entry = target_service.import_manifest(exported)
+                self.assertEqual(entry.manifest.infohash, manifest.infohash)
+                self.assertEqual(entry.manifest.release_id, manifest.release_id)
+                with self.assertRaises(RuntimeError):
+                    target_service.import_manifest(exported)
+            finally:
+                target_service.store.close()
+
+    def test_import_tampered_signature_gate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            service = UrlImportTests._service(tmp)
+            try:
+                manifest = small_manifest(service.signer)
+                manifest.infohash = "cd" * 20
+                manifest.magnet = f"magnet:?xt=urn:btih:{'cd' * 20}"
+                sign_manifest(manifest, service.signer)
+                signature = manifest.signature
+                manifest.signature = ("0" if signature[0] != "0" else "1") + signature[1:]
+                path = Path(tmp) / "tampered.json"
+                Catalog.export_manifest(manifest, path)
+                with self.assertRaises(RuntimeError):
+                    service.import_manifest(path, require_valid_signature=True)
+                entry = service.import_manifest(path)
+                self.assertEqual(entry.manifest.release_id, manifest.release_id)
+            finally:
+                service.store.close()
+
+
 if __name__ == "__main__":
     unittest.main()
 

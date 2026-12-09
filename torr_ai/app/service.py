@@ -857,8 +857,7 @@ class ApplicationService:
         self._pending_entries.pop(entry.id, None)
         self.storage.save_torrent_bytes(manifest.release_id, torrent_bytes)
         self.store.save_torrent(entry)
-        manifests = [item for item in self.catalog.load() if item.release_id != entry.manifest.release_id] + [entry.manifest]
-        self.catalog.save(manifests)
+        self.catalog.upsert(entry.manifest)
         self.swarm.add(entry)
         self.bus.publish("torrents", self.entries)
         self.log(f"Релиз добавлен: {name} ({entry.status})")
@@ -1497,10 +1496,58 @@ class ApplicationService:
         entry.manifest = signed
         entry.verification = self.verify(signed)
         self.store.save_torrent(entry)
-        manifests = [m for m in self.catalog.load() if m.release_id != signed.release_id] + [signed]
-        self.catalog.save(manifests)
+        self.catalog.upsert(signed)
         self.log(f"R3: опубликован релиз {signed.release_id} с хешами файлов и слоёв")
         return signed
+
+    def export_manifest(self, release_id: str, path: str | Path) -> Path:
+        """MODEL-08: выгрузить манифест релиза в JSON для передачи другому узлу."""
+        entry = self.entry(release_id)
+        if entry is None:
+            raise RuntimeError("нет такого релиза")
+        target = self.catalog.export_manifest(entry.manifest, path)
+        self.log(f"Манифест экспортирован: {target}")
+        return target
+
+    def import_manifest(
+        self,
+        path: str | Path,
+        *,
+        require_valid_signature: bool = False,
+    ) -> TorrentEntry:
+        """MODEL-08: импортировать manifest.json с дедупликацией по infohash.
+
+        Чужие данные на диске не нужны: релиз добавляется, недостающие файлы
+        докачиваются обычным путём. Подпись проверяется через ``verify()``:
+        при ``require_valid_signature`` невалидная подпись — отказ импорта,
+        иначе релиз добавляется, но остаётся заблокирован для run/seeding
+        правилами R13/R6 до валидной подписи.
+        """
+        manifest = self.catalog.import_manifest_file(path)
+        infohash_key = str(manifest.infohash).lower()
+        for existing in self.entries:
+            if str(existing.manifest.infohash or "").lower() == infohash_key:
+                raise RuntimeError(
+                    f"релиз с таким infohash уже добавлен: {existing.manifest.release_id}"
+                )
+            if existing.manifest.release_id == manifest.release_id:
+                raise RuntimeError(f"релиз уже добавлен: {manifest.release_id}")
+        verdict = self.verify(manifest)
+        if manifest.signature and not verdict.origin:
+            if require_valid_signature:
+                raise RuntimeError(
+                    "подпись манифеста не проходит проверку: "
+                    + "; ".join(verdict.reasons[:2])
+                )
+            self.log(
+                f"Импорт манифеста с непроверенной подписью ({manifest.release_id}): "
+                + "; ".join(verdict.reasons[:2])
+            )
+        entry = self.add_torrent(manifest, defer_verify=True)
+        self.catalog.upsert(manifest)
+        if verdict.reasons:
+            self.log(f"Манифест импортирован ({verdict.label}): {manifest.release_id}")
+        return entry
 
     def remove_torrent(self, release_id: str) -> None:
         self._pending_entries.pop(release_id, None)

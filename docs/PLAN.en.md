@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.7 · 2026-12-10
+**Plan version:** 1.8 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -180,7 +180,7 @@ The prototype is "fully working" only when all of the following hold.
 | MODEL-05 | P1 | ✅ Healing: after restart the background check syncs hash-verified pieces (`verify_piece_map`, PARTIAL with "pieces N/M", on-disk progress) and re-arms `_wait_for_peers` for auto-resume; `heal_incomplete` runs as HEALING and finishes PARTIAL/READY; details show ready-piece counts | `service.py`, `swarm/`, `trust/signing.py`, `ui/details_panel.py`, `tests/` |
 | MODEL-06 | P1 | ✅ Verify/recheck: structured `ApplicationService.recheck_report` (signature/verdict, file SHA-256, per-piece `verify_piece_map`, per-layer `layer_integrity_map`) and a multiline report in the "Проверка" dialog instead of a truncated error list | `trust/signing.py`, `app/service.py`, `ui/torrents_view.py`, `tests/` |
 | MODEL-07 | P1 | ✅ Seeding: publishing requires explicit consent (`publish_release(consent=...)`, otherwise PermissionError R3; UI consent dialog, auto-publish checkbox); NC/gated licenses blocked in `can_seed` (R12); hardlink view sets read-only on fallback copies (hardlinks share the inode with the cache); upload limit applied to the live libtorrent session without restart (`set_upload_limit` + settings hook) | `service.py`, `core/rules.py`, `storage/cache.py`, `swarm/backend.py`, `ui/`, `tests/` |
-| MODEL-08 | P1 | Catalog: dedupe by infohash, import/export `manifest.json` | `app/catalog.py` |
+| MODEL-08 | P1 | ✅ Catalog: dedupe by infohash in `save`/`load`/`upsert` (last wins); `export_manifest`/`import_manifest_file` plus service `export_manifest`/`import_manifest` rejecting duplicates by infohash with an optional strict signature gate (`require_valid_signature`) | `app/catalog.py`, `app/service.py`, `tests/` |
 | MODEL-09 | P2 | Piece size and layer count with model-aware recommendations | `storage/cache.py`, `ui/dialogs.py` |
 | MODEL-10 | P2 | Remove a release with confirmation and cache/history cleanup | `service.py`, `app/state.py`, `ui/` |
 
@@ -495,3 +495,4 @@ file and a URL on a real model.
 | 1.5 | 2026-12-10 | MODEL-05 ✅: resume after restart with per-piece checks, HEALING status, wait-for-peers restored; `PartialHealTests` |
 | 1.6 | 2026-12-10 | MODEL-06 ✅: `recheck_report` (files/pieces/layers) + `layer_integrity_map`, UI report; `RecheckReportTests` |
 | 1.7 | 2026-12-10 | MODEL-07 ✅: publish consent gate, license in `can_seed`, read-only fallback copies, runtime upload limit; `SeedingGateTests` |
+| 1.8 | 2026-12-10 | MODEL-08 ✅: catalog dedupe by infohash, manifest.json import/export with signature gate; `CatalogDedupeTests` |
