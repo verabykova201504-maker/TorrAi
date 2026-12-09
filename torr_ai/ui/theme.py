@@ -3,6 +3,8 @@ from __future__ import annotations
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QScrollArea, QSizePolicy, QWidget
 
+from . import i18n
+
 STYLESHEET = """
 QMainWindow, QWidget { background: #1e1f22; color: #e6e6e6; font-family: 'Segoe UI', sans-serif; font-size: 12px; }
 QToolBar { background: #2b2d31; border: 0; padding: 4px; spacing: 4px; }
@@ -69,16 +71,20 @@ def fit_to_screen(widget: QWidget, width: int, height: int, *, margin: int = 20)
 
 
 def human_size(value: float) -> str:
-    value = float(value or 0)
-    for unit in ("Б", "КБ", "МБ", "ГБ", "ТБ"):
-        if abs(value) < 1024:
-            return f"{value:.1f} {unit}" if unit != "Б" else f"{int(value)} Б"
-        value /= 1024
-    return f"{value:.1f} ПБ"
+    # UI-01: единицы следуют текущему языку интерфейса.
+    units = i18n.t("size.units").split(",")
+    number = float(value or 0)
+    for index, unit in enumerate(units):
+        if abs(number) < 1024:
+            return f"{int(number)} {unit}" if index == 0 else f"{number:.1f} {unit}"
+        number /= 1024
+    last = "PB" if i18n.language() == "en" else "ПБ"
+    return f"{number:.1f} {last}"
 
 
 def human_speed(value: float) -> str:
-    return f"{human_size(value)}/с" if value else "—"
+    suffix = "/s" if i18n.language() == "en" else "/с"
+    return f"{human_size(value)}{suffix}" if value else "—"
 
 
 def human_time(seconds: float) -> str:
@@ -86,7 +92,7 @@ def human_time(seconds: float) -> str:
         return "—"
     seconds = int(seconds)
     if seconds < 60:
-        return f"{seconds} с"
+        return i18n.t("time.sec", n=seconds)
     if seconds < 3600:
-        return f"{seconds // 60} мин {seconds % 60} с"
-    return f"{seconds // 3600} ч {(seconds % 3600) // 60} мин"
+        return f"{i18n.t('time.min', n=seconds // 60)} {i18n.t('time.sec', n=seconds % 60)}"
+    return f"{i18n.t('time.hour', n=seconds // 3600)} {i18n.t('time.min', n=(seconds % 3600) // 60)}"

@@ -22,9 +22,19 @@ from PySide6.QtWidgets import (
 
 from ..core.models import ModelStatus, PieceStatus, TorrentEntry
 from ..inference.planner import InferencePlan, local_ready_layers, model_completeness
+from . import i18n
 from .theme import human_size, human_speed, human_time, make_scroll_area
 
-HEADERS = ["#", "Слой / тензор", "Размер", "Куски", "Держатели", "Состояние"]
+
+def _layer_headers() -> list[str]:
+    return [
+        "#",
+        i18n.t("det.h.layer"),
+        i18n.t("det.h.size"),
+        i18n.t("det.h.pieces"),
+        i18n.t("det.h.holders"),
+        i18n.t("det.h.state"),
+    ]
 
 
 class DetailsPanel(QWidget):
@@ -42,18 +52,75 @@ class DetailsPanel(QWidget):
         self.memory = self._memory_tab()
         self.inference = self._inference_tab()
         self.clones = self._clones_tab()
-        self.tabs.addTab(self.general, "Общее")
-        self.tabs.addTab(self.layers, "Слои")
-        self.tabs.addTab(self.files, "Файлы")
-        self.tabs.addTab(self.peers, "Пиры")
-        self.tabs.addTab(self.trackers, "Трекеры / Web-seeds")
-        self.tabs.addTab(self.speed, "Скорость")
-        self.tabs.addTab(self.memory, "ОЗУ + HDD")
-        self.tabs.addTab(self.inference, "Инференс")
-        self.tabs.addTab(self.clones, "Клоны слоёв")
+        self.tabs.addTab(self.general, i18n.t("det.tab.general"))
+        self.tabs.addTab(self.layers, i18n.t("det.tab.layers"))
+        self.tabs.addTab(self.files, i18n.t("det.tab.files"))
+        self.tabs.addTab(self.peers, i18n.t("det.tab.peers"))
+        self.tabs.addTab(self.trackers, i18n.t("det.tab.trackers"))
+        self.tabs.addTab(self.speed, i18n.t("det.tab.speed"))
+        self.tabs.addTab(self.memory, i18n.t("det.tab.memory"))
+        self.tabs.addTab(self.inference, i18n.t("det.tab.inference"))
+        self.tabs.addTab(self.clones, i18n.t("det.tab.clones"))
         layout = QVBoxLayout(self)
         layout.setContentsMargins(2, 2, 2, 2)
         layout.addWidget(self.tabs)
+        i18n.subscribe(self._retranslate)
+
+    def _retranslate(self) -> None:
+        for widget, key in (
+            (self.general, "det.tab.general"),
+            (self.layers, "det.tab.layers"),
+            (self.files, "det.tab.files"),
+            (self.peers, "det.tab.peers"),
+            (self.trackers, "det.tab.trackers"),
+            (self.speed, "det.tab.speed"),
+            (self.memory, "det.tab.memory"),
+            (self.inference, "det.tab.inference"),
+            (self.clones, "det.tab.clones"),
+        ):
+            index = self.tabs.indexOf(widget)
+            if index >= 0:
+                self.tabs.setTabText(index, i18n.t(key))
+        self.layers.setHorizontalHeaderLabels(_layer_headers())
+        self.clones.setHorizontalHeaderLabels(
+            [
+                "#",
+                i18n.t("det.h.layer"),
+                i18n.t("orch.h.clones"),
+                "RAM/VRAM",
+                i18n.t("orch.h.target"),
+                i18n.t("orch.h.demand"),
+                i18n.t("orch.h.best_clone"),
+                i18n.t("orch.h.cost"),
+            ]
+        )
+        self.files.setHorizontalHeaderLabels(
+            [i18n.t("det.fh.file"), i18n.t("det.h.size"), i18n.t("det.fh.priority"), i18n.t("det.fh.readiness")]
+        )
+        self.peers.setHorizontalHeaderLabels(
+            [i18n.t("det.ph.address"), i18n.t("det.ph.client"), "↓", "↑", "Ping", i18n.t("det.ph.layers")]
+        )
+        self._speed_box.setTitle(i18n.t("det.speed.title"))
+        self._lbl_down.setText(i18n.t("det.speed.down"))
+        self._lbl_up.setText(i18n.t("det.speed.up"))
+        self._memory_box.setTitle(i18n.t("det.memory.title"))
+        self._btn_memory_help.setToolTip(i18n.t("det.memory.help_tip"))
+        self._lbl_step1.setText(i18n.t("det.memory.step1"))
+        self._lbl_step2.setText(i18n.t("det.memory.step2"))
+        self._lbl_warning.setText(i18n.t("det.memory.warning"))
+        self.route_tree.setHeaderLabels(
+            [
+                i18n.t("det.route.node"),
+                i18n.t("det.route.range"),
+                "Ping",
+                i18n.t("det.route.type"),
+                i18n.t("det.route.cost"),
+                i18n.t("det.route.reason"),
+            ]
+        )
+        self._inference_hint.setText(i18n.t("det.inference.hint"))
+        if self._entry is not None:
+            self.update(self._entry, self._plan)
 
     def _general_tab(self) -> QWidget:
         w = QWidget()
@@ -75,8 +142,9 @@ class DetailsPanel(QWidget):
         return make_scroll_area(w)
 
     def _layers_tab(self) -> QTableWidget:
-        table = QTableWidget(0, len(HEADERS))
-        table.setHorizontalHeaderLabels(HEADERS)
+        headers = _layer_headers()
+        table = QTableWidget(0, len(headers))
+        table.setHorizontalHeaderLabels(headers)
         table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         table.verticalHeader().setVisible(False)
         table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
@@ -87,7 +155,9 @@ class DetailsPanel(QWidget):
 
     def _files_tab(self) -> QTableWidget:
         table = QTableWidget(0, 4)
-        table.setHorizontalHeaderLabels(["Файл", "Размер", "Приоритет", "Готовность"])
+        table.setHorizontalHeaderLabels(
+            [i18n.t("det.fh.file"), i18n.t("det.h.size"), i18n.t("det.fh.priority"), i18n.t("det.fh.readiness")]
+        )
         table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
@@ -97,7 +167,9 @@ class DetailsPanel(QWidget):
 
     def _peers_tab(self) -> QTableWidget:
         table = QTableWidget(0, 6)
-        table.setHorizontalHeaderLabels(["Адрес", "Клиент", "↓", "↑", "Ping", "Слои"])
+        table.setHorizontalHeaderLabels(
+            [i18n.t("det.ph.address"), i18n.t("det.ph.client"), "↓", "↑", "Ping", i18n.t("det.ph.layers")]
+        )
         table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
@@ -107,7 +179,8 @@ class DetailsPanel(QWidget):
 
     def _speed_tab(self) -> QWidget:
         w = QWidget()
-        box = QGroupBox("Текущая скорость")
+        box = QGroupBox(i18n.t("det.speed.title"))
+        self._speed_box = box
         layout = QVBoxLayout(box)
         self.lbl_speed = QLabel("—")
         self.bar_down = QProgressBar()
@@ -116,9 +189,11 @@ class DetailsPanel(QWidget):
         self.bar_up.setMaximum(100)
         self.lbl_limits = QLabel("")
         layout.addWidget(self.lbl_speed)
-        layout.addWidget(QLabel("Загрузка"))
+        self._lbl_down = QLabel(i18n.t("det.speed.down"))
+        layout.addWidget(self._lbl_down)
         layout.addWidget(self.bar_down)
-        layout.addWidget(QLabel("Отдача"))
+        self._lbl_up = QLabel(i18n.t("det.speed.up"))
+        layout.addWidget(self._lbl_up)
         layout.addWidget(self.bar_up)
         layout.addWidget(self.lbl_limits)
         outer = QVBoxLayout(w)
@@ -130,21 +205,24 @@ class DetailsPanel(QWidget):
         """Визуальный цикл ОЗУ + HDD: сеть → проверенный кэш → RAM/VRAM."""
         w = QWidget()
         outer = QVBoxLayout(w)
-        box = QGroupBox("ОЗУ + HDD: цикл проверенных слоёв")
+        box = QGroupBox(i18n.t("det.memory.title"))
+        self._memory_box = box
         layout = QVBoxLayout(box)
 
         header = QHBoxLayout()
         self.lbl_memory_summary = QLabel("—")
         self.lbl_memory_summary.setStyleSheet("font-weight: bold;")
         btn_help = QPushButton("?")
+        self._btn_memory_help = btn_help
         btn_help.setFixedWidth(30)
-        btn_help.setToolTip("Зачем ОЗУ и HDD работают вместе")
+        btn_help.setToolTip(i18n.t("det.memory.help_tip"))
         btn_help.clicked.connect(self.show_memory_help)
         header.addWidget(self.lbl_memory_summary, 1)
         header.addWidget(btn_help)
         layout.addLayout(header)
 
-        layout.addWidget(QLabel("1. Скачивание проверенных слоёв в лимите ОЗУ"))
+        self._lbl_step1 = QLabel(i18n.t("det.memory.step1"))
+        layout.addWidget(self._lbl_step1)
         self.lbl_memory_download = QLabel("—")
         self.lbl_memory_download.setWordWrap(True)
         self.bar_memory_download = QProgressBar()
@@ -152,7 +230,8 @@ class DetailsPanel(QWidget):
         layout.addWidget(self.lbl_memory_download)
         layout.addWidget(self.bar_memory_download)
 
-        layout.addWidget(QLabel("2. Загрузка проверенных слоёв в ОЗУ / VRAM"))
+        self._lbl_step2 = QLabel(i18n.t("det.memory.step2"))
+        layout.addWidget(self._lbl_step2)
         self.lbl_memory_ram = QLabel("—")
         self.lbl_memory_ram.setWordWrap(True)
         self.bar_memory_ram = QProgressBar()
@@ -165,12 +244,8 @@ class DetailsPanel(QWidget):
         self.lbl_memory_status.setStyleSheet("font-weight: bold;")
         layout.addWidget(self.lbl_memory_status)
 
-        warning = QLabel(
-            "ОЗУ ускоряет работу, но стирается при выключении или перезагрузке. "
-            "Параллельно на HDD остаётся проверенная копия, поэтому после "
-            "перезапуска слои не скачиваются заново — они снова загружаются в ОЗУ "
-            "с диска. Если места мало, сначала освободите квоту в настройках."
-        )
+        warning = QLabel(i18n.t("det.memory.warning"))
+        self._lbl_warning = warning
         warning.setObjectName("hint")
         warning.setWordWrap(True)
         layout.addWidget(warning)
@@ -182,39 +257,26 @@ class DetailsPanel(QWidget):
     def show_memory_help(self) -> None:
         from .dialogs import HelpDialog
 
-        HelpDialog(
-            "ОЗУ + HDD: как читать цикл",
-            "<b>1. Скачивание в лимите ОЗУ</b><br>"
-            "Сначала слой приходит из сети (LAN, DHT, web-seeds, пиры) и "
-            "проверяется по SHA-256 из подписанного манифеста (R1). Только после "
-            "успешной проверки он попадает в кэш — непроверенные байты не "
-            "хранятся и не раздаются.<br><br>"
-            "<b>2. Загрузка в ОЗУ / VRAM</b><br>"
-            "Проверенные слои загружаются в память для быстрого запуска. "
-            "Пока модель не запущена (Run), прогресс второго шага равен нулю: "
-            "слои лежат на HDD и готовы к загрузке.<br><br>"
-            "<b>Готовность ОК</b><br>"
-            "Статус появляется, когда все слои проверены, копия на HDD "
-            "подтверждена и модель загружена в ОЗУ. После этого чат и запуск "
-            "модели доступны без повторного скачивания.<br><br>"
-            "<b>Почему ОЗУ нужно подтверждать</b><br>"
-            "ОЗУ очищается при выключении или перезагрузке. HDD хранит "
-            "проверенную копию, поэтому TorrAi не теряет скачанные слои и при "
-            "следующем запуске быстро поднимает их обратно в память.",
-            self,
-        ).exec()
+        HelpDialog(i18n.t("det.memory.help.title"), i18n.t("det.memory.help.body"), self).exec()
 
     def _inference_tab(self) -> QWidget:
         w = QWidget()
         outer = QVBoxLayout(w)
-        self.lbl_plan = QLabel("План слоёв ещё не построен")
+        self.lbl_plan = QLabel(i18n.t("det.plan_none"))
         self.lbl_plan.setWordWrap(True)
         self.lbl_forward_mode = QLabel("")
         self.lbl_forward_mode.setWordWrap(True)
         self.lbl_forward_mode.setObjectName("hint")
         self.route_tree = QTreeWidget()
         self.route_tree.setHeaderLabels(
-            ["Узел", "Диапазон", "Ping", "Тип", "Стоимость", "Причина"]
+            [
+                i18n.t("det.route.node"),
+                i18n.t("det.route.range"),
+                "Ping",
+                i18n.t("det.route.type"),
+                i18n.t("det.route.cost"),
+                i18n.t("det.route.reason"),
+            ]
         )
         route_header = self.route_tree.header()
         route_header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
@@ -223,9 +285,10 @@ class DetailsPanel(QWidget):
             route_header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
         self.route_tree.setUniformRowHeights(True)
         self.lbl_perf = QLabel("—")
-        self.btn_run = QPushButton("Запустить модель (Run)")
+        self.btn_run = QPushButton(i18n.t("det.run.start"))
         self.btn_run.clicked.connect(self._on_run)
-        hint = QLabel("R8–R11: критические слои должны быть локальными или у надёжных пиров; KV-cache остаётся на владельце диапазона.")
+        hint = QLabel(i18n.t("det.inference.hint"))
+        self._inference_hint = hint
         hint.setObjectName("hint")
         hint.setWordWrap(True)
         outer.addWidget(self.btn_run)
@@ -244,13 +307,13 @@ class DetailsPanel(QWidget):
         table.setHorizontalHeaderLabels(
             [
                 "#",
-                "Слой",
-                "Клоны",
+                i18n.t("det.h.layer"),
+                i18n.t("orch.h.clones"),
                 "RAM/VRAM",
-                "Цель",
-                "Спрос",
-                "Лучший клон",
-                "Стоимость",
+                i18n.t("orch.h.target"),
+                i18n.t("orch.h.demand"),
+                i18n.t("orch.h.best_clone"),
+                i18n.t("orch.h.cost"),
             ]
         )
         table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -278,45 +341,63 @@ class DetailsPanel(QWidget):
         pieces_note = ""
         if entry.status in (ModelStatus.PARTIAL, ModelStatus.HEALING):
             ready_pieces = sum(1 for p in entry.pieces if p == PieceStatus.VERIFIED)
-            pieces_note = f" · кусков {ready_pieces}/{len(entry.pieces)}"
+            pieces_note = i18n.t("det.pieces_note", ready=ready_pieces, total=len(entry.pieces))
+        status_text = i18n.t(f"modelstatus.{entry.status.name.lower()}")
         self.lbl_status.setText(
-            f"Статус: {entry.status.value} · готовность {entry.progress * 100:.1f}%{pieces_note} · "
-            f"слоёв {entry.layers_ready}/{len(m.layers)} · здоровье: {entry.health}"
+            i18n.t(
+                "det.status_line",
+                status=status_text,
+                pct=entry.progress * 100,
+                pieces=pieces_note,
+                ready=entry.layers_ready,
+                total=len(m.layers),
+                health=entry.health,
+            )
         )
         # DIST-08: реальный forward или демо-протокол — видно в табе «Инференс».
         mode = str(getattr(self.service.settings, "inference_mode", "") or "")
         if mode == "distributed":
             probe = getattr(self.service.gateway, "real_forward_probe", None)
             try:
-                is_real, why = probe(entry) if probe else (False, "нет пробы")
+                is_real, why = probe(entry) if probe else (False, i18n.t("det.fd_noprobe"))
             except Exception:
-                is_real, why = False, "ошибка пробы"
+                is_real, why = False, i18n.t("det.fd_probe_error")
             self.lbl_forward_mode.setText(
-                "Распределённый forward: реальный"
-                if is_real
-                else f"Распределённый forward: демо-протокол (fallback): {why}"
+                i18n.t("det.fd_real") if is_real else i18n.t("det.fd_fallback", why=why)
             )
         elif mode == "demo":
-            self.lbl_forward_mode.setText("Режим: демо-генератор (диагностика, не модель)")
+            self.lbl_forward_mode.setText(i18n.t("det.fd_demo"))
         else:
-            self.lbl_forward_mode.setText(f"Режим инференса: {mode or '—'}")
+            self.lbl_forward_mode.setText(i18n.t("det.fd_mode", mode=mode or "—"))
         verdict = entry.verification
         self.lbl_trust.setText(
-            f"Подпись: {verdict.label if verdict else '—'} ({verdict.signer if verdict else ''}) · лицензия: {m.license}"
+            i18n.t(
+                "det.trust",
+                label=verdict.label if verdict else "—",
+                signer=verdict.signer if verdict else "",
+                license=m.license,
+            )
         )
         self.lbl_trust.setObjectName("good" if verdict and verdict.ok else "bad")
         if m.components:
             parts = [
                 f"{item.kind}: {item.name} "
-                f"({human_size(item.size)}, файлов {item.file_count})"
+                f"({human_size(item.size)}, {i18n.t('det.files_count', n=item.file_count)})"
                 for item in m.components
             ]
-            self.lbl_components.setText("Бандл · " + " · ".join(parts))
+            self.lbl_components.setText(i18n.t("det.bundle_prefix") + " · " + " · ".join(parts))
         else:
             self.lbl_components.setText("")
         self.lbl_info.setText(
-            f"Размер {human_size(m.total_size)} · кусок {human_size(m.piece_size)} · "
-            f"сиды {entry.seeds} · пиры {entry.peers} · ETA {human_time(entry.eta)} · ratio {entry.ratio:.2f}"
+            i18n.t(
+                "det.info",
+                size=human_size(m.total_size),
+                piece=human_size(m.piece_size),
+                seeds=entry.seeds,
+                peers=entry.peers,
+                eta=human_time(entry.eta),
+                ratio=f"{entry.ratio:.2f}",
+            )
         )
         self.lbl_path.setText(entry.path)
 
@@ -334,22 +415,37 @@ class DetailsPanel(QWidget):
             self.trackers.addItem(tracker)
 
         self.lbl_speed.setText(
-            f"↓ {human_speed(entry.dl_speed)}   ↑ {human_speed(entry.ul_speed)}   "
-            f"скачано {human_size(entry.downloaded)}   отдано {human_size(entry.uploaded)}"
+            i18n.t(
+                "det.speed_line",
+                dl=human_speed(entry.dl_speed),
+                ul=human_speed(entry.ul_speed),
+                down=human_size(entry.downloaded),
+                up=human_size(entry.uploaded),
+            )
         )
         self.bar_down.setValue(min(100, int(entry.dl_speed / (50 * 1024 * 1024) * 100)))
         self.bar_up.setValue(min(100, int(entry.ul_speed / (20 * 1024 * 1024) * 100)))
         self.lbl_limits.setText(
-            f"Лимиты: ↓ {self.service.settings.download_limit_kbps or '∞'} КБ/с · ↑ {self.service.settings.upload_limit_kbps or '∞'} КБ/с"
+            i18n.t(
+                "det.limits",
+                dl=self.service.settings.download_limit_kbps or "∞",
+                ul=self.service.settings.upload_limit_kbps or "∞",
+            )
         )
 
         if plan:
             self.btn_run.setEnabled(plan.ready)
-            self.btn_run.setText("Остановить модель" if entry.runtime_loaded else "Запустить модель (Run)")
+            self.btn_run.setText(i18n.t("det.run.stop") if entry.runtime_loaded else i18n.t("det.run.start"))
             self.lbl_plan.setText(
-                f"Готовность: {'ДА' if plan.ready else 'НЕТ'} — {plan.reason or 'все критические слои доступны'}\n"
-                f"Локальных слоёв: {len(plan.local_layers)} · удалённых: {len(plan.remote_layers)} · "
-                f"стоимость: {plan.total_cost_ms:.1f} мс · {plan.route_reason}"
+                i18n.t(
+                    "det.plan_line",
+                    ready=i18n.t("orch.ready_word") if plan.ready else i18n.t("orch.no").upper(),
+                    reason=plan.reason or i18n.t("det.plan_default_reason"),
+                    local=len(plan.local_layers),
+                    remote=len(plan.remote_layers),
+                    cost=f"{plan.total_cost_ms:.1f}",
+                    route_reason=plan.route_reason,
+                )
             )
             self.route_tree.clear()
             for hop in plan.route:
@@ -357,15 +453,15 @@ class DetailsPanel(QWidget):
                     [
                         hop.node,
                         hop.layers,
-                        f"{hop.latency_ms:.1f} мс",
-                        "удалённый" if hop.remote else "локальный",
-                        f"{hop.cost_ms:.1f} мс",
+                        i18n.t("orch.ms", v=f"{hop.latency_ms:.1f}"),
+                        i18n.t("det.remote_word") if hop.remote else i18n.t("det.local_word"),
+                        i18n.t("orch.ms", v=f"{hop.cost_ms:.1f}"),
                         hop.reason,
                     ]
                 )
                 item.setForeground(3, QColor("#e0a45e" if hop.remote else "#6cc06c"))
                 self.route_tree.addTopLevelItem(item)
-            self.lbl_perf.setText("R9: удалённые узлы получают только активации; промпты не передаются в каталог.")
+            self.lbl_perf.setText(i18n.t("det.perf_hint"))
         else:
             self.btn_run.setEnabled(False)
 
@@ -379,8 +475,14 @@ class DetailsPanel(QWidget):
                 total += 1
                 if entry.pieces[i] == PieceStatus.VERIFIED:
                     done += 1
-            state = "локально" if done == total else ("загрузка" if done else "нет данных")
-            holders = ", ".join(layer.holders[:3]) or ("—" if done else f"у {len(entry.peer_list)} пиров")
+            state = (
+                i18n.t("det.state.local")
+                if done == total
+                else (i18n.t("det.state.downloading") if done else i18n.t("det.state.none"))
+            )
+            holders = ", ".join(layer.holders[:3]) or (
+                "—" if done else i18n.t("det.holders_peers", n=len(entry.peer_list))
+            )
             values = [str(layer.index), layer.name, human_size(layer.size), f"{done}/{total}", holders, state]
             for col, value in enumerate(values):
                 item = QTableWidgetItem(value)
@@ -406,9 +508,14 @@ class DetailsPanel(QWidget):
                 peer.client,
                 human_speed(peer.dl_speed),
                 human_speed(peer.ul_speed),
-                f"{peer.latency_ms:.1f} мс",
-                f"{len(peer.layers)} слоёв · очередь {peer.queue_depth:.0f} · "
-                f"загрузка {peer.load * 100:.0f}% · {'жив' if peer.alive else 'недоступен'}",
+                i18n.t("orch.ms", v=f"{peer.latency_ms:.1f}"),
+                i18n.t(
+                    "det.peer_line",
+                    layers=len(peer.layers),
+                    queue=f"{peer.queue_depth:.0f}",
+                    load=f"{peer.load * 100:.0f}",
+                    alive=i18n.t("det.alive") if peer.alive else i18n.t("det.unavailable"),
+                ),
             ]
             for col, value in enumerate(values):
                 table.setItem(row, col, QTableWidgetItem(value))
@@ -421,7 +528,11 @@ class DetailsPanel(QWidget):
             states = []
         table.setRowCount(len(states))
         for row, state in enumerate(states):
-            best = f"{state.best_peer} ({state.best_ping_ms:.1f} мс)" if state.best_peer else "—"
+            best = (
+                f"{state.best_peer} ({i18n.t('orch.ms', v=f'{state.best_ping_ms:.1f}')})"
+                if state.best_peer
+                else "—"
+            )
             values = [
                 str(state.index),
                 state.name,
@@ -430,7 +541,7 @@ class DetailsPanel(QWidget):
                 str(state.target),
                 f"{state.demand:.2f}",
                 best,
-                f"{state.best_cost_ms:.1f} мс",
+                i18n.t("orch.ms", v=f"{state.best_cost_ms:.1f}"),
             ]
             for col, value in enumerate(values):
                 item = QTableWidgetItem(value)
@@ -455,19 +566,24 @@ class DetailsPanel(QWidget):
         )
         self.bar_memory_download.setValue(max(0, min(100, download_pct)))
         self.lbl_memory_download.setText(
-            f"Проверено {local}/{total} слоёв · {human_size(local_bytes)} из "
-            f"{human_size(entry.manifest.total_size)} · {download_pct}%"
+            i18n.t(
+                "det.mem_download",
+                local=local,
+                total=total,
+                bytes=human_size(local_bytes),
+                total_size=human_size(entry.manifest.total_size),
+                pct=download_pct,
+            )
         )
 
         ram_pct = int(round(warm / local * 100)) if local else 0
         self.bar_memory_ram.setValue(max(0, min(100, ram_pct)))
         self.lbl_memory_ram.setText(
-            f"В ОЗУ/VRAM {warm}/{local} проверенных слоёв · {ram_pct}%"
-            + ("" if entry.runtime_loaded else " · модель ещё не запущена (Run)")
+            i18n.t("det.mem_ram", warm=warm, local=local, pct=ram_pct)
+            + ("" if entry.runtime_loaded else i18n.t("det.mem_not_started"))
         )
         self.lbl_memory_summary.setText(
-            f"Готовность модели: {local}/{total} слоёв на HDD · "
-            f"{warm}/{total} в ОЗУ/VRAM"
+            i18n.t("det.mem_summary", local=local, total=total, warm=warm)
         )
 
         disk_ok = bool(completeness.get("complete")) or (
@@ -475,22 +591,13 @@ class DetailsPanel(QWidget):
         )
         ram_ok = local > 0 and warm == local
         if disk_ok and ram_ok:
-            text = (
-                "Готовность ОК: все слои проверены, копия на HDD подтверждена, "
-                "модель загружена в ОЗУ/VRAM. Можно открывать чат."
-            )
+            text = i18n.t("det.mem_ok")
             color = "#6cc06c"
         elif disk_ok:
-            text = (
-                "Копия на HDD подтверждена. Нажмите «Запустить модель (Run)», "
-                "чтобы загрузить проверенные слои в ОЗУ/VRAM."
-            )
+            text = i18n.t("det.mem_disk_ok")
             color = "#e0a45e"
         else:
-            text = (
-                f"Идёт докачка: проверено {local}/{total} слоёв. "
-                "Проверенные слои уже лежат на HDD, непроверенные не раздаются."
-            )
+            text = i18n.t("det.mem_healing", local=local, total=total)
             color = "#e0a45e"
         self.lbl_memory_status.setText(text)
         self.lbl_memory_status.setStyleSheet(f"font-weight: bold; color: {color};")

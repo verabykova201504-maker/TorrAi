@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from . import i18n
 from .theme import human_size, human_speed, human_time
 
 
@@ -31,19 +32,22 @@ class StatisticsView(QWidget):
         self.bar = QProgressBar()
         self.bar.setMaximum(100)
         self.table = QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels(["Релиз", "Скачано", "Отдано", "Ratio", "Скорость"])
+        self.table.setHorizontalHeaderLabels(self._headers())
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         header.setStretchLastSection(True)
         self.table.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.table.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
-        box = QGroupBox("Сводка")
+        box = QGroupBox(i18n.t("stats.summary"))
+        self._box = box
         blayout = QVBoxLayout(box)
         head = QHBoxLayout()
-        head.addWidget(QLabel("Общий обмен и токены"), 1)
+        self.lbl_head = QLabel(i18n.t("stats.total_head"))
+        head.addWidget(self.lbl_head, 1)
         btn_help = QPushButton("?")
+        self.btn_help = btn_help
         btn_help.setFixedWidth(30)
-        btn_help.setToolTip("Что значат счётчики токенов и сети")
+        btn_help.setToolTip(i18n.t("stats.help_tip"))
         btn_help.clicked.connect(self.show_help)
         head.addWidget(btn_help)
         blayout.addLayout(head)
@@ -53,27 +57,29 @@ class StatisticsView(QWidget):
         blayout.addWidget(self.bar)
         layout.addWidget(box)
         layout.addWidget(self.table, 1)
+        i18n.subscribe(self._retranslate)
+
+    @staticmethod
+    def _headers() -> list[str]:
+        return [
+            i18n.t("stats.col.release"),
+            i18n.t("stats.col.downloaded"),
+            i18n.t("stats.col.uploaded"),
+            "Ratio",
+            i18n.t("stats.col.speed"),
+        ]
+
+    def _retranslate(self) -> None:
+        self.table.setHorizontalHeaderLabels(self._headers())
+        self._box.setTitle(i18n.t("stats.summary"))
+        self.lbl_head.setText(i18n.t("stats.total_head"))
+        self.btn_help.setToolTip(i18n.t("stats.help_tip"))
+        self.refresh()
 
     def show_help(self) -> None:
         from .dialogs import HelpDialog
 
-        HelpDialog(
-            "Статистика: токены и сеть",
-            "<b>Запрошено из сети (токенов)</b><br>"
-            "Сколько раз ваш компьютер обратился к удалённым слоям модели. "
-            "Каждый такой запрос — это один токен, обработанный на чужом узле.<br><br>"
-            "<b>Отдано в сеть (токенов)</b><br>"
-            "Сколько запросов обслужил ваш узел для других участников. "
-            "Раздача повышает репутацию и кредиты сидинга (R12/R31).<br><br>"
-            "<b>Режим сети</b><br>"
-            "LAN и Интернет (DHT, пиры, web-seeds) работают вместе. TorrAi сам "
-            "выбирает доступный источник и перестраивает маршрут без ручного "
-            "переключения режимов.<br><br>"
-            "<b>Скачано / Отдано</b><br>"
-            "Это объём данных по релизам. Ratio — отношение отданного к "
-            "скачанному; учитывается в репутации и кредитах.",
-            self,
-        ).exec()
+        HelpDialog(i18n.t("stats.help.title"), i18n.t("stats.help.body"), self).exec()
 
     def refresh(self) -> None:
         entries = self.service.entries
@@ -84,14 +90,30 @@ class StatisticsView(QWidget):
         completed = sum(1 for e in entries if e.progress >= 0.999)
         tokens = self.service.token_counters()
         self.lbl_total.setText(
-            f"Релизов: {len(entries)} · завершено: {completed} · "
-            f"скачано: {human_size(down)} · отдано: {human_size(up)} · ratio: {up / max(down, 1):.2f}"
+            i18n.t(
+                "stats.total",
+                n=len(entries),
+                done=completed,
+                down=human_size(down),
+                up=human_size(up),
+                ratio=f"{up / max(down, 1):.2f}",
+            )
         )
-        self.lbl_swarm.setText(f"Суммарно ↓ {human_speed(dl)} · ↑ {human_speed(ul)} · свободно {human_size(self.service.storage.free_bytes())}")
+        self.lbl_swarm.setText(
+            i18n.t(
+                "stats.swarm",
+                dl=human_speed(dl),
+                ul=human_speed(ul),
+                free=human_size(self.service.storage.free_bytes()),
+            )
+        )
         self.lbl_network.setText(
-            f"Сеть: {self.service.network_mode} · "
-            f"запрошено из сети (токенов): {tokens['requested']} · "
-            f"отдано в сеть (токенов): {tokens['served']}"
+            i18n.t(
+                "stats.network",
+                mode=self.service.network_mode,
+                req=tokens["requested"],
+                served=tokens["served"],
+            )
         )
 
         self.bar.setValue(min(100, int(dl / (50 * 1024 * 1024) * 100)))

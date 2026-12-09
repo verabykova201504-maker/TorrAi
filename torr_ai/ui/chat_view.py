@@ -637,22 +637,22 @@ class ChatView(QWidget):
             self.lbl_no_model.setText(reason)
         # DIST-08: режим виден до отправки, а не только по ответу.
         if mode == "demo":
-            mode_text = "Режим: демо-генератор (диагностика, не модель)"
+            mode_text = i18n.t("chat.mode_demo")
         elif mode == "distributed":
             probe = getattr(self.service.gateway, "real_forward_probe", None)
             try:
-                is_real, why = probe(selected) if probe else (False, "нет пробы")
+                is_real, why = probe(selected) if probe else (False, i18n.t("det.fd_noprobe"))
             except Exception:
-                is_real, why = False, "ошибка пробы"
+                is_real, why = False, i18n.t("det.fd_probe_error")
             mode_text = (
-                "Режим: распределённый реальный forward"
+                i18n.t("chat.mode_real")
                 if is_real
-                else f"Режим: демо-протокол (fallback): {why}"
+                else i18n.t("chat.mode_fallback", why=why)
             )
         elif mode == "llama-server":
-            mode_text = "Режим: llama-server (внешний рантайм)"
+            mode_text = i18n.t("chat.mode_llama")
         else:
-            mode_text = "Режим: OpenAI-совместимый API"
+            mode_text = i18n.t("chat.mode_openai")
         self.lbl_mode.setText(mode_text)
 
     # ---------- адаптивные возможности ----------

@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.25 · 2026-12-10
+**Plan version:** 1.26 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -513,3 +513,4 @@ file and a URL on a real model.
 | 1.23 | 2026-12-10 | DIST-08 ✅: `real_forward_probe` + real/demo indicators in chat and details; `RealForwardProbeTests` |
 | 1.24 | 2026-12-10 | OPS-01/02 ✅: full CI (Windows+Linux: docs/compileall/mojibake/F821/unit/smoke/simulation), `tools/check_mojibake.py` |
 | 1.25 | 2026-12-10 | UI-01 🟨: i18n infrastructure and main window/toolbars/chat migrated to the dictionary, language switches without restart; `I18nTests` + smoke |
+| 1.26 | 2026-12-10 | UI-01 🟨 (continued): statistics/orchestrator/details/theme migrated to the dictionary, size/time units follow the language; dialogs, chat and settings remain |

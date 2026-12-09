@@ -7809,6 +7809,25 @@ class I18nTests(unittest.TestCase):
     def test_settings_default_language_ru(self) -> None:
         self.assertEqual(Settings().ui_language, "ru")
 
+    def test_ru_en_key_parity(self) -> None:
+        from torr_ai.ui.i18n import STRINGS
+
+        self.assertEqual(set(STRINGS["ru"]), set(STRINGS["en"]))
+
+    def test_human_units_follow_language(self) -> None:
+        from torr_ai.ui import i18n
+        from torr_ai.ui.theme import human_size, human_time
+
+        try:
+            i18n.set_language("ru")
+            self.assertEqual(human_size(2048), "2.0 КБ")
+            self.assertEqual(human_time(125), "2 мин 5 с")
+            i18n.set_language("en")
+            self.assertEqual(human_size(2048), "2.0 KB")
+            self.assertEqual(human_time(125), "2 min 5s")
+        finally:
+            i18n.set_language("ru")
+
 
 if __name__ == "__main__":
     unittest.main()
