@@ -601,7 +601,7 @@ class DistributedAdapter(BaseAdapter):
                         raise RuntimeError(f"нет узла для слоя {index}")
                     try:
                         state, kv_cache[index] = self._forward_remote(
-                            address, plan.entry_id, index, state, kv_cache[index], window, session_id
+                            address, plan.entry_id, index, state, kv_cache[index], window, session_id, cancel
                         )
                     except Exception as exc:
                         if self.orchestrator is not None:
@@ -689,8 +689,14 @@ class DistributedAdapter(BaseAdapter):
             ),
         )
 
-    def _forward_remote(self, address, entry_id, index, state, kv, window, session=None):
-        """DIST-05: RPC с сессионным KV; fallback для клиентов без параметра session."""
+    def _forward_remote(self, address, entry_id, index, state, kv, window, session=None, cancel=None):
+        """DIST-05/06: RPC с сессионным KV и отменой; fallback для старых клиентов."""
+        try:
+            return self.remote.forward_state(
+                address, entry_id, index, state, kv, window, session=session, cancel=cancel
+            )
+        except TypeError:
+            pass
         try:
             return self.remote.forward_state(
                 address, entry_id, index, state, kv, window, session=session
@@ -775,7 +781,7 @@ class DistributedAdapter(BaseAdapter):
                         raise RuntimeError(f"нет узла для слоя {index}")
                     try:
                         state, kv_cache[index] = self._forward_remote(
-                            address, plan.entry_id, index, state, kv_cache[index], window, session_id
+                            address, plan.entry_id, index, state, kv_cache[index], window, session_id, cancel
                         )
                     except Exception:
                         if self.orchestrator is not None:

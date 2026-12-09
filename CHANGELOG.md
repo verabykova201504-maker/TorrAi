@@ -14,6 +14,9 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- RPC hardening (DIST-06): forward RPC retries transient failures with a freshly
+  signed request per attempt, surfaces HTTP error bodies, and honours a cancel
+  event between attempts.
 - Owner-side session KV (DIST-05): layer nodes store KV per RPC session (LRU,
   sliding window), verified by `kv_sha256`; clients may omit KV from requests.
 - Real distributed forward (DIST-04): when a GGUF tokenizer and kernel are

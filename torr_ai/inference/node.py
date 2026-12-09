@@ -994,8 +994,10 @@ class RemoteLayerClient:
         local_address: str = "",
         observer_key=None,
         credit_checkpoint_publisher=None,
+        forward_retries: int = 1,
     ) -> None:
         self.settings = settings
+        self.forward_retries = max(0, int(forward_retries))
         self.ledger = ledger
         self.node_id = node_id
         self.local_address = local_address
@@ -1496,41 +1498,66 @@ class RemoteLayerClient:
         kv: KVState | None,
         window: int,
         session: str | None = None,
+        cancel=None,
     ) -> tuple[list[float], KVState]:
         clean_activation = _clean_activation(activation)
         window = max(1, min(window, MAX_KV_TOKENS))
         clean_kv = _clean_kv(kv, len(clean_activation), window)
-        payload = {
-            "release": release_id,
-            "index": int(index),
-            "activation": clean_activation,
-            "kv": clean_kv,
-            "window": window,
-            "ts": int(time.time()),
-            "nonce": uuid.uuid4().hex,
-        }
-        if session:
-            payload["session"] = str(session)[:128]
+        # DIST-06: каждая попытка заново подписывает запрос (свежие ts/nonce
+        # и voucher), повторяются только транзиентные сбои до ответа.
+        attempts = self.forward_retries + 1
+        body = b""
+        response = None
         voucher_data: dict | None = None
-        try:
-            if (
-                getattr(self.settings, "credit_vouchers_enabled", False)
-                or getattr(self.settings, "credit_checkpoints_enabled", False)
-                or getattr(self.settings, "credit_spend_receipts_enabled", False)
-            ) and self.settings.enable_credits:
-                voucher_data = self._require_voucher(
-                    address, self.settings.credit_per_forward, release_id, index
+        for attempt in range(attempts):
+            if cancel is not None and cancel.is_set():
+                raise NodeUnavailable("генерация отменена пользователем")
+            payload = {
+                "release": release_id,
+                "index": int(index),
+                "activation": clean_activation,
+                "kv": clean_kv,
+                "window": window,
+                "ts": int(time.time()),
+                "nonce": uuid.uuid4().hex,
+            }
+            if session:
+                payload["session"] = str(session)[:128]
+            voucher_data = None
+            try:
+                if (
+                    getattr(self.settings, "credit_vouchers_enabled", False)
+                    or getattr(self.settings, "credit_checkpoints_enabled", False)
+                    or getattr(self.settings, "credit_spend_receipts_enabled", False)
+                ) and self.settings.enable_credits:
+                    voucher_data = self._require_voucher(
+                        address, self.settings.credit_per_forward, release_id, index
+                    )
+                    payload["voucher"] = voucher_data
+                request = _signed_post(
+                    _base_url(address, self.settings.layer_node_tls), self.settings.mesh_secret, FORWARD_PATH, payload
                 )
-                payload["voucher"] = voucher_data
-            request = _signed_post(
-                _base_url(address, self.settings.layer_node_tls), self.settings.mesh_secret, FORWARD_PATH, payload
-            )
-            with urllib.request.urlopen(
-                request, timeout=self.settings.remote_layer_timeout_ms / 1000.0, context=self._ssl()
-            ) as response:
-                body = response.read()
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            raise NodeUnavailable(str(exc)) from exc
+                with urllib.request.urlopen(
+                    request, timeout=self.settings.remote_layer_timeout_ms / 1000.0, context=self._ssl()
+                ) as response:
+                    body = response.read()
+                break
+            except urllib.error.HTTPError as exc:
+                detail = ""
+                try:
+                    detail = exc.read().decode("utf-8", "replace").strip()[:200]
+                except Exception:
+                    detail = ""
+                if exc.code in (502, 503, 504) and attempt < attempts - 1:
+                    time.sleep(0.25 * (attempt + 1))
+                    continue
+                raise NodeUnavailable(
+                    f"узел вернул HTTP {exc.code}: {detail or exc.reason}"
+                ) from exc
+            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                if attempt == attempts - 1:
+                    raise NodeUnavailable(str(exc)) from exc
+                time.sleep(0.25 * (attempt + 1))
         meta = self._verify_response(response, body)
         if meta["sha256"] != hashlib.sha256(body).hexdigest():
             raise NodeUnavailable("R1: хеш ответа узла не совпал")
@@ -1578,17 +1605,20 @@ class RemoteLayerClient:
         kv: KVState | None = None,
         window: int = MAX_KV_TOKENS,
         session: str | None = None,
+        cancel=None,
     ) -> tuple[list[float], KVState]:
         """Signed RPC with rolling KV state; both activation and KV are verified.
 
         DIST-05: при ``session`` KV хранит владелец слоя и возвращает его
         только для проверки SHA-256; клиентский ``kv`` игнорируется сервером.
+        DIST-06: ``cancel`` (threading.Event) проверяется перед каждой
+        попыткой; in-flight запрос ограничен remote_layer_timeout.
         """
         started = time.perf_counter()
         try:
             self._check_credit(self.settings.credit_per_forward)
             values, updated_kv = self._forward_raw(
-                address, release_id, index, activation, kv, window, session=session
+                address, release_id, index, activation, kv, window, session=session, cancel=cancel
             )
             self._record_ok(
                 address,

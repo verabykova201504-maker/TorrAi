@@ -7504,6 +7504,138 @@ class KvSessionTests(unittest.TestCase):
                 node.stop()
 
 
+class DistRpcRetryTests(unittest.TestCase):
+    """DIST-06: retry транзиентных сбоев RPC, читаемые HTTP-ошибки, отмена."""
+
+    def _signed_response(self, settings, activation, kv):
+        from torr_ai.inference.node import canonical_json, hmac_hex
+
+        payload = {
+            "release": "test/model-q4",
+            "index": 0,
+            "activation": activation,
+            "sha256": hashlib.sha256(canonical_json(activation)).hexdigest(),
+            "kv": kv,
+            "kv_sha256": hashlib.sha256(canonical_json(kv)).hexdigest(),
+            "window": 4,
+            "session": "",
+        }
+        body = canonical_json(payload)
+        headers = {
+            "X-TorrAi-Sig": hmac_hex(settings.mesh_secret, hashlib.sha256(body).digest()),
+            "X-TorrAi-Sha256": hashlib.sha256(body).hexdigest(),
+        }
+
+        class FakeResponse:
+            def __init__(self) -> None:
+                self.headers = headers
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self) -> bytes:
+                return body
+
+        return FakeResponse()
+
+    def test_retry_on_503_then_success(self) -> None:
+        from torr_ai.inference import node as node_module
+        from torr_ai.inference.node import RemoteLayerClient
+
+        settings = Settings(mesh_secret="retry-secret", layer_node_tls=False)
+        calls = {"count": 0}
+
+        def fake_urlopen(request, timeout=None, context=None):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                raise urllib.error.HTTPError(
+                    "http://127.0.0.1:1/v1/forward",
+                    503,
+                    "Service Unavailable",
+                    {},
+                    io.BytesIO(b'{"error":"node busy"}'),
+                )
+            return self._signed_response(settings, [0.1, 0.2], [[0.1, 0.2]])
+
+        original = node_module.urllib.request.urlopen
+        node_module.urllib.request.urlopen = fake_urlopen
+        try:
+            client = RemoteLayerClient(settings, forward_retries=1)
+            values, kv = client.forward_state(
+                "127.0.0.1:1", "test/model-q4", 0, [0.1, 0.2], window=4
+            )
+        finally:
+            node_module.urllib.request.urlopen = original
+        self.assertEqual(calls["count"], 2)
+        self.assertEqual(values, [0.1, 0.2])
+        self.assertEqual(kv, [[0.1, 0.2]])
+
+    def test_http_400_not_retried_and_detail_shown(self) -> None:
+        from torr_ai.inference import node as node_module
+        from torr_ai.inference.node import NodeUnavailable, RemoteLayerClient
+
+        settings = Settings(mesh_secret="retry-secret", layer_node_tls=False)
+        calls = {"count": 0}
+
+        def fake_urlopen(request, timeout=None, context=None):
+            calls["count"] += 1
+            raise urllib.error.HTTPError(
+                "http://127.0.0.1:1/v1/forward",
+                400,
+                "Bad Request",
+                {},
+                io.BytesIO(b'{"error":"bad layer"}'),
+            )
+
+        original = node_module.urllib.request.urlopen
+        node_module.urllib.request.urlopen = fake_urlopen
+        try:
+            client = RemoteLayerClient(settings, forward_retries=3)
+            with self.assertRaises(NodeUnavailable) as ctx:
+                client.forward_state("127.0.0.1:1", "test/model-q4", 0, [0.1], window=4)
+        finally:
+            node_module.urllib.request.urlopen = original
+        self.assertEqual(calls["count"], 1)
+        self.assertIn("HTTP 400", str(ctx.exception))
+        self.assertIn("bad layer", str(ctx.exception))
+
+    def test_connection_failure_retries_exhausted(self) -> None:
+        from torr_ai.inference import node as node_module
+        from torr_ai.inference.node import NodeUnavailable, RemoteLayerClient
+
+        settings = Settings(mesh_secret="retry-secret", layer_node_tls=False)
+        calls = {"count": 0}
+
+        def fake_urlopen(request, timeout=None, context=None):
+            calls["count"] += 1
+            raise urllib.error.URLError("connection refused")
+
+        original = node_module.urllib.request.urlopen
+        node_module.urllib.request.urlopen = fake_urlopen
+        try:
+            client = RemoteLayerClient(settings, forward_retries=1)
+            with self.assertRaises(NodeUnavailable):
+                client.forward_state("127.0.0.1:1", "test/model-q4", 0, [0.1], window=4)
+        finally:
+            node_module.urllib.request.urlopen = original
+        self.assertEqual(calls["count"], 2)
+
+    def test_cancel_before_attempt(self) -> None:
+        from torr_ai.inference.node import NodeUnavailable, RemoteLayerClient
+
+        settings = Settings(mesh_secret="retry-secret", layer_node_tls=False)
+        client = RemoteLayerClient(settings)
+        cancel = threading.Event()
+        cancel.set()
+        with self.assertRaises(NodeUnavailable):
+            client.forward_state(
+                "127.0.0.1:1", "test/model-q4", 0, [0.1], window=4, cancel=cancel
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
 
