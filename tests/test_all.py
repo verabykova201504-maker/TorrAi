@@ -7855,6 +7855,33 @@ class ThemeTests(unittest.TestCase):
         self.assertEqual(Settings().ui_theme, "dark")
 
 
+class ToastLogTests(unittest.TestCase):
+    """UI-11: журнал ошибок (порядок, ограничение, очистка, формат строки)."""
+
+    def test_record_order_cap_and_clear(self) -> None:
+        from torr_ai.ui.toasts import MAX_ERRORS, ErrorLog
+
+        log = ErrorLog(capacity=3)
+        log.record("T1", "first", timestamp=1000.0)
+        log.record("T2", "second", timestamp=2000.0)
+        items = log.items()
+        self.assertEqual([item.title for item in items], ["T2", "T1"])
+        for i in range(MAX_ERRORS + 10):
+            log.record("X", f"e{i}")
+        self.assertEqual(len(log), 3)
+        log.clear()
+        self.assertEqual(len(log), 0)
+        self.assertEqual(log.items(), [])
+
+    def test_format_error_line(self) -> None:
+        from torr_ai.ui.toasts import ErrorLog, format_error_line
+
+        log = ErrorLog()
+        record = log.record("Проверка", "плохой кусок", timestamp=0.0)
+        line = format_error_line(record)
+        self.assertIn("Проверка: плохой кусок", line)
+
+
 if __name__ == "__main__":
     unittest.main()
 

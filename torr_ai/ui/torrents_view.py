@@ -294,6 +294,23 @@ class TorrentsView(QWidget):
                 QMessageBox.warning(self, i18n.t("tor.error_title"), str(exc))
         self.refresh()
 
+    def _notify_error(self, title: str, text: str) -> None:
+        """UI-11: ошибка тостом окна, если доступно; иначе классический диалог."""
+        window = self.window()
+        notify = getattr(window, "notify_error", None)
+        if callable(notify):
+            notify(title, text)
+        else:
+            QMessageBox.warning(self, title, text)
+
+    def _notify_success(self, title: str, text: str) -> None:
+        window = self.window()
+        notify = getattr(window, "notify", None)
+        if callable(notify):
+            notify(title, text, kind="success")
+        else:
+            QMessageBox.information(self, title, text)
+
     def _select_and_offer_chat(self, entry) -> None:
         self._selected = entry.id
         self.details.set_entry(entry)
@@ -343,7 +360,7 @@ class TorrentsView(QWidget):
                 )
                 self._select_and_offer_chat(entry)
         except Exception as exc:
-            QMessageBox.warning(self, i18n.t("tor.import_error_title"), str(exc))
+            self._notify_error(i18n.t("tor.import_error_title"), str(exc))
         self.refresh()
 
     def _import_local_file(self, options: dict) -> None:
@@ -367,7 +384,7 @@ class TorrentsView(QWidget):
 
         def _on_failed(message: str) -> None:
             progress.close()
-            QMessageBox.critical(self, i18n.t("tor.import_error_title"), message)
+            self._notify_error(i18n.t("tor.import_error_title"), message)
             self.refresh()
 
         progress.canceled.connect(worker.cancel)
@@ -382,8 +399,7 @@ class TorrentsView(QWidget):
             return
         try:
             entry = self.service.pack_bundle(**dialog.options())
-            QMessageBox.information(
-                self,
+            self._notify_success(
                 i18n.t("tor.bundle_done_title"),
                 i18n.t(
                     "tor.bundle_done_body",
@@ -393,7 +409,7 @@ class TorrentsView(QWidget):
                 ),
             )
         except Exception as exc:
-            QMessageBox.warning(self, i18n.t("tor.bundle_error_title"), str(exc))
+            self._notify_error(i18n.t("tor.bundle_error_title"), str(exc))
         self.refresh()
 
     def add_demo(self) -> None:
@@ -423,7 +439,7 @@ class TorrentsView(QWidget):
             try:
                 report = self.service.recheck_report(entry.id)
             except Exception as exc:
-                QMessageBox.warning(self, i18n.t("tor.verify_error_title"), str(exc))
+                self._notify_error(i18n.t("tor.verify_error_title"), str(exc))
                 self.refresh()
                 return
             verdict = report["verdict"]
@@ -521,11 +537,9 @@ class TorrentsView(QWidget):
         if entry := self.selected:
             try:
                 path = self.service.seed_from_cache(entry.id)
-                QMessageBox.information(
-                    self, i18n.t("tor.seeding_title"), i18n.t("tor.seed_ready", path=path)
-                )
+                self._notify_success(i18n.t("tor.seeding_title"), i18n.t("tor.seed_ready", path=path))
             except RuntimeError as exc:
-                QMessageBox.warning(self, i18n.t("tor.seeding_title"), str(exc))
+                self._notify_error(i18n.t("tor.seeding_title"), str(exc))
 
     def publish(self) -> None:
         if not (entry := self.selected):
@@ -534,9 +548,9 @@ class TorrentsView(QWidget):
         if dialog.exec() and dialog.agreed:
             try:
                 self.service.publish_release(entry.id, consent=dialog.agreed)
-                QMessageBox.information(self, i18n.t("tor.publish_title"), i18n.t("tor.published"))
+                self._notify_success(i18n.t("tor.publish_title"), i18n.t("tor.published"))
             except (PermissionError, RuntimeError) as exc:
-                QMessageBox.warning(self, i18n.t("tor.publish_title"), str(exc))
+                self._notify_error(i18n.t("tor.publish_title"), str(exc))
 
     def toggle_runtime(self) -> None:
         if entry := self.selected:

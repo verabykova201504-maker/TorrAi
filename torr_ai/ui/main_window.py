@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
+    QPushButton,
     QSizePolicy,
     QTabWidget,
     QToolBar,
@@ -20,6 +21,7 @@ from .orchestrator_view import OrchestratorView
 from .settings_view import RulesView, SettingsView
 from .statistics_view import StatisticsView
 from .theme import apply_theme, expanding, fit_to_screen, human_size, human_speed
+from .toasts import ErrorCenterDialog, ErrorLog, ToastHost
 from .torrents_view import TorrentsView
 
 
@@ -79,6 +81,10 @@ class MainWindow(QMainWindow):
 
         self._make_toolbar()
         self._make_status()
+        # UI-11: тосты поверх центрального виджета + журнал ошибок.
+        self._error_log = ErrorLog()
+        self._toasts = ToastHost(self.tabs)
+        self._update_error_badge()
 
         self.log_view = QPlainTextEdit()
         self.log_view.setReadOnly(True)
@@ -123,6 +129,7 @@ class MainWindow(QMainWindow):
         ):
             action.setText(i18n.t(key))
         self._dock.setWindowTitle(i18n.t("dock.log"))
+        self._update_error_badge()
         self._tick()
 
     def _make_toolbar(self) -> None:
@@ -155,6 +162,8 @@ class MainWindow(QMainWindow):
             f"API: http://{self.service.settings.api_host}:{self.service.settings.api_port}/v1"
         )
         self.lbl_api.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.btn_errors = QPushButton(i18n.t("toasts.button"))
+        self.btn_errors.clicked.connect(lambda: self._show_error_center())
         for widget, stretch in (
             (self.lbl_dht, 0),
             (self.lbl_network, 0),
@@ -164,6 +173,7 @@ class MainWindow(QMainWindow):
             (self.lbl_api, 1),
         ):
             self.statusBar().addWidget(widget, stretch)
+        self.statusBar().addWidget(self.btn_errors, 0)
         self.statusBar().showMessage(i18n.t("status.ready"))
 
     def _tick(self) -> None:
@@ -213,6 +223,34 @@ class MainWindow(QMainWindow):
     def _on_log(self, text: str) -> None:
         self.log_view.appendPlainText(text)
         self.statusBar().showMessage(text[:120], 4000)
+        lowered = text.lower()
+        if "ошибк" in lowered or "error" in lowered or "failed" in lowered:
+            self._error_log.record("log", text)
+            self._update_error_badge()
+
+    def notify(self, title: str, text: str = "", *, kind: str = "info") -> None:
+        """UI-11: всплывающее уведомление (тост) без модального диалога."""
+        self._toasts.show_toast(title, text, kind=kind)
+
+    def notify_error(self, title: str, text: str = "") -> None:
+        """UI-11: ошибка → тост + запись в центр ошибок + бейдж в статус-баре."""
+        self._error_log.record(title, text)
+        self._update_error_badge()
+        self._toasts.show_toast(title, text, kind="error")
+
+    def _update_error_badge(self) -> None:
+        count = len(getattr(self, "_error_log", []))
+        suffix = f" ({count})" if count else ""
+        if hasattr(self, "btn_errors"):
+            self.btn_errors.setText(i18n.t("toasts.button") + suffix)
+
+    def _show_error_center(self, *, modal: bool = True) -> ErrorCenterDialog:
+        dialog = ErrorCenterDialog(
+            self._error_log, self, on_change=self._update_error_badge
+        )
+        if modal:
+            dialog.exec()
+        return dialog
 
     def _show_nodes(self) -> None:
         from .dialogs import NodesDialog

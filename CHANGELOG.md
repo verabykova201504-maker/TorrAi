@@ -14,6 +14,9 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Toasts and error centre (UI-11): overlay toasts with auto-dismiss, a 100-entry
+  error log dialog (copy/clear) and a status-bar badge; wired into import,
+  bundle, seeding, publishing and reverify flows.
 - Interface themes (UI-10): dark/light/system palettes in `ui/theme.py`, applied
   app-wide without restart via `Settings.ui_theme` and the settings combo.
 - Interface localisation (UI-01 ✅): `ui/i18n.py` RU/EN dictionary with live

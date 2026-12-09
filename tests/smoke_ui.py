@@ -56,6 +56,16 @@ def main() -> int:
     _theme.apply_theme("dark")
     app.processEvents()
     assert "#1e1f22" in app.styleSheet(), app.styleSheet()[:80]
+    # UI-11: тост ошибки + бейдж + центр ошибок.
+    window.notify_error("SmokeTitle", "SmokeText")
+    app.processEvents()
+    assert window._toasts.toast_count >= 1
+    assert "(1)" in window.btn_errors.text(), window.btn_errors.text()
+    error_dialog = window._show_error_center(modal=False)
+    app.processEvents()
+    assert error_dialog.error_list.count() >= 1
+    assert "SmokeText" in error_dialog.copy_text()
+    error_dialog.close()
     _i18n.set_language("ru")
     app.processEvents()
     assert window.tabs.tabText(0) == "Торренты"
