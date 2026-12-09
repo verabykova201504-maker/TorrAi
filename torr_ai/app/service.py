@@ -100,7 +100,7 @@ def build_manifest_from_torrent_bytes(
 
     summary = torrent_summary(torrent_bytes)
     resolved_name = str(name or "").strip()
-    if not resolved_name or resolved_name == "Локальная модель":
+    if not resolved_name or resolved_name in ("Локальная модель", "Local model"):
         resolved_name = summary.name
     return Manifest(
         release_id="local/" + summary.infohash[:12],

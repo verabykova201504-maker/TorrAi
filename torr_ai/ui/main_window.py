@@ -126,7 +126,7 @@ class MainWindow(QMainWindow):
         self._tick()
 
     def _make_toolbar(self) -> None:
-        bar = QToolBar("Главная")
+        bar = QToolBar(i18n.t("main.toolbar"))
         self.addToolBar(bar)
         self._act_chat = QAction(i18n.t("action.chat"), self)
         self._act_chat.triggered.connect(lambda: self.tabs.setCurrentWidget(self.chat))
@@ -147,9 +147,9 @@ class MainWindow(QMainWindow):
 
     def _make_status(self) -> None:
         self.lbl_dht = ElidedLabel("DHT: —")
-        self.lbl_network = ElidedLabel("Сеть: —")
-        self.lbl_tokens = ElidedLabel("Токены: —")
-        self.lbl_disk = ElidedLabel("Свободно: —")
+        self.lbl_network = ElidedLabel(i18n.t("status.network", mode="—"))
+        self.lbl_tokens = ElidedLabel(i18n.t("status.tokens", requested="—", served="—"))
+        self.lbl_disk = ElidedLabel(i18n.t("status.free", size="—"))
         self.lbl_speed = ElidedLabel("↓ — ↑ —")
         self.lbl_api = ElidedLabel(
             f"API: http://{self.service.settings.api_host}:{self.service.settings.api_port}/v1"
@@ -224,22 +224,18 @@ class MainWindow(QMainWindow):
         s = self.service.settings
         QMessageBox.information(
             self,
-            "Локальный API",
-            f"OpenAI-совместимый endpoint:\nhttp://{s.api_host}:{s.api_port}/v1/chat/completions\n\n"
-            "GET /v1/models · GET /v1/status · GET /v1/orchestrator/state\n"
-            "POST /v1/images/generations · POST /v1/audio/speech\n"
-            "Потоковый режим: stream: true; вложения — content parts image_url/input_audio",
+            i18n.t("main.api_title"),
+            i18n.t(
+                "main.api_body",
+                url=f"http://{s.api_host}:{s.api_port}/v1/chat/completions",
+            ),
         )
 
     def _about(self) -> None:
         QMessageBox.about(
             self,
             "TorrAi",
-            f"TorrAi {__version__}\n\nРаспределённое хранение и запуск локальных ИИ-моделей в стиле BitTorrent.\n"
-            "Интерфейс uTorrent-стиля: список релизов, куски/слои, пиры, скорости, доверие.\n"
-            "Вкладка «Чат» — потоковое общение с запущенной моделью и маршрутом слоёв.\n\n"
-            "R1–R33: подписи, хеши, квота, критические слои, приватность активаций, "
-            "репутация и кредиты.",
+            i18n.t("main.about_body", version=__version__),
         )
 
     def closeEvent(self, event) -> None:  # noqa: N802

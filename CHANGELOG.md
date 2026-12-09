@@ -17,8 +17,8 @@ Behavior, API and architecture details live in the bilingual documentation:
 - Interface localisation foundation (UI-01 🟨): `ui/i18n.py` RU/EN dictionary with
   live language switching (no restart), `Settings.ui_language` and a settings
   combo; main window, tabs, toolbars, status bar and chat buttons migrated.
-  Statistics, orchestrator, release-details and size/time units followed;
-  dialogs, chat body and settings strings remain.
+  Statistics, orchestrator, release-details, all dialogs, the torrent table
+  and size/time units followed; chat body and settings strings remain.
 - Full CI (OPS-01/02): GitHub Actions now run docs checks plus Windows/Linux
   compileall, mojibake (`tools/check_mojibake.py`), F821 undefined-name checks,
   unit tests, UI smoke and process simulation.

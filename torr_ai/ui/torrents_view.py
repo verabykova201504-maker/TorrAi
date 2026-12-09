@@ -26,11 +26,15 @@ from .dialogs import (
     IncompleteModelsDialog,
     _LocalImportWorker,
 )
+from . import i18n
 from .theme import human_size, human_speed, human_time
 
+# UI-01: ключи словаря вместо литералов — заголовки следуют языку.
 COLUMNS = [
-    "Название", "Размер", "Готовность", "Слои", "↓ Скорость", "↑ Скорость",
-    "Сиды/Пиры", "ETA", "Приоритет", "Статус", "Здоровье", "Хеш", "Лицензия",
+    "tor.col.name", "tor.col.size", "tor.col.readiness", "tor.col.layers",
+    "tor.col.down", "tor.col.up", "tor.col.seeds_peers", "tor.col.eta",
+    "tor.col.priority", "tor.col.status", "tor.col.health", "tor.col.hash",
+    "tor.col.license",
 ]
 
 
@@ -79,7 +83,7 @@ class TorrentTableModel(QAbstractTableModel):
         if role != Qt.ItemDataRole.DisplayRole:
             return None
         if orientation == Qt.Orientation.Horizontal:
-            return COLUMNS[section] if section < len(COLUMNS) else None
+            return i18n.t(COLUMNS[section]) if section < len(COLUMNS) else None
         return section + 1
 
     def entry_at(self, row: int) -> TorrentEntry | None:
@@ -111,10 +115,7 @@ class TorrentTableModel(QAbstractTableModel):
             ]
             return values[index.column()] if index.column() < len(values) else None
         if role == Qt.ItemDataRole.ToolTipRole and index.column() == 8:
-            return (
-                "Приоритет загрузки 0–9 (9 — первым в очереди).\n"
-                "Двойной клик по ячейке — изменить."
-            )
+            return i18n.t("tor.priority_tip")
         if role == Qt.ItemDataRole.ForegroundRole:
             from PySide6.QtGui import QColor
 
@@ -166,7 +167,7 @@ class TorrentsView(QWidget):
         splitter.setStretchFactor(1, 2)
         self.details.setMinimumHeight(160)
 
-        self.toolbar = QToolBar("Торренты")
+        self.toolbar = QToolBar(i18n.t("tab.torrents"))
         # UI-01: тексты действий — через словарь i18n, смена языка без перезапуска.
         from . import i18n as _i18n
 
@@ -254,8 +255,8 @@ class TorrentsView(QWidget):
             self.service.set_selected_release(item.id)
             answer = QMessageBox.question(
                 self,
-                "Модель готова",
-                f"Релиз «{item.manifest.name}» полностью скачан и проверен. Открыть чат?",
+                i18n.t("tor.model_ready_title"),
+                i18n.t("tor.release_ready_question", name=item.manifest.name),
             )
             if answer == QMessageBox.StandardButton.Yes:
                 self.open_chat_requested.emit(item.id)
@@ -290,7 +291,7 @@ class TorrentsView(QWidget):
                 manifest = sign_manifest(manifest, self.service.signer)
                 self.service.add_torrent(manifest, torrent_bytes=dialog.torrent_data)
             except Exception as exc:
-                QMessageBox.warning(self, "Ошибка", str(exc))
+                QMessageBox.warning(self, i18n.t("tor.error_title"), str(exc))
         self.refresh()
 
     def _select_and_offer_chat(self, entry) -> None:
@@ -300,8 +301,8 @@ class TorrentsView(QWidget):
         if entry.progress >= 1.0 and entry.verification and entry.verification.ok:
             answer = QMessageBox.question(
                 self,
-                "Модель готова",
-                "Модель загружена и проверена. Открыть чат сейчас?",
+                i18n.t("tor.model_ready_title"),
+                i18n.t("tor.model_ready_question"),
             )
             if answer == QMessageBox.StandardButton.Yes:
                 self.open_chat_requested.emit(entry.id)
@@ -342,12 +343,12 @@ class TorrentsView(QWidget):
                 )
                 self._select_and_offer_chat(entry)
         except Exception as exc:
-            QMessageBox.warning(self, "Ошибка импорта", str(exc))
+            QMessageBox.warning(self, i18n.t("tor.import_error_title"), str(exc))
         self.refresh()
 
     def _import_local_file(self, options: dict) -> None:
-        progress = QProgressDialog("Хеширование и сборка релиза…", "Отмена", 0, 100, self)
-        progress.setWindowTitle("Импорт модели")
+        progress = QProgressDialog(i18n.t("tor.importing"), i18n.t("dlg.url.cancel"), 0, 100, self)
+        progress.setWindowTitle(i18n.t("dlg.wizard.title"))
         progress.setMinimumDuration(0)
         worker = _LocalImportWorker(self.service, options)
         self._local_import_worker = worker
@@ -366,7 +367,7 @@ class TorrentsView(QWidget):
 
         def _on_failed(message: str) -> None:
             progress.close()
-            QMessageBox.critical(self, "Ошибка импорта", message)
+            QMessageBox.critical(self, i18n.t("tor.import_error_title"), message)
             self.refresh()
 
         progress.canceled.connect(worker.cancel)
@@ -383,21 +384,23 @@ class TorrentsView(QWidget):
             entry = self.service.pack_bundle(**dialog.options())
             QMessageBox.information(
                 self,
-                "Бандл собран",
-                f"Релиз {entry.id} готов.\n"
-                f"Файлов: {len(entry.manifest.files)}, "
-                f"компонентов: {len(entry.manifest.components)}.\n"
-                "Дальше можно нажать «Сидить из кэша» или «Опубликовать».",
+                i18n.t("tor.bundle_done_title"),
+                i18n.t(
+                    "tor.bundle_done_body",
+                    id=entry.id,
+                    files=len(entry.manifest.files),
+                    components=len(entry.manifest.components),
+                ),
             )
         except Exception as exc:
-            QMessageBox.warning(self, "Ошибка сборки бандла", str(exc))
+            QMessageBox.warning(self, i18n.t("tor.bundle_error_title"), str(exc))
         self.refresh()
 
     def add_demo(self) -> None:
         try:
             self.service.add_demo()
         except Exception as exc:
-            QMessageBox.warning(self, "Ошибка", str(exc))
+            QMessageBox.warning(self, i18n.t("tor.error_title"), str(exc))
         self.refresh()
 
     def pause(self) -> None:
@@ -410,7 +413,7 @@ class TorrentsView(QWidget):
 
     def remove(self) -> None:
         if rid := self.selected_id():
-            if QMessageBox.question(self, "Удалить", "Удалить релиз из списка? Файлы останутся на диске.") == QMessageBox.StandardButton.Yes:
+            if QMessageBox.question(self, i18n.t("tor.remove_title"), i18n.t("tor.remove_question")) == QMessageBox.StandardButton.Yes:
                 self.service.remove_torrent(rid)
                 self._selected = None
                 self.refresh()
@@ -420,38 +423,60 @@ class TorrentsView(QWidget):
             try:
                 report = self.service.recheck_report(entry.id)
             except Exception as exc:
-                QMessageBox.warning(self, "Ошибка проверки", str(exc))
+                QMessageBox.warning(self, i18n.t("tor.verify_error_title"), str(exc))
                 self.refresh()
                 return
             verdict = report["verdict"]
             lines = [
-                f"{'OK' if report['ok'] else 'Проблемы'} · подпись: {verdict['label']}"
+                i18n.t(
+                    "tor.report.head_ok" if report["ok"] else "tor.report.head_bad",
+                    label=verdict["label"],
+                )
             ]
             if verdict["reasons"]:
-                lines.append("Причины: " + "; ".join(str(r) for r in verdict["reasons"][:4]))
+                lines.append(
+                    i18n.t(
+                        "tor.report.reasons",
+                        reasons="; ".join(str(r) for r in verdict["reasons"][:4]),
+                    )
+                )
             bad_files = [
                 str(f["path"])
                 for f in report["files"]
                 if not f["present"] or not f["size_ok"] or f["sha256_ok"] is False
             ]
             lines.append(
-                f"Файлы: {len(report['files']) - len(bad_files)}/{len(report['files'])} в порядке"
-                + (f" (проблемы: {', '.join(bad_files[:3])})" if bad_files else "")
+                i18n.t(
+                    "tor.report.files",
+                    ok=len(report["files"]) - len(bad_files),
+                    total=len(report["files"]),
+                )
+                + (i18n.t("tor.report.files_problems", list=", ".join(bad_files[:3])) if bad_files else "")
             )
             pieces = report["pieces"]
             if pieces["has_hashes"]:
                 lines.append(
-                    f"Куски: проверено {pieces['verified']}, битых {len(pieces['failed'])}, "
-                    f"отсутствует {pieces['missing']} из {pieces['total']}"
-                    + (f" (битые: {pieces['failed'][:8]})" if pieces["failed"] else "")
+                    i18n.t(
+                        "tor.report.pieces",
+                        verified=pieces["verified"],
+                        failed=len(pieces["failed"]),
+                        missing=pieces["missing"],
+                        total=pieces["total"],
+                    )
+                    + (i18n.t("tor.report.pieces_failed", list=pieces["failed"][:8]) if pieces["failed"] else "")
                 )
             layers = report["layers"]
             lines.append(
-                f"Слои: проверено {layers['verified']}, битых {len(layers['failed'])}, "
-                f"без хеша {layers['missing_hash']} из {layers['total']}"
-                + (f" (битые: {layers['failed'][:8]})" if layers["failed"] else "")
+                i18n.t(
+                    "tor.report.layers",
+                    verified=layers["verified"],
+                    failed=len(layers["failed"]),
+                    nohash=layers["missing_hash"],
+                    total=layers["total"],
+                )
+                + (i18n.t("tor.report.pieces_failed", list=layers["failed"][:8]) if layers["failed"] else "")
             )
-            QMessageBox.information(self, "Проверка", "\n".join(lines))
+            QMessageBox.information(self, i18n.t("tor.verify_title"), "\n".join(lines))
         self.refresh()
 
     def download_webseed(self) -> None:
@@ -459,9 +484,9 @@ class TorrentsView(QWidget):
             try:
                 fetched = self.service.download_from_webseeds(entry)
                 text = (
-                    f"Получено слоёв: {', '.join(str(i) for i in fetched)}"
+                    i18n.t("tor.fetched_layers", layers=", ".join(str(i) for i in fetched))
                     if fetched
-                    else "Web-seeds не отдали слоёв с подходящим SHA-256"
+                    else i18n.t("tor.webseed_none")
                 )
                 QMessageBox.information(self, "Web-seed", text)
             except Exception as exc:
@@ -473,9 +498,9 @@ class TorrentsView(QWidget):
             try:
                 fetched = self.service.download_from_dht(entry, refresh=True)
                 text = (
-                    f"Получено слоёв: {', '.join(str(i) for i in fetched)}"
+                    i18n.t("tor.fetched_layers", layers=", ".join(str(i) for i in fetched))
                     if fetched
-                    else "DHT-узлы не отдали слоёв с подходящим SHA-256"
+                    else i18n.t("tor.dht_none")
                 )
                 QMessageBox.information(self, "DHT", text)
             except Exception as exc:
@@ -490,31 +515,17 @@ class TorrentsView(QWidget):
     def help_incomplete(self) -> None:
         from .dialogs import HelpDialog
 
-        HelpDialog(
-            "Докачка из сети",
-            "<b>Как работает докачка</b><br>"
-            "TorrAi сначала проверяет локальный кэш и куски торрента. Недостающие "
-            "слои ищутся у пиров LAN, в DHT и по web-seeds.<br><br>"
-            "Скачанный слой принимается только при совпадении SHA-256 из "
-            "подписанного манифеста (R1). Непроверенные байты не попадают в кэш "
-            "и не раздаются другим узлам.<br><br>"
-            "<b>Токены</b><br>"
-            "«Запрошено из сети (токенов)» — сколько раз ваш компьютер обратился "
-            "к удалённым слоям. «Отдано в сеть (токенов)» — сколько запросов "
-            "обслужил ваш узел для других участников.<br><br>"
-            "Если сеть недоступна, оставьте TorrAi включённым: клоны и репликация "
-            "подтянутся автоматически, а LAN и Интернет переключаются без "
-            "ручного выбора режима.",
-            self,
-        ).exec()
+        HelpDialog(i18n.t("tor.heal_help_title"), i18n.t("tor.heal_help_body"), self).exec()
 
     def seed_from_cache(self) -> None:
         if entry := self.selected:
             try:
                 path = self.service.seed_from_cache(entry.id)
-                QMessageBox.information(self, "Сидинг", f"Подготовлен hardlink-вид кэша для сидинга:\n{path}")
+                QMessageBox.information(
+                    self, i18n.t("tor.seeding_title"), i18n.t("tor.seed_ready", path=path)
+                )
             except RuntimeError as exc:
-                QMessageBox.warning(self, "Сидинг", str(exc))
+                QMessageBox.warning(self, i18n.t("tor.seeding_title"), str(exc))
 
     def publish(self) -> None:
         if not (entry := self.selected):
@@ -523,9 +534,9 @@ class TorrentsView(QWidget):
         if dialog.exec() and dialog.agreed:
             try:
                 self.service.publish_release(entry.id, consent=dialog.agreed)
-                QMessageBox.information(self, "Публикация", "Релиз опубликован с хешами из подписанного манифеста")
+                QMessageBox.information(self, i18n.t("tor.publish_title"), i18n.t("tor.published"))
             except (PermissionError, RuntimeError) as exc:
-                QMessageBox.warning(self, "Публикация", str(exc))
+                QMessageBox.warning(self, i18n.t("tor.publish_title"), str(exc))
 
     def toggle_runtime(self) -> None:
         if entry := self.selected:

@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
 from ..core.models import FileInfo, Manifest, PieceStatus
 from ..core.paths import model_relative_path
 from ..storage.cache import build_synthetic_layer_map
+from . import i18n
 from .theme import fit_to_screen, human_size, make_scroll_area
 
 
@@ -41,7 +42,7 @@ class AddTorrentDialog(QDialog):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.torrent_data: bytes | None = None
-        self.setWindowTitle("Добавить модель-торрент")
+        self.setWindowTitle(i18n.t("dlg.add_torrent.title"))
         fit_to_screen(self, 620, 620)
         self.setMinimumSize(420, 380)
         root = QVBoxLayout(self)
@@ -53,30 +54,30 @@ class AddTorrentDialog(QDialog):
         layout.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
 
         self.magnet = QLineEdit()
-        self.magnet.setPlaceholderText("magnet:?xt=urn:btih:... ([A-Za-z0-9]{40}) или путь к .torrent")
-        self.name = QLineEdit("Локальная модель")
+        self.magnet.setPlaceholderText(i18n.t("dlg.magnet_placeholder"))
+        self.name = QLineEdit(i18n.t("dlg.local_model"))
         self.family = QLineEdit("llama")
         self.license = QLineEdit("Apache-2.0")
         self.size = QSpinBox()
         self.size.setRange(1, 4096)
         self.size.setValue(2)
-        self.size.setSuffix(" ГБ")
+        self.size.setSuffix(i18n.t("dlg.gb_suffix"))
         self.layers = QSpinBox()
         self.layers.setRange(1, 256)
         self.layers.setValue(32)
         self.piece_mb = QSpinBox()
         self.piece_mb.setRange(1, 128)
         self.piece_mb.setValue(16)
-        self.piece_mb.setSuffix(" МБ")
-        self.local_only = QCheckBox("Только локальные слои (R9)")
+        self.piece_mb.setSuffix(i18n.t("dlg.mb_suffix"))
+        self.local_only = QCheckBox(i18n.t("dlg.local_only"))
 
-        layout.addRow("Magnet / файл:", self.magnet)
-        layout.addRow("Название:", self.name)
-        layout.addRow("Семейство:", self.family)
-        layout.addRow("Лицензия:", self.license)
-        layout.addRow("Размер:", self.size)
-        layout.addRow("Слоёв:", self.layers)
-        layout.addRow("Размер куска:", self.piece_mb)
+        layout.addRow(i18n.t("dlg.magnet_file"), self.magnet)
+        layout.addRow(i18n.t("dlg.name"), self.name)
+        layout.addRow(i18n.t("dlg.family"), self.family)
+        layout.addRow(i18n.t("dlg.license"), self.license)
+        layout.addRow(i18n.t("dlg.size"), self.size)
+        layout.addRow(i18n.t("dlg.layers"), self.layers)
+        layout.addRow(i18n.t("dlg.piece_size"), self.piece_mb)
         layout.addRow("", self.local_only)
 
         root.addWidget(make_scroll_area(content), 1)
@@ -98,12 +99,9 @@ class AddTorrentDialog(QDialog):
         torrent_path = Path(raw).expanduser()
         if torrent_path.is_file():
             if torrent_path.suffix.lower() != ".torrent":
-                raise ValueError(
-                    "Этот диалог принимает .torrent или magnet. "
-                    "Для локального .gguf используйте мастер импорта («Добавить»)."
-                )
+                raise ValueError(i18n.t("dlg.only_torrent_hint"))
             if torrent_path.stat().st_size > MAX_TORRENT_BYTES:
-                raise ValueError("торрент-файл слишком большой")
+                raise ValueError(i18n.t("dlg.torrent_too_big"))
             self.torrent_data = torrent_path.read_bytes()
             return build_manifest_from_torrent_bytes(
                 self.torrent_data,
@@ -164,7 +162,7 @@ class ImportModelUrlDialog(QDialog):
         self._preset = dict(preset or {})
         self.worker: _ImportUrlWorker | None = None
         self.result_entry = None
-        self.setWindowTitle("Добавить модель по ссылке")
+        self.setWindowTitle(i18n.t("dlg.url.title"))
         fit_to_screen(self, 760, 520)
         self.setMinimumSize(520, 380)
         root = QVBoxLayout(self)
@@ -177,30 +175,30 @@ class ImportModelUrlDialog(QDialog):
         layout.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
 
         self.url = QLineEdit()
-        self.url.setPlaceholderText("https://.../model.gguf")
+        self.url.setPlaceholderText(i18n.t("dlg.url.placeholder"))
         self.name = QLineEdit()
-        self.name.setPlaceholderText("Например: Qwen2.5-7B-Instruct")
+        self.name.setPlaceholderText(i18n.t("dlg.url.name_placeholder"))
         self.space_gb = QSpinBox()
         self.space_gb.setRange(1, 4096)
         self.space_gb.setValue(16)
-        self.space_gb.setSuffix(" ГБ")
+        self.space_gb.setSuffix(i18n.t("dlg.gb_suffix"))
         self.quantization = QLineEdit("Q4_K_M")
         self.piece_mb = QSpinBox()
         self.piece_mb.setRange(1, 128)
         self.piece_mb.setValue(16)
-        self.piece_mb.setSuffix(" МБ")
+        self.piece_mb.setSuffix(i18n.t("dlg.mb_suffix"))
         self.layers = QSpinBox()
         self.layers.setRange(1, 256)
         self.layers.setValue(24)
-        self.auto_publish = QCheckBox("Опубликовать после загрузки и проверки")
+        self.auto_publish = QCheckBox(i18n.t("dlg.url.auto_publish"))
         self.auto_publish.setChecked(True)
 
-        layout.addRow("Ссылка на модель:", self.url)
-        layout.addRow("Название:", self.name)
-        layout.addRow("Лимит места:", self.space_gb)
-        layout.addRow("Квантование:", self.quantization)
-        layout.addRow("Размер куска:", self.piece_mb)
-        layout.addRow("Слои:", self.layers)
+        layout.addRow(i18n.t("dlg.url.url_label"), self.url)
+        layout.addRow(i18n.t("dlg.name"), self.name)
+        layout.addRow(i18n.t("dlg.url.space_label"), self.space_gb)
+        layout.addRow(i18n.t("dlg.url.quantization"), self.quantization)
+        layout.addRow(i18n.t("dlg.piece_size"), self.piece_mb)
+        layout.addRow(i18n.t("dlg.layers"), self.layers)
         layout.addRow("", self.auto_publish)
 
         # Пресет из мастера импорта (MODEL-01): поля уже заполнены пользователем.
@@ -218,12 +216,7 @@ class ImportModelUrlDialog(QDialog):
             if "auto_publish" in preset:
                 self.auto_publish.setChecked(bool(preset["auto_publish"]))
 
-        hint = QLabel(
-            "Упрощённый сценарий: TorrAi скачает GGUF по ссылке, проверит лимит места, "
-            "соберёт подписанный бандл, проверит куски и (по желанию) опубликует релиз. "
-            "После публикации поделитесь magnet/.torrent со вторым ПК — он сможет докачать "
-            "недостающие части и продолжить загрузку с того места, где остановился."
-        )
+        hint = QLabel(i18n.t("dlg.url.hint"))
         hint.setObjectName("hint")
         hint.setWordWrap(True)
         layout.addRow("", hint)
@@ -231,18 +224,18 @@ class ImportModelUrlDialog(QDialog):
         self.progress = QProgressBar()
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
-        self.status = QLabel("Ожидание")
+        self.status = QLabel(i18n.t("dlg.url.waiting"))
         self.status.setWordWrap(True)
-        layout.addRow("Прогресс:", self.progress)
-        layout.addRow("Статус:", self.status)
+        layout.addRow(i18n.t("dlg.url.progress_label"), self.progress)
+        layout.addRow(i18n.t("dlg.url.status_label"), self.status)
 
         root.addWidget(make_scroll_area(content), 1)
 
         buttons = QHBoxLayout()
-        self.start_btn = QPushButton("Скачать и подготовить")
-        self.bg_btn = QPushButton("Загрузить в фоне")
-        self.cancel_btn = QPushButton("Отмена")
-        self.close_btn = QPushButton("Закрыть")
+        self.start_btn = QPushButton(i18n.t("dlg.url.download_prepare"))
+        self.bg_btn = QPushButton(i18n.t("dlg.url.download_background"))
+        self.cancel_btn = QPushButton(i18n.t("dlg.url.cancel"))
+        self.close_btn = QPushButton(i18n.t("dlg.url.close"))
         self.close_btn.setEnabled(False)
         self.start_btn.clicked.connect(self.start)
         self.bg_btn.clicked.connect(self.start_background)
@@ -258,7 +251,7 @@ class ImportModelUrlDialog(QDialog):
     def _options(self) -> dict | None:
         url = self.url.text().strip()
         if not url:
-            QMessageBox.warning(self, "TorrAi", "Укажите ссылку на модель")
+            QMessageBox.warning(self, "TorrAi", i18n.t("dlg.url.need_url"))
             return None
         return {
             "url": url,
@@ -278,7 +271,7 @@ class ImportModelUrlDialog(QDialog):
         self.bg_btn.setEnabled(False)
         self.cancel_btn.setEnabled(True)
         self.close_btn.setEnabled(False)
-        self.status.setText("Загрузка модели...")
+        self.status.setText(i18n.t("dlg.url.downloading"))
         self.progress.setValue(0)
         self.worker = _ImportUrlWorker(self.service, options)
         self.worker.progress.connect(self._on_progress)
@@ -304,14 +297,14 @@ class ImportModelUrlDialog(QDialog):
         QMessageBox.information(
             self,
             "TorrAi",
-            "Загрузка запущена в фоне. Модель появится в списке торрентов со статусом загрузки.",
+            i18n.t("dlg.url.background_started"),
         )
         self.accept()
 
     def cancel(self) -> None:
         if self.worker and self.worker.isRunning():
             self.worker.cancel()
-            self.status.setText("Отмена...")
+            self.status.setText(i18n.t("dlg.url.canceling"))
             self.cancel_btn.setEnabled(False)
 
     def _on_progress(self, data: dict) -> None:
@@ -322,32 +315,39 @@ class ImportModelUrlDialog(QDialog):
             self.progress.setRange(0, 100)
             self.progress.setValue(min(100, int(downloaded * 100 / total)))
             self.status.setText(
-                f"Скачано {human_size(downloaded)} из {human_size(total)} ({human_size(speed)}/с)"
+                i18n.t(
+                    "dlg.url.downloaded",
+                    down=human_size(downloaded),
+                    total=human_size(total),
+                    speed=human_size(speed),
+                )
             )
         else:
             self.progress.setRange(0, 0)
-            self.status.setText(f"Скачано {human_size(downloaded)} ({human_size(speed)}/с)")
+            self.status.setText(
+                i18n.t("dlg.url.downloaded", down=human_size(downloaded), total="", speed=human_size(speed)).replace("  ", " ")
+            )
 
     def _on_done(self, entry) -> None:
         self.result_entry = entry
         self.progress.setRange(0, 100)
         self.progress.setValue(100)
         magnet = getattr(getattr(entry, "manifest", None), "magnet", "")
-        self.status.setText("Готово. Релиз добавлен в список моделей.")
+        self.status.setText(i18n.t("dlg.url.done"))
         self.start_btn.setEnabled(True)
         self.cancel_btn.setEnabled(False)
         self.close_btn.setEnabled(True)
         if magnet:
             # Magnet остаётся в логе/деталях релиза; окно закрываем после успешного импорта.
             try:
-                self.service.log(f"Magnet для шаринга: {magnet}")
+                self.service.log(i18n.t("dlg.url.magnet_log", magnet=magnet))
             except Exception:
                 pass
         self.accept()
 
     def _on_failed(self, message: str) -> None:
         self.progress.setRange(0, 100)
-        self.status.setText(f"Ошибка: {message}")
+        self.status.setText(i18n.t("dlg.url.error_prefix", message=message))
         self.start_btn.setEnabled(True)
         self.bg_btn.setEnabled(True)
         self.cancel_btn.setEnabled(False)
@@ -390,34 +390,36 @@ class _LocalImportWorker(QThread):
 class _ImportSourcePage(QWizardPage):
     """Шаг 1 мастера: тип и источник с живой валидацией (MODEL-01)."""
 
-    KINDS = [
-        ("Ссылка (URL на .gguf)", "url"),
-        ("Файл .gguf на диске", "file"),
-        ("Файл .torrent", "torrent"),
-        ("Magnet-ссылка", "magnet"),
-    ]
+    @staticmethod
+    def _kinds() -> list[tuple[str, str]]:
+        return [
+            (i18n.t("dlg.wizard.kind_url"), "url"),
+            (i18n.t("dlg.wizard.kind_file"), "file"),
+            (i18n.t("dlg.wizard.kind_torrent"), "torrent"),
+            (i18n.t("dlg.wizard.kind_magnet"), "magnet"),
+        ]
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self.setTitle("Источник модели")
-        self.setSubTitle("Выберите тип источника и укажите ссылку или путь к файлу.")
+        self.setTitle(i18n.t("dlg.wizard.source_title"))
+        self.setSubTitle(i18n.t("dlg.wizard.source_subtitle"))
         layout = QFormLayout(self)
         self.kind = QComboBox()
-        for label, value in self.KINDS:
+        for label, value in self._kinds():
             self.kind.addItem(label, value)
         self.source = QLineEdit()
-        self.source.setPlaceholderText("https://…/model.gguf, путь к файлу или magnet:?xt=…")
-        self.browse = QPushButton("Выбрать файл…")
+        self.source.setPlaceholderText(i18n.t("dlg.wizard.source_placeholder"))
+        self.browse = QPushButton(i18n.t("dlg.wizard.browse"))
         self.browse.clicked.connect(self._browse)
-        self.hint = QLabel("Укажите источник")
+        self.hint = QLabel(i18n.t("dlg.wizard.enter_source"))
         self.hint.setWordWrap(True)
         row = QWidget()
         row_layout = QHBoxLayout(row)
         row_layout.setContentsMargins(0, 0, 0, 0)
         row_layout.addWidget(self.source, 1)
         row_layout.addWidget(self.browse)
-        layout.addRow("Тип:", self.kind)
-        layout.addRow("Источник:", row)
+        layout.addRow(i18n.t("dlg.wizard.type_label"), self.kind)
+        layout.addRow(i18n.t("dlg.wizard.source_label"), row)
         layout.addRow("", self.hint)
         self._valid = False
         self.kind.currentIndexChanged.connect(self._validate)
@@ -429,10 +431,10 @@ class _ImportSourcePage(QWizardPage):
 
     def _browse(self) -> None:
         kind = self.kind_value()
-        caption = "Выберите файл модели"
+        caption = i18n.t("dlg.wizard.browse_model")
         filt = "GGUF (*.gguf)"
         if kind == "torrent":
-            caption = "Выберите .torrent файл"
+            caption = i18n.t("dlg.wizard.browse_torrent")
             filt = "Torrent (*.torrent)"
         elif kind == "file":
             filt = "GGUF (*.gguf)"
@@ -453,9 +455,9 @@ class _ImportSourcePage(QWizardPage):
             self.hint.setText(str(exc))
         else:
             self._valid = True
-            labels = dict(self.KINDS)
-            label = next((text for text, value in self.KINDS if value == detected), detected)
-            self.hint.setText(f"✓ Распознан тип: {label}")
+            kinds = self._kinds()
+            label = next((text for text, value in kinds if value == detected), detected)
+            self.hint.setText(i18n.t("dlg.wizard.recognized", label=label))
         self.completeChanged.emit()
 
     def isComplete(self) -> bool:  # noqa: N802 - Qt API
@@ -468,8 +470,8 @@ class _ImportReviewPage(QWizardPage):
     def __init__(self, wizard: "ImportWizardDialog", parent=None) -> None:
         super().__init__(parent)
         self._wizard = wizard
-        self.setTitle("Проверка")
-        self.setSubTitle("Проверьте параметры и нажмите «Готово».")
+        self.setTitle(i18n.t("dlg.wizard.review_title"))
+        self.setSubTitle(i18n.t("dlg.wizard.review_subtitle"))
         layout = QVBoxLayout(self)
         self.summary = QLabel()
         self.summary.setWordWrap(True)
@@ -479,30 +481,39 @@ class _ImportReviewPage(QWizardPage):
         wizard = self._wizard
         options = wizard.options()
         lines = [
-            f"Тип: {options['kind']}",
-            f"Источник: {options['source']}",
+            i18n.t("dlg.wizard.rev_type", kind=options["kind"]),
+            i18n.t("dlg.wizard.rev_source", source=options["source"]),
         ]
         try:
             path = Path(options["source"]).expanduser()
             if path.is_file():
-                lines.append(f"Размер: {human_size(path.stat().st_size)}")
+                lines.append(i18n.t("dlg.wizard.rev_size", size=human_size(path.stat().st_size)))
             if options["kind"] == "torrent" and path.is_file():
                 from ..swarm.bep19 import torrent_summary
 
                 summary = torrent_summary(path.read_bytes())
-                lines.append(f"Торрент: {summary.name}, файлов: {len(summary.files)}")
+                lines.append(
+                    i18n.t("dlg.wizard.rev_torrent", name=summary.name, n=len(summary.files))
+                )
         except Exception as exc:
-            lines.append(f"Предупреждение: {exc}")
+            lines.append(i18n.t("dlg.wizard.rev_warning", exc=exc))
         lines.extend(
             [
-                f"Название: {options['name'] or '(автоматически)'}",
-                f"Лицензия: {options['license']}",
-                f"Квантование: {options['quantization']}",
-                f"Слоёв: {options['layers']}, кусок: {options['piece_mb']} МБ",
+                i18n.t(
+                    "dlg.wizard.rev_name",
+                    name=options["name"] or i18n.t("dlg.wizard.rev_auto"),
+                ),
+                i18n.t("dlg.wizard.rev_license", license=options["license"]),
+                i18n.t("dlg.wizard.rev_quantization", quantization=options["quantization"]),
+                i18n.t(
+                    "dlg.wizard.rev_layers",
+                    layers=options["layers"],
+                    piece_mb=options["piece_mb"],
+                ),
             ]
         )
         if options["kind"] == "url":
-            lines.append(f"Лимит места: {options['max_size_gb']:.1f} ГБ")
+            lines.append(i18n.t("dlg.wizard.rev_limit", gb=options["max_size_gb"]))
         self.summary.setText("\n".join(lines))
 
 
@@ -511,7 +522,7 @@ class ImportWizardDialog(QWizard):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Импорт модели")
+        self.setWindowTitle(i18n.t("dlg.wizard.title"))
         fit_to_screen(self, 680, 520)
         self.setMinimumSize(520, 400)
 
@@ -519,11 +530,11 @@ class ImportWizardDialog(QWizard):
         self.addPage(self.source_page)
 
         details = QWizardPage(self)
-        details.setTitle("Параметры")
-        details.setSubTitle("Название, лицензия и нарезка модели.")
+        details.setTitle(i18n.t("dlg.wizard.details_title"))
+        details.setSubTitle(i18n.t("dlg.wizard.details_subtitle"))
         form = QFormLayout(details)
         self.name = QLineEdit()
-        self.name.setPlaceholderText("Например: TinyLlama-1.1B-Q4_K_M")
+        self.name.setPlaceholderText(i18n.t("dlg.wizard.name_placeholder"))
         self.license = QLineEdit("Apache-2.0")
         self.quantization = QComboBox()
         self.quantization.setEditable(True)
@@ -534,27 +545,27 @@ class ImportWizardDialog(QWizard):
         self.piece_mb = QSpinBox()
         self.piece_mb.setRange(1, 128)
         self.piece_mb.setValue(16)
-        self.piece_mb.setSuffix(" МБ")
+        self.piece_mb.setSuffix(i18n.t("dlg.mb_suffix"))
         self.size_gb = QDoubleSpinBox()
         self.size_gb.setRange(0.01, 4096.0)
         self.size_gb.setValue(2.0)
-        self.size_gb.setSuffix(" ГБ")
+        self.size_gb.setSuffix(i18n.t("dlg.gb_suffix"))
         self.max_size_gb = QDoubleSpinBox()
         self.max_size_gb.setRange(0.0, 4096.0)
         self.max_size_gb.setValue(16.0)
-        self.max_size_gb.setSuffix(" ГБ")
-        self.max_size_gb.setSpecialValueText("(без лимита)")
-        self.allow_partial = QCheckBox("Разрешить частичную загрузку в пределах лимита (URL)")
+        self.max_size_gb.setSuffix(i18n.t("dlg.gb_suffix"))
+        self.max_size_gb.setSpecialValueText(i18n.t("dlg.wizard.no_limit"))
+        self.allow_partial = QCheckBox(i18n.t("dlg.wizard.allow_partial"))
         self.allow_partial.setChecked(True)
-        self.auto_publish = QCheckBox("Опубликовать после загрузки и проверки")
+        self.auto_publish = QCheckBox(i18n.t("dlg.url.auto_publish"))
         self.auto_publish.setChecked(True)
-        form.addRow("Название:", self.name)
-        form.addRow("Лицензия:", self.license)
-        form.addRow("Квантование:", self.quantization)
-        form.addRow("Слоёв:", self.layers)
-        form.addRow("Размер куска:", self.piece_mb)
-        form.addRow("Размер модели (magnet):", self.size_gb)
-        form.addRow("Лимит места (URL):", self.max_size_gb)
+        form.addRow(i18n.t("dlg.name"), self.name)
+        form.addRow(i18n.t("dlg.license"), self.license)
+        form.addRow(i18n.t("dlg.url.quantization"), self.quantization)
+        form.addRow(i18n.t("dlg.layers"), self.layers)
+        form.addRow(i18n.t("dlg.wizard.piece_label"), self.piece_mb)
+        form.addRow(i18n.t("dlg.wizard.model_size_label"), self.size_gb)
+        form.addRow(i18n.t("dlg.wizard.limit_label"), self.max_size_gb)
         form.addRow("", self.allow_partial)
         form.addRow("", self.auto_publish)
         self.addPage(details)
@@ -583,7 +594,7 @@ class BundleDialog(QDialog):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Собрать бандл: модель + код агента")
+        self.setWindowTitle(i18n.t("dlg.bundle.title"))
         fit_to_screen(self, 700, 680)
         self.setMinimumSize(480, 420)
         root = QVBoxLayout(self)
@@ -595,7 +606,7 @@ class BundleDialog(QDialog):
         layout.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
 
         self.model_path = QLineEdit()
-        self.model_path.setPlaceholderText("путь к .gguf")
+        self.model_path.setPlaceholderText(i18n.t("dlg.bundle.model_placeholder"))
         btn_model = QPushButton("…")
         btn_model.setMaximumWidth(32)
         btn_model.clicked.connect(self._pick_model)
@@ -604,7 +615,7 @@ class BundleDialog(QDialog):
         model_row.addWidget(btn_model)
 
         self.agent_path = QLineEdit()
-        self.agent_path.setPlaceholderText("каталог с кодом агента")
+        self.agent_path.setPlaceholderText(i18n.t("dlg.bundle.agent_placeholder"))
         btn_agent = QPushButton("…")
         btn_agent.setMaximumWidth(32)
         btn_agent.clicked.connect(self._pick_agent)
@@ -613,13 +624,13 @@ class BundleDialog(QDialog):
         agent_row.addWidget(btn_agent)
 
         self.agent_url = QLineEdit()
-        self.agent_url.setPlaceholderText("или http(s)-ссылка на zip/tar архив агента")
+        self.agent_url.setPlaceholderText(i18n.t("dlg.bundle.agent_url_placeholder"))
         self.agent_sha256 = QLineEdit()
-        self.agent_sha256.setPlaceholderText("обязательный SHA-256 архива (64 hex)")
+        self.agent_sha256.setPlaceholderText(i18n.t("dlg.bundle.agent_sha_placeholder"))
 
         self.release_id = QLineEdit()
-        self.release_id.setPlaceholderText("авто: local/bundle-…")
-        self.name = QLineEdit("Локальный бандл")
+        self.release_id.setPlaceholderText(i18n.t("dlg.bundle.release_placeholder"))
+        self.name = QLineEdit(i18n.t("dlg.bundle.local_name"))
         self.family = QLineEdit("bundle")
         self.license = QLineEdit("Apache-2.0")
         self.version = QLineEdit("1")
@@ -628,34 +639,27 @@ class BundleDialog(QDialog):
         self.piece_mb = QSpinBox()
         self.piece_mb.setRange(1, 128)
         self.piece_mb.setValue(16)
-        self.piece_mb.setSuffix(" МБ")
+        self.piece_mb.setSuffix(i18n.t("dlg.mb_suffix"))
         self.layers = QSpinBox()
         self.layers.setRange(1, 256)
         self.layers.setValue(24)
         self.description = QLineEdit()
 
-        layout.addRow("Файл модели:", model_row)
-        layout.addRow("Каталог агента:", agent_row)
-        layout.addRow("Ссылка на агента:", self.agent_url)
-        layout.addRow("SHA-256 архива:", self.agent_sha256)
-        layout.addRow("Release ID:", self.release_id)
-        layout.addRow("Название:", self.name)
-        layout.addRow("Семейство:", self.family)
-        layout.addRow("Лицензия:", self.license)
-        layout.addRow("Версия модели:", self.version)
-        layout.addRow("Версия агента:", self.agent_version)
-        layout.addRow("Квантование:", self.quantization)
-        layout.addRow("Размер куска:", self.piece_mb)
-        layout.addRow("Слоёв модели:", self.layers)
-        layout.addRow("Описание:", self.description)
-        hint = QLabel(
-            "Пакер копирует модель в model/ и код в agent/, исключает .git, "
-            "__pycache__, .env и приватные ключи, считает SHA-256 файлов, "
-            "кусков и компонентов и подписывает манифест. Код агента можно "
-            "указать локальным каталогом или ссылкой на zip/tar: ссылка "
-            "скачивается только по http(s) и только при совпадении SHA-256. "
-            "Код агента только распространяется и не запускается автоматически."
-        )
+        layout.addRow(i18n.t("dlg.bundle.model_file"), model_row)
+        layout.addRow(i18n.t("dlg.bundle.agent_dir"), agent_row)
+        layout.addRow(i18n.t("dlg.bundle.agent_link"), self.agent_url)
+        layout.addRow(i18n.t("dlg.bundle.agent_sha"), self.agent_sha256)
+        layout.addRow(i18n.t("dlg.bundle.release_id"), self.release_id)
+        layout.addRow(i18n.t("dlg.name"), self.name)
+        layout.addRow(i18n.t("dlg.family"), self.family)
+        layout.addRow(i18n.t("dlg.license"), self.license)
+        layout.addRow(i18n.t("dlg.bundle.version_model"), self.version)
+        layout.addRow(i18n.t("dlg.bundle.version_agent"), self.agent_version)
+        layout.addRow(i18n.t("dlg.url.quantization"), self.quantization)
+        layout.addRow(i18n.t("dlg.piece_size"), self.piece_mb)
+        layout.addRow(i18n.t("dlg.layers"), self.layers)
+        layout.addRow(i18n.t("dlg.bundle.description"), self.description)
+        hint = QLabel(i18n.t("dlg.bundle.hint"))
         hint.setObjectName("hint")
         hint.setWordWrap(True)
         layout.addRow("", hint)
@@ -673,13 +677,16 @@ class BundleDialog(QDialog):
 
     def _pick_model(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
-            self, "Файл модели", "", "GGUF (*.gguf);;Все файлы (*.*)"
+            self,
+            i18n.t("dlg.bundle.pick_model"),
+            "",
+            f"GGUF (*.gguf);;{i18n.t('dlg.bundle.all_files')}",
         )
         if path:
             self.model_path.setText(path)
 
     def _pick_agent(self) -> None:
-        path = QFileDialog.getExistingDirectory(self, "Каталог с кодом агента")
+        path = QFileDialog.getExistingDirectory(self, i18n.t("dlg.bundle.pick_agent"))
         if path:
             self.agent_path.setText(path)
 
@@ -689,18 +696,18 @@ class BundleDialog(QDialog):
         agent_url = self.agent_url.text().strip()
         agent_sha256 = self.agent_sha256.text().strip().lower()
         if not model_path:
-            raise ValueError("укажите файл модели")
+            raise ValueError(i18n.t("dlg.bundle.err_model"))
         if not Path(model_path).exists():
-            raise ValueError(f"нет файла модели: {model_path}")
+            raise ValueError(i18n.t("dlg.bundle.err_model_missing", path=model_path))
         if agent_url:
             if not agent_sha256:
-                raise ValueError("для ссылки на агента укажите SHA-256 архива")
+                raise ValueError(i18n.t("dlg.bundle.err_agent_sha_required"))
             if len(agent_sha256) != 64 or any(c not in "0123456789abcdef" for c in agent_sha256):
-                raise ValueError("SHA-256 должен состоять из 64 hex-символов")
+                raise ValueError(i18n.t("dlg.bundle.err_agent_sha_format"))
         elif not agent_path:
-            raise ValueError("укажите каталог кода агента или ссылку на архив")
+            raise ValueError(i18n.t("dlg.bundle.err_agent_required"))
         elif not Path(agent_path).is_dir():
-            raise ValueError(f"нет каталога агента: {agent_path}")
+            raise ValueError(i18n.t("dlg.bundle.err_agent_missing", path=agent_path))
         name = self.name.text().strip() or Path(model_path).stem
         release_id = self.release_id.text().strip()
         if not release_id:
@@ -730,7 +737,7 @@ class NodesDialog(QDialog):
     def __init__(self, service, parent=None) -> None:
         super().__init__(parent)
         self.service = service
-        self.setWindowTitle("Узлы слоёв (HMAC-SHA256)")
+        self.setWindowTitle(i18n.t("dlg.nodes.title"))
         fit_to_screen(self, 900, 640)
         self.setMinimumSize(560, 380)
         root = QVBoxLayout(self)
@@ -740,24 +747,28 @@ class NodesDialog(QDialog):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
         info = QLabel(
-            f"Локальный узел: {service.layer_node.address or 'не запущен'} · "
-            f"multicast {service.settings.discovery_multicast}:{service.settings.discovery_port} · "
-            f"DHT BEP44: {'вкл' if service.settings.layer_node_dht else 'выкл'} · "
-            f"доверие аттестаций: {getattr(service.settings, 'attestation_trust_mode', 'secret')} · "
-            f"ключ наблюдателя: {str(getattr(service.settings, 'local_observer_pubkey', ''))[:12] or '—'} · "
-            f"кредиты сидинга: {service.credit_balance:.2f}"
+            i18n.t(
+                "dlg.nodes.local",
+                address=service.layer_node.address or i18n.t("dlg.nodes.not_running"),
+                mc=service.settings.discovery_multicast,
+                port=service.settings.discovery_port,
+                dht=i18n.t("dlg.nodes.on") if service.settings.layer_node_dht else i18n.t("dlg.nodes.off"),
+                trust=getattr(service.settings, "attestation_trust_mode", "secret"),
+                pub=str(getattr(service.settings, "local_observer_pubkey", ""))[:12] or "—",
+                credits=service.credit_balance,
+            )
         )
         info.setWordWrap(True)
         layout.addWidget(info)
         self.table = QTableWidget(0, 7)
         self.table.setHorizontalHeaderLabels(
             [
-                "Адрес",
-                "Релиз",
-                "Слои",
-                "Был виден, с",
-                "Источник",
-                "Репутация",
+                i18n.t("dlg.nodes.h.address"),
+                i18n.t("dlg.nodes.h.release"),
+                i18n.t("dlg.nodes.h.layers"),
+                i18n.t("dlg.nodes.h.seen"),
+                i18n.t("dlg.nodes.h.source"),
+                i18n.t("dlg.nodes.h.reputation"),
                 "TLS",
             ]
         )
@@ -768,21 +779,23 @@ class NodesDialog(QDialog):
         self.table.setMinimumHeight(180)
         layout.addWidget(self.table)
         grid = QGridLayout()
-        btn_refresh = QPushButton("Обновить")
+        btn_refresh = QPushButton(i18n.t("dlg.nodes.refresh"))
         btn_refresh.clicked.connect(self.refresh)
-        btn_probe = QPushButton("Проверить подпись узла")
+        btn_probe = QPushButton(i18n.t("dlg.nodes.probe"))
         btn_probe.clicked.connect(self.probe)
-        btn_forward = QPushButton("Проверить вычисление слоя")
+        btn_forward = QPushButton(i18n.t("dlg.nodes.forward"))
         btn_forward.clicked.connect(self.forward)
-        btn_gossip = QPushButton("⇄ Репутация")
+        btn_gossip = QPushButton(i18n.t("dlg.nodes.gossip"))
         btn_gossip.clicked.connect(self.gossip)
-        btn_verify = QPushButton("🛡 Проверить наблюдателя")
+        btn_verify = QPushButton(i18n.t("dlg.nodes.verify_observer"))
         btn_verify.clicked.connect(self.verify_observer_challenge)
-        btn_pin = QPushButton("★ Закрепить наблюдателя")
+        btn_pin = QPushButton(i18n.t("dlg.nodes.pin"))
         btn_pin.clicked.connect(self.pin_observer)
-        btn_block = QPushButton("⛔ Блокировать наблюдателя")
+        btn_block = QPushButton(i18n.t("dlg.nodes.block"))
         btn_block.clicked.connect(self.block_observer)
-        self.btn_toggle = QPushButton("Остановить свой узел" if service.layer_node.server else "Запустить свой узел")
+        self.btn_toggle = QPushButton(
+            i18n.t("dlg.nodes.stop_own") if service.layer_node.server else i18n.t("dlg.nodes.start_own")
+        )
         self.btn_toggle.clicked.connect(self.toggle_node)
         buttons = (
             btn_refresh,
@@ -813,7 +826,7 @@ class NodesDialog(QDialog):
                 str(info["last_seen"]),
                 info.get("source", "lan"),
                 str(info.get("reputation", 3)),
-                "да" if info.get("tls") else "нет",
+                i18n.t("orch.yes") if info.get("tls") else i18n.t("orch.no"),
             ]
             for col, value in enumerate(values):
                 self.table.setItem(row, col, QTableWidgetItem(value))
@@ -822,40 +835,50 @@ class NodesDialog(QDialog):
         selected = self.table.currentRow()
         nodes = [info["address"] for info in self.service.node_status()]
         if selected < 0 or selected >= len(nodes):
-            QMessageBox.information(self, "Проверка", "Выберите узел в списке")
+            QMessageBox.information(self, i18n.t("dlg.nodes.check_title"), i18n.t("dlg.nodes.select_node"))
             return
         try:
             meta = self.service.remote_layers.probe(nodes[selected])
             QMessageBox.information(
-                self, "Проверка", f"Подпись узла корректна (R12).\nnode_id: {meta.get('node_id')}\npubkey наблюдателя: {meta.get('observer_pubkey') or '—'}\nSHA-256 ответа: {meta.get('sha256', '')[:16]}…"
+                self,
+                i18n.t("dlg.nodes.check_title"),
+                i18n.t(
+                    "dlg.nodes.probe_ok",
+                    node_id=meta.get("node_id"),
+                    pub=meta.get("observer_pubkey") or "—",
+                    sha=str(meta.get("sha256", ""))[:16],
+                ),
             )
         except Exception as exc:
-            QMessageBox.warning(self, "Проверка", f"Узел отвергнут: {exc}")
+            QMessageBox.warning(
+                self, i18n.t("dlg.nodes.check_title"), i18n.t("dlg.nodes.rejected", exc=exc)
+            )
 
     def forward(self) -> None:
         """Send a signed test activation to the selected node and verify its answer."""
         selected = self.table.currentRow()
         nodes = self.service.node_status()
         if selected < 0 or selected >= len(nodes):
-            QMessageBox.information(self, "RPC", "Выберите узел в списке")
+            QMessageBox.information(self, i18n.t("dlg.nodes.rpc_title"), i18n.t("dlg.nodes.select_node"))
             return
         info = nodes[selected]
         try:
             index = int(info["layers"].split(",")[0].strip())
         except (ValueError, IndexError):
-            QMessageBox.warning(self, "RPC", "Узел не объявил слои")
+            QMessageBox.warning(self, i18n.t("dlg.nodes.rpc_title"), i18n.t("dlg.nodes.no_layers"))
             return
         try:
             result = self.service.remote_layers.forward(info["address"], info["release"], index, [0.25, -0.5, 0.75])
             digest = hashlib.sha256(json.dumps(result).encode("utf-8")).hexdigest()[:16]
             QMessageBox.information(
                 self,
-                "RPC",
-                f"Слой {index} вычислен узлом и проверен (R1/R12).\n"
-                f"Активация: {result}\nSHA-256: {digest}…",
+                i18n.t("dlg.nodes.rpc_title"),
+                i18n.t("dlg.nodes.forward_ok", index=index, result=result, digest=digest),
             )
         except Exception as exc:
-            QMessageBox.warning(self, "RPC", f"Вычисление отклонено: {exc}")
+            QMessageBox.warning(
+                self, i18n.t("dlg.nodes.rpc_title"), i18n.t("dlg.nodes.forward_rejected", exc=exc)
+            )
 
     def gossip(self) -> None:
         """Забрать подписанные оценки репутации с известных узлов."""
@@ -863,14 +886,18 @@ class NodesDialog(QDialog):
             accepted = self.service.gossip_reputation()
             QMessageBox.information(
                 self,
-                "Репутация",
-                f"Принято подписанных наблюдений: {accepted}\n"
-                f"Режим доверия: {getattr(self.service.settings, 'attestation_trust_mode', 'secret')}, "
-                f"кворум: {getattr(self.service.settings, 'attestation_quorum', 0)}. "
-                "Источник оценивается по подписи Ed25519, спискам наблюдателей и времени, без консенсуса.",
+                i18n.t("dlg.nodes.rep_title"),
+                i18n.t(
+                    "dlg.nodes.gossip_ok",
+                    n=accepted,
+                    mode=getattr(self.service.settings, "attestation_trust_mode", "secret"),
+                    quorum=getattr(self.service.settings, "attestation_quorum", 0),
+                ),
             )
         except Exception as exc:
-            QMessageBox.warning(self, "Репутация", f"Обмен не удался: {exc}")
+            QMessageBox.warning(
+                self, i18n.t("dlg.nodes.rep_title"), i18n.t("dlg.nodes.gossip_failed", exc=exc)
+            )
         self.refresh()
 
     def _selected_address(self) -> str | None:
@@ -878,7 +905,7 @@ class NodesDialog(QDialog):
         selected = self.table.currentRow()
         if 0 <= selected < len(nodes):
             return nodes[selected]
-        QMessageBox.information(self, "Наблюдатели", "Выберите узел в списке")
+        QMessageBox.information(self, i18n.t("dlg.nodes.observers_title"), i18n.t("dlg.nodes.select_node"))
         return None
 
     def verify_observer_challenge(self) -> None:
@@ -899,20 +926,17 @@ class NodesDialog(QDialog):
             if ok:
                 QMessageBox.information(
                     self,
-                    "Наблюдатель",
-                    "Ключ наблюдателя подтверждён (R20)"
-                    + (" и раздача релиза подтверждена (R23)" if release_id else "")
-                    + ". Его голос учитывается при обмене репутацией, пока не истёк TTL.",
+                    i18n.t("dlg.nodes.observers_title"),
+                    i18n.t("dlg.nodes.observer_ok", extra=i18n.t("dlg.nodes.observer_ok_release") if release_id else ""),
                 )
             else:
                 QMessageBox.warning(
-                    self,
-                    "Наблюдатель",
-                    "Не подтверждён: нужен закреплённый наблюдатель с поддержкой "
-                    "challenge и достаточной подтверждённой раздачей.",
+                    self, i18n.t("dlg.nodes.observers_title"), i18n.t("dlg.nodes.observer_no")
                 )
         except Exception as exc:
-            QMessageBox.warning(self, "Наблюдатель", f"Проверка не удалась: {exc}")
+            QMessageBox.warning(
+                self, i18n.t("dlg.nodes.observers_title"), i18n.t("dlg.nodes.check_failed", exc=exc)
+            )
         self.refresh()
 
     def pin_observer(self) -> None:
@@ -928,9 +952,9 @@ class NodesDialog(QDialog):
             node_id = str(meta.get("node_id", "")).strip()
             pubkey = str(meta.get("observer_pubkey", "") or "").strip().lower()
             if not node_id:
-                raise ValueError("узел не сообщил node_id")
+                raise ValueError(i18n.t("dlg.nodes.no_node_id"))
             if not is_public_hex(pubkey):
-                raise ValueError("узел не сообщил pubkey наблюдателя")
+                raise ValueError(i18n.t("dlg.nodes.no_pubkey"))
             settings = self.service.settings
             trusted = [str(item) for item in getattr(settings, "trusted_observers", [])]
             blocked = [str(item) for item in getattr(settings, "blocked_observers", [])]
@@ -954,11 +978,13 @@ class NodesDialog(QDialog):
             self.service.save_settings()
             QMessageBox.information(
                 self,
-                "Наблюдатели",
-                f"Закреплён наблюдатель {node_id}\npubkey: {pubkey[:16]}…",
+                i18n.t("dlg.nodes.observers_title"),
+                i18n.t("dlg.nodes.pinned", node_id=node_id, pub=pubkey[:16]),
             )
         except Exception as exc:
-            QMessageBox.warning(self, "Наблюдатели", f"Не удалось закрепить: {exc}")
+            QMessageBox.warning(
+                self, i18n.t("dlg.nodes.observers_title"), i18n.t("dlg.nodes.pin_failed", exc=exc)
+            )
         self.refresh()
 
     def block_observer(self) -> None:
@@ -978,7 +1004,9 @@ class NodesDialog(QDialog):
         settings.trusted_observers = trusted
         settings.blocked_observers = blocked
         self.service.save_settings()
-        QMessageBox.information(self, "Наблюдатели", f"Наблюдатель {key} заблокирован")
+        QMessageBox.information(
+            self, i18n.t("dlg.nodes.observers_title"), i18n.t("dlg.nodes.blocked", key=key)
+        )
         self.refresh()
 
     def toggle_node(self) -> None:
@@ -986,7 +1014,9 @@ class NodesDialog(QDialog):
             self.service.layer_node.stop()
         else:
             self.service.layer_node.start(port=self.service.settings.layer_node_port)
-        self.btn_toggle.setText("Остановить свой узел" if self.service.layer_node.server else "Запустить свой узел")
+        self.btn_toggle.setText(
+            i18n.t("dlg.nodes.stop_own") if self.service.layer_node.server else i18n.t("dlg.nodes.start_own")
+        )
 
 
 class HelpDialog(QDialog):
@@ -1017,80 +1047,45 @@ class WelcomeDialog(QDialog):
     VRAM, ОЗУ, диск и сеть, а проверенные слои хранятся в ОЗУ и на HDD.
     """
 
-    DETAILS = (
-        "<b>Что делает TorrAi</b><br>"
-        "Скачивает слои моделей по сети и запускает их локально. Слои, которые "
-        "уже проверены по SHA-256, хранятся в кэше на диске. Горячие слои "
-        "дополнительно загружаются в ОЗУ/VRAM, чтобы ускорить генерацию.<br><br>"
-        "<b>Нагрузка на компьютер</b><br>"
-        "• CPU/GPU — вычисления при генерации; во время простоя нагрузка "
-        "снижается, модель может выгружаться.<br>"
-        "• VRAM/ОЗУ — загруженные слои и KV-кэш; объём зависит от модели и "
-        "контекста. Нехватка памяти приводит к выгрузке или отказу запуска.<br>"
-        "• Диск — кэш проверенных слоёв и журналы. Квота ограничивает место; "
-        "старые данные можно удалить в настройках.<br>"
-        "• Сеть — LAN, DHT, пиры и web-seeds. TorrAi сам выбирает источник и "
-        "перестраивает маршрут при сбое узла.<br><br>"
-        "<b>ОЗУ и диск</b><br>"
-        "ОЗУ ускоряет работу, но стирается при выключении или перезагрузке. "
-        "Параллельно проверенная копия сохраняется на HDD, поэтому после "
-        "перезапуска слои не нужно скачивать заново — они снова загружаются в ОЗУ "
-        "с диска.<br><br>"
-        "<b>Безопасность</b><br>"
-        "Куски проверяются по SHA-1/SHA-256, манифесты — по Ed25519. "
-        "Непроверенные данные не попадают в кэш и не раздаются. Канал узлов "
-        "защищён TLS и HMAC, действуют квоты, карантин и правила репутации R1–R33."
-    )
 
     def __init__(self, service, parent=None) -> None:
         super().__init__(parent)
         self.service = service
-        self.setWindowTitle("Добро пожаловать в TorrAi")
+        self.setWindowTitle(i18n.t("dlg.welcome.title"))
         fit_to_screen(self, 640, 460)
         self.setMinimumSize(460, 320)
         layout = QVBoxLayout(self)
         layout.setSpacing(10)
 
-        title = QLabel("TorrAi — локальный ИИ в стиле BitTorrent")
+        title = QLabel(i18n.t("dlg.welcome.heading"))
         title.setStyleSheet("font-weight: bold; font-size: 16px;")
         layout.addWidget(title)
 
-        intro = QLabel(
-            "TorrAi хранит проверенные слои моделей на диске и загружает горячие "
-            "слои в ОЗУ/VRAM. Сеть работает в едином гибридном режиме: "
-            "<b>LAN + Интернет (DHT, пиры, web-seeds)</b>. Переключение источников "
-            "и перестроение маршрута происходят автоматически."
-        )
+        intro = QLabel(i18n.t("dlg.welcome.intro"))
         intro.setWordWrap(True)
         intro.setTextFormat(Qt.TextFormat.RichText)
         layout.addWidget(intro)
 
-        brief = QLabel(
-            "Нагрузка: CPU/GPU/VRAM/ОЗУ — вычисления и кэш; диск — проверенные "
-            "слои и квоты; сеть — скачивание и раздача. ОЗУ ускоряет работу, но "
-            "стирается при выключении; на HDD остаётся проверенная копия."
-        )
+        brief = QLabel(i18n.t("dlg.welcome.brief"))
         brief.setWordWrap(True)
         brief.setObjectName("hint")
         layout.addWidget(brief)
 
         buttons_row = QHBoxLayout()
-        btn_more = QPushButton("Подробнее")
+        btn_more = QPushButton(i18n.t("dlg.welcome.more"))
         btn_more.clicked.connect(self.show_details)
         buttons_row.addWidget(btn_more)
         buttons_row.addStretch(1)
         layout.addLayout(buttons_row)
 
-        self.consent = QCheckBox(
-            "Я понимаю возможную нагрузку на ПК и условия хранения данных в ОЗУ и на диске"
-        )
+        self.consent = QCheckBox(i18n.t("dlg.welcome.consent"))
         layout.addWidget(self.consent)
 
         self.buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
-        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Продолжить")
-        self.buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("Выход")
+        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setText(i18n.t("dlg.welcome.continue"))
+        self.buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(i18n.t("dlg.welcome.exit"))
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         layout.addWidget(self.buttons)
@@ -1101,7 +1096,7 @@ class WelcomeDialog(QDialog):
         self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(bool(checked))
 
     def show_details(self) -> None:
-        HelpDialog("Подробнее о нагрузке и данных", self.DETAILS, self).exec()
+        HelpDialog(i18n.t("dlg.welcome.details_title"), i18n.t("dlg.welcome.details"), self).exec()
 
     @property
     def agreed(self) -> bool:
@@ -1129,14 +1124,14 @@ class ConsentDialog(QDialog):
 
     def __init__(self, name: str, parent=None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Публикация релиза")
+        self.setWindowTitle(i18n.t("dlg.consent.title"))
         fit_to_screen(self, 520, 260)
         self.setMinimumWidth(380)
         layout = QVBoxLayout(self)
-        label = QLabel(f"Опубликовать «{name}» в публичном каталоге?")
+        label = QLabel(i18n.t("dlg.consent.question", name=name))
         label.setWordWrap(True)
         layout.addWidget(label)
-        self.consent = QCheckBox("Я имею право распространять эти веса и понимаю, что они станут публичными")
+        self.consent = QCheckBox(i18n.t("dlg.consent.checkbox"))
         layout.addWidget(self.consent)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
@@ -1154,18 +1149,13 @@ class IncompleteModelsDialog(QDialog):
     def __init__(self, service, parent=None) -> None:
         super().__init__(parent)
         self.service = service
-        self.setWindowTitle("Помощь докачки моделей")
+        self.setWindowTitle(i18n.t("dlg.incomplete.title"))
         fit_to_screen(self, 980, 560)
         self.setMinimumSize(640, 360)
         root = QVBoxLayout(self)
         root.setContentsMargins(8, 8, 8, 8)
 
-        hint = QLabel(
-            "Показывает релизы, у которых ещё не все куски проверены локально, "
-            "и слои, которые уже видны в сети. «Докачать» возобновляет загрузку "
-            "и пробует Web-seed/BEP19, DHT и клоны LAN только для слоёв с "
-            "SHA-256 из подписанного манифеста (R1)."
-        )
+        hint = QLabel(i18n.t("dlg.incomplete.hint"))
         hint.setWordWrap(True)
         hint.setObjectName("hint")
         root.addWidget(hint)
@@ -1173,15 +1163,15 @@ class IncompleteModelsDialog(QDialog):
         self.table = QTableWidget(0, 10)
         self.table.setHorizontalHeaderLabels(
             [
-                "Название",
-                "Готовность",
-                "Недостаёт кусков",
-                "Слоёв",
-                "В сети",
-                "Статус",
-                "Приоритет",
-                "Источники",
-                "Токены ↓/↑",
+                i18n.t("dlg.incomplete.h.name"),
+                i18n.t("dlg.incomplete.h.readiness"),
+                i18n.t("dlg.incomplete.h.missing"),
+                i18n.t("dlg.incomplete.h.layers"),
+                i18n.t("dlg.incomplete.h.network"),
+                i18n.t("dlg.incomplete.h.status"),
+                i18n.t("dlg.incomplete.h.priority"),
+                i18n.t("dlg.incomplete.h.sources"),
+                i18n.t("dlg.incomplete.h.tokens"),
                 "Release ID",
             ]
         )
@@ -1204,15 +1194,15 @@ class IncompleteModelsDialog(QDialog):
         buttons = QHBoxLayout()
         btn_help = QPushButton("?")
         btn_help.setFixedWidth(30)
-        btn_help.setToolTip("Как работает докачка из сети")
+        btn_help.setToolTip(i18n.t("dlg.incomplete.help_tip"))
         btn_help.clicked.connect(self.show_help)
-        btn_refresh = QPushButton("Обновить")
+        btn_refresh = QPushButton(i18n.t("dlg.incomplete.refresh"))
         btn_refresh.clicked.connect(self.refresh)
-        btn_heal = QPushButton("Докачать выбранную")
+        btn_heal = QPushButton(i18n.t("dlg.incomplete.heal_selected"))
         btn_heal.clicked.connect(self.heal_selected)
-        btn_heal_all = QPushButton("Докачать все")
+        btn_heal_all = QPushButton(i18n.t("dlg.incomplete.heal_all"))
         btn_heal_all.clicked.connect(self.heal_all)
-        btn_close = QPushButton("Закрыть")
+        btn_close = QPushButton(i18n.t("dlg.close"))
         btn_close.clicked.connect(self.accept)
         buttons.addWidget(btn_help)
         buttons.addWidget(btn_refresh)
@@ -1225,17 +1215,7 @@ class IncompleteModelsDialog(QDialog):
 
     def show_help(self) -> None:
         QMessageBox.information(
-            self,
-            "Докачка из сети",
-            "Сначала TorrAi проверяет локальный кэш и куски торрента. "
-            "Недостающие слои ищутся у пиров LAN, в DHT и по web-seeds. "
-            "Скачанный слой принимается только при совпадении SHA-256 из "
-            "подписанного манифеста (R1); иначе он не попадает в кэш и не "
-            "раздаётся.\n\n"
-            "«Запрошено из сети» — сколько токенов обработано удалёнными "
-            "слоями; «Отдано в сеть» — сколько токенов ваш узел отдал другим. "
-            "Если сеть недоступна, оставьте TorrAi включённым: клоны и "
-            "репликация подтянутся автоматически.",
+            self, i18n.t("dlg.incomplete.help_title"), i18n.t("dlg.incomplete.help_body")
         )
 
     def _network_layers(self, entry) -> tuple[int, str, int, int]:
@@ -1281,7 +1261,7 @@ class IncompleteModelsDialog(QDialog):
             if getattr(self.service.settings, "layer_node_dht", False):
                 sources.append("DHT")
             if remote:
-                sources.append("клоны LAN")
+                sources.append(i18n.t("dlg.incomplete.lan_clones"))
             sources.append("swarm")
             values = [
                 entry.manifest.name,
@@ -1302,41 +1282,55 @@ class IncompleteModelsDialog(QDialog):
                 self.table.setItem(row, col, item)
         if entries:
             self.status.setText(
-                f"Недокачанных моделей: {len(entries)} · локальных слоёв: "
-                f"{local_layers} · слоёв видно в сети: {network_layers} · "
-                f"запрошено из сети (токенов): {tokens['requested']} · "
-                f"отдано в сеть (токенов): {tokens['served']}"
+                i18n.t(
+                    "dlg.incomplete.status_some",
+                    n=len(entries),
+                    local=local_layers,
+                    network=network_layers,
+                    req=tokens["requested"],
+                    served=tokens["served"],
+                )
             )
             if self.table.currentRow() < 0:
                 self.table.selectRow(0)
         else:
             self.status.setText(
-                "Все модели докачаны: недостающих кусков не найдено. "
-                f"Токенов запрошено: {tokens['requested']}, отдано: {tokens['served']}."
+                i18n.t(
+                    "dlg.incomplete.status_none",
+                    req=tokens["requested"],
+                    served=tokens["served"],
+                )
             )
 
     def _report_heal(self, result: dict[str, object]) -> str:
         fetched = list(result.get("webseed_layers", [])) + list(result.get("dht_layers", []))
-        unique = ", ".join(str(i) for i in dict.fromkeys(fetched)) or "нет"
+        unique = ", ".join(str(i) for i in dict.fromkeys(fetched)) or i18n.t("dlg.incomplete.none_word")
         errors = result.get("errors") or []
-        err_text = f"; ошибки: {'; '.join(str(e) for e in errors)}" if errors else ""
-        return (
-            f"{result.get('release_id')}: слои {unique}, "
-            f"прогресс {float(result.get('progress', 0.0)) * 100:.1f}%, "
-            f"осталось кусков {result.get('missing_pieces', '?')}, "
-            f"статус {result.get('status', '?')}{err_text}"
+        err_text = (
+            f"; {i18n.t('dlg.incomplete.errors_word')}: {'; '.join(str(e) for e in errors)}"
+            if errors
+            else ""
+        )
+        return i18n.t(
+            "dlg.incomplete.heal_report",
+            release=result.get("release_id"),
+            layers=unique,
+            pct=float(result.get("progress", 0.0)) * 100,
+            missing=result.get("missing_pieces", "?"),
+            status=result.get("status", "?"),
+            errors=err_text,
         )
 
     def heal_selected(self) -> None:
         release_id = self._selected_release_id()
         if not release_id:
-            QMessageBox.information(self, "Докачка", "Выберите модель в списке")
+            QMessageBox.information(self, i18n.t("dlg.incomplete.heal_title"), i18n.t("dlg.incomplete.select_model"))
             return
         try:
             result = self.service.heal_incomplete(release_id)
             self.status.setText(self._report_heal(result))
         except Exception as exc:
-            QMessageBox.warning(self, "Докачка", str(exc))
+            QMessageBox.warning(self, i18n.t("dlg.incomplete.heal_title"), str(exc))
         self.refresh()
 
     def heal_all(self) -> None:
@@ -1350,11 +1344,11 @@ class IncompleteModelsDialog(QDialog):
                 result = self.service.heal_incomplete(entry.id)
                 lines.append(self._report_heal(result))
             except Exception as exc:
-                lines.append(f"{entry.id}: ошибка: {exc}")
-        self.status.setText(f"Обработано моделей: {len(lines)}")
+                lines.append(i18n.t("dlg.incomplete.error_line", release=entry.id, exc=exc))
+        self.status.setText(i18n.t("dlg.incomplete.processed", n=len(lines)))
         QMessageBox.information(
             self,
-            "Докачка",
+            i18n.t("dlg.incomplete.heal_title"),
             "\n".join(lines[:12]) + ("\n…" if len(lines) > 12 else ""),
         )
         self.refresh()
