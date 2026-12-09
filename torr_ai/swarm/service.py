@@ -130,7 +130,7 @@ class SwarmService:
             entry
             for entry in self.entries.values()
             if entry.progress < 0.999
-            and entry.status not in (ModelStatus.RUNNING, ModelStatus.ERROR)
+            and entry.status not in (ModelStatus.RUNNING, ModelStatus.ERROR, ModelStatus.HEALING)
             and entry.id not in self._user_paused
         ]
         ordered = sorted(candidates, key=lambda item: (-int(item.priority), item.added_at))
@@ -168,7 +168,7 @@ class SwarmService:
                     entry.peer_list = snapshot.peer_list
                     if snapshot.error:
                         entry.last_error = snapshot.error
-                    elif entry.status not in (ModelStatus.PAUSED, ModelStatus.RUNNING, ModelStatus.UNVERIFIED):
+                    elif entry.status not in (ModelStatus.PAUSED, ModelStatus.RUNNING, ModelStatus.UNVERIFIED, ModelStatus.HEALING):
                         if entry.progress >= 0.999:
                             entry.status = ModelStatus.SEEDING if entry.ratio > 0.01 else ModelStatus.READY
                         elif entry.dl_speed > 0:

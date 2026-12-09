@@ -158,43 +158,41 @@ def manifest_fingerprint(manifest: Manifest) -> str:
     return hashlib.sha256(canonical(manifest)).hexdigest()
 
 
-def verify_pieces(
+def verify_piece_map(
     root: str | Path,
     manifest: Manifest,
     indices: list[int] | range | None = None,
     *,
     chunk_size: int = 4 * 1024 * 1024,
-) -> tuple[bool, list[str]]:
-    """R1: сверить наличные куски с хешами из подписанного манифеста.
+) -> dict[int, bool]:
+    """R1 (MODEL-05): ``{кусок: совпал}`` только для полностью наличных кусков.
 
-    Куски, для которых данные ещё не докачаны, пропускаются: это не
-    повреждение, а нормальное состояние загрузки. Ошибкой считается только
-    несовпадение хеша у куска, все байты которого уже есть на диске.
+    Неполные куски в карту не попадают — вызывающий код сам решает, считать
+    ли их missing (статус partial/healing после перезапуска).
     """
     if not manifest.piece_hashes:
-        return True, []
+        return {}
     algorithm = "sha1" if manifest.piece_hash_alg == "sha1" else "sha256"
     try:
         hashlib.new(algorithm)
     except ValueError:
-        return False, [f"R1: неизвестный алгоритм хеша кусков {algorithm}"]
+        return {}
     piece_size = max(1, manifest.piece_size)
     files: list[tuple[Path, int, int]] = []
     cursor = 0
     for info in manifest.files:
         try:
             path = safe_relative_path(root, info.path)
-        except ValueError as exc:
-            return False, [f"R5: {exc}"]
+        except ValueError:
+            return {}
         files.append((path, max(0, info.size), cursor))
         cursor += max(0, info.size)
     total = cursor
     targets = range(len(manifest.piece_hashes)) if indices is None else indices
-    failed: list[str] = []
+    results: dict[int, bool] = {}
     for index in targets:
         index = int(index)
         if index < 0 or index >= len(manifest.piece_hashes):
-            failed.append(f"R1: нет хеша для куска {index}")
             continue
         start, end = index * piece_size, min((index + 1) * piece_size, total)
         if start >= end:
@@ -223,6 +221,42 @@ def verify_pieces(
         if not complete:
             continue
         expected = manifest.piece_hashes[index].lower()
-        if current.hexdigest() != expected:
+        results[index] = current.hexdigest() == expected
+    return results
+
+
+def verify_pieces(
+    root: str | Path,
+    manifest: Manifest,
+    indices: list[int] | range | None = None,
+    *,
+    chunk_size: int = 4 * 1024 * 1024,
+) -> tuple[bool, list[str]]:
+    """R1: сверить наличные куски с хешами из подписанного манифеста.
+
+    Куски, для которых данные ещё не докачаны, пропускаются: это не
+    повреждение, а нормальное состояние загрузки. Ошибкой считается только
+    несовпадение хеша у куска, все байты которого уже есть на диске.
+    """
+    if not manifest.piece_hashes:
+        return True, []
+    algorithm = "sha1" if manifest.piece_hash_alg == "sha1" else "sha256"
+    try:
+        hashlib.new(algorithm)
+    except ValueError:
+        return False, [f"R1: неизвестный алгоритм хеша кусков {algorithm}"]
+    for info in manifest.files:
+        try:
+            safe_relative_path(root, info.path)
+        except ValueError as exc:
+            return False, [f"R5: {exc}"]
+    results = verify_piece_map(root, manifest, indices, chunk_size=chunk_size)
+    targets = range(len(manifest.piece_hashes)) if indices is None else list(indices)
+    failed: list[str] = []
+    for index in targets:
+        index = int(index)
+        if index < 0 or index >= len(manifest.piece_hashes):
+            failed.append(f"R1: нет хеша для куска {index}")
+        elif index in results and not results[index]:
             failed.append(f"R1: кусок {index} не совпадает с подписанным хешем")
     return not failed, failed

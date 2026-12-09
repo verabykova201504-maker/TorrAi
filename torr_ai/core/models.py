@@ -20,6 +20,7 @@ class ModelStatus(str, Enum):
     RUNNING = "инференс"
     UNVERIFIED = "без подписи"
     PARTIAL = "недокачанная"
+    HEALING = "лечение"
     ERROR = "ошибка"
 
 

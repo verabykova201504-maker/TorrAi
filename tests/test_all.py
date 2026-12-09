@@ -6134,6 +6134,93 @@ class GgufLayerMapTests(unittest.TestCase):
                 parse_gguf_layers(path, 64)
 
 
+class PartialHealTests(unittest.TestCase):
+    """MODEL-05: возобновление после перезапуска, проверка кусков, статус healing."""
+
+    @staticmethod
+    def _hashed_manifest(signer, release_id: str = "local/heal-test") -> Manifest:
+        pieces = [bytes([i]) * 1024 for i in range(4)]
+        manifest = Manifest(
+            release_id=release_id,
+            name="Heal Test",
+            total_size=4096,
+            piece_size=1024,
+            files=[FileInfo("model/model.gguf", 4096)],
+            layers=build_synthetic_layer_map(4096, 1024, 2),
+            piece_hashes=[hashlib.sha256(piece).hexdigest() for piece in pieces],
+            piece_hash_alg="sha256",
+        )
+        return sign_manifest(manifest, signer)
+
+    def test_verify_piece_map_only_complete_pieces(self) -> None:
+        from torr_ai.trust.signing import Signer, verify_piece_map, verify_pieces
+
+        with tempfile.TemporaryDirectory() as tmp:
+            signer = Signer(Path(tmp) / "key.key")
+            manifest = self._hashed_manifest(signer)
+            root = Path(tmp) / "release"
+            target = root / "model" / "model.gguf"
+            target.parent.mkdir(parents=True)
+            pieces = [bytes([i]) * 1024 for i in range(4)]
+            target.write_bytes(pieces[0] + pieces[1] + b"\x02" * 100)  # кусок 2 неполный
+            self.assertEqual(verify_piece_map(root, manifest), {0: True, 1: True})
+            ok, errors = verify_pieces(root, manifest)
+            self.assertTrue(ok, errors)  # неполный кусок — не повреждение
+            target.write_bytes(pieces[0] + b"\x09" * 1024 + pieces[2][:512])
+            self.assertEqual(verify_piece_map(root, manifest), {0: True, 1: False})
+            ok, errors = verify_pieces(root, manifest)
+            self.assertFalse(ok)
+            self.assertTrue(any("кусок 1" in error for error in errors))
+
+    def test_startup_partial_syncs_pieces_and_waits_for_peers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            service = ApplicationService(data_dir=tmp)
+            try:
+                manifest = self._hashed_manifest(service.signer)
+                entry = service.add_torrent(manifest, defer_verify=True)
+                pieces = [bytes([i]) * 1024 for i in range(4)]
+                target = Path(entry.path) / manifest.files[0].path
+                target.write_bytes(pieces[0] + pieces[1])  # на диске только половина
+                service._verify_queue = [entry.id]
+                service._background_verify_loop()
+                self.assertEqual(entry.status, ModelStatus.PARTIAL)
+                self.assertEqual(
+                    list(entry.pieces),
+                    [PieceStatus.VERIFIED, PieceStatus.VERIFIED, PieceStatus.MISSING, PieceStatus.MISSING],
+                )
+                self.assertEqual(entry.downloaded, 2048)
+                self.assertAlmostEqual(entry.progress, 0.5)
+                self.assertIn("2/4", entry.last_error)
+                self.assertIn(entry.id, service._wait_for_peers)
+            finally:
+                service.store.close()
+
+    def test_heal_status_transitions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            service = ApplicationService(data_dir=tmp)
+            try:
+                manifest = IncompleteHelpTests._manifest(service, "local/heal-status")
+                entry = service.add_torrent(manifest, priority=5)
+                seen_statuses: list[ModelStatus] = []
+
+                def fake_web(ent, max_layers=4):
+                    seen_statuses.append(ent.status)
+                    return []
+
+                def fake_dht(ent, max_layers=8, *, refresh=False):
+                    return []
+
+                service.download_from_webseeds = fake_web
+                service.download_from_dht = fake_dht
+                result = service.heal_incomplete(entry.id, max_layers=2)
+                self.assertEqual(seen_statuses, [ModelStatus.HEALING])
+                self.assertEqual(entry.status, ModelStatus.PARTIAL)
+                self.assertEqual(result["status"], ModelStatus.PARTIAL.value)
+                self.assertEqual(result["missing_pieces"], 4)
+            finally:
+                service.store.close()
+
+
 if __name__ == "__main__":
     unittest.main()
 

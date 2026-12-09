@@ -14,6 +14,10 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Partial/healing resume after restart (MODEL-05): background startup verification now
+  marks only hash-verified pieces (`verify_piece_map`), derives progress from disk,
+  re-arms wait-for-peers auto-resume, and `heal_incomplete` runs under a HEALING status
+  finishing as PARTIAL or READY. Covered by `PartialHealTests`.
 - GGUF layer-map validation (MODEL-03): `parse_gguf_layers` now reads tensor dtypes
   through a shared index and rejects offsets outside the file or empty layers;
   `gguf_tensor_summary` reports tensor types and import warns on unknown dtype codes.

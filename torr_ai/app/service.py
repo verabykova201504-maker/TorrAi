@@ -28,7 +28,7 @@ from ..swarm.service import SwarmService
 from ..swarm.webseed import WebSeedClient
 from ..trust.observer_key import ObserverKey
 from ..trust.reputation import AttestationTrust, ReputationLedger, node_key
-from ..trust.signing import Signer, hash_file, sign_manifest, verify_manifest, verify_pieces as verify_manifest_pieces, verify_release
+from ..trust.signing import Signer, hash_file, sign_manifest, verify_manifest, verify_piece_map as verify_manifest_piece_map, verify_pieces as verify_manifest_pieces, verify_release
 from .catalog import Catalog
 from .settings_store import SettingsStore
 from .state import StateStore
@@ -473,6 +473,32 @@ class ApplicationService:
         entry.progress = 1.0
         return True
 
+    def _sync_partial_pieces(self, entry: TorrentEntry) -> int:
+        """MODEL-05: после перезапуска/dокачки отметить только hash-проверенные куски.
+
+        Без хешей кусков в манифесте состояния не трогаем (симуляция/heal-код
+        мог выставить их сам), но downloaded/progress пересчитываем из кусков.
+        Возвращает число VERIFIED кусков.
+        """
+        self._ensure_piece_slots(entry)
+        if entry.manifest.piece_hashes:
+            root = Path(entry.path) if entry.path else self.storage.release_dir(entry.id)
+            results = verify_manifest_piece_map(root, entry.manifest)
+            for index in range(len(entry.pieces)):
+                entry.pieces[index] = (
+                    PieceStatus.VERIFIED if results.get(index) else PieceStatus.MISSING
+                )
+        verified = 0
+        downloaded = 0
+        piece_size = max(1, entry.manifest.piece_size)
+        for index, piece in enumerate(entry.pieces):
+            if piece == PieceStatus.VERIFIED:
+                verified += 1
+                downloaded += min(piece_size, max(0, entry.manifest.total_size - index * piece_size))
+        entry.downloaded = downloaded
+        entry.progress = downloaded / max(entry.manifest.total_size, 1)
+        return verified
+
     def _background_verify_loop(self) -> None:
         """Проверяет загруженные при старте релизы вне UI-потока."""
         self.log("Фоновая проверка торрентов запущена")
@@ -489,8 +515,15 @@ class ApplicationService:
                     entry.verification = VerificationVerdict(
                         False, ["частичная загрузка: ожидается докачка"], []
                     )
+                    verified = self._sync_partial_pieces(entry)
                     entry.status = ModelStatus.PARTIAL
-                    entry.last_error = "Недокачанная: ожидание других сидов."
+                    entry.last_error = (
+                        f"Недокачанная: проверено кусков {verified}/{len(entry.pieces)}, "
+                        "ожидание других сидов."
+                    )
+                    # После перезапуска partial снова ждёт пиров (MODEL-05):
+                    # poll_waiting_partials возобновит докачку автоматически.
+                    self._wait_for_peers.add(entry.id)
                 else:
                     entry.verification = self.verify(entry.manifest)
                     self._sync_local_pieces(entry)
@@ -2099,6 +2132,10 @@ class ApplicationService:
             raise RuntimeError("нет такого релиза")
         self.resume(release_id)
         self.apply_download_priorities(entry)
+        # HEALING выставляем после resume/rebalance, иначе те вернут DOWNLOADING/QUEUED.
+        entry.status = ModelStatus.HEALING
+        self.store.save_torrent(entry)
+        self.bus.publish("torrents", self.entries)
         fetched_web: list[int] = []
         fetched_dht: list[int] = []
         errors: list[str] = []
@@ -2124,7 +2161,24 @@ class ApplicationService:
                 errors.extend(str(item) for item in result.get("errors", []))
             except Exception as exc:
                 errors.append(f"репликация: {exc}")
+        self._sync_partial_pieces(entry)
         missing = sum(1 for p in entry.pieces if p != PieceStatus.VERIFIED)
+        if missing == 0 and not self._has_partial_local_files(entry.manifest, entry.path):
+            entry.verification = self.verify(entry.manifest)
+            if entry.verification.ok:
+                self._sync_local_pieces(entry)
+                entry.status = ModelStatus.READY
+                entry.last_error = ""
+            else:
+                entry.status = ModelStatus.UNVERIFIED
+                entry.last_error = "; ".join(entry.verification.reasons[:2])
+        else:
+            entry.status = ModelStatus.PARTIAL
+            entry.last_error = (
+                f"Докачка не завершена: не хватает кусков {missing} из {len(entry.pieces)}."
+            )
+        self.store.save_torrent(entry)
+        self.bus.publish("torrents", self.entries)
         return {
             "release_id": release_id,
             "webseed_layers": fetched_web,

@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..core.models import PieceStatus, TorrentEntry
+from ..core.models import ModelStatus, PieceStatus, TorrentEntry
 from ..inference.planner import InferencePlan, local_ready_layers, model_completeness
 from .theme import human_size, human_speed, human_time, make_scroll_area
 
@@ -271,8 +271,12 @@ class DetailsPanel(QWidget):
             return
         m = entry.manifest
         self.lbl_name.setText(m.name)
+        pieces_note = ""
+        if entry.status in (ModelStatus.PARTIAL, ModelStatus.HEALING):
+            ready_pieces = sum(1 for p in entry.pieces if p == PieceStatus.VERIFIED)
+            pieces_note = f" · кусков {ready_pieces}/{len(entry.pieces)}"
         self.lbl_status.setText(
-            f"Статус: {entry.status.value} · готовность {entry.progress * 100:.1f}% · "
+            f"Статус: {entry.status.value} · готовность {entry.progress * 100:.1f}%{pieces_note} · "
             f"слоёв {entry.layers_ready}/{len(m.layers)} · здоровье: {entry.health}"
         )
         verdict = entry.verification
