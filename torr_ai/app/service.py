@@ -730,7 +730,7 @@ class ApplicationService:
                 remaining -= len(block)
 
         # build full manifest (describes full model size/hash/pieces)
-        from ..storage.cache import build_synthetic_layer_map, parse_gguf_layers
+        from ..storage.cache import build_synthetic_layer_map, gguf_tensor_summary, parse_gguf_layers
         from ..swarm.bep19 import build_torrent_bytes
         from ..trust.signing import sign_manifest
 
@@ -742,6 +742,16 @@ class ApplicationService:
                 f"Не удалось разобрать GGUF ({exc}); используется синтетическая карта слоёв"
             )
             layers = build_synthetic_layer_map(total, piece_size, layer_count)
+
+        try:
+            summary = gguf_tensor_summary(model_target)
+            if summary["unknown_dtypes"]:
+                self.log(
+                    f"GGUF: неизвестные типы тензоров {summary['unknown_dtypes']} "
+                    "(ядро может не поддерживать эти кванты); карта слоёв построена по смещениям"
+                )
+        except Exception:
+            pass  # карта слоёв уже построена; сводка — только для предупреждений
 
         # Торрент повторяет раскладку релиза (MODEL-04, единый источник истины):
         # name = torrent_root_name(root), путь внутри — model/<safe_name>, чтобы

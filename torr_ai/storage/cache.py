@@ -13,6 +13,23 @@ from ..core.paths import safe_relative_path
 from ..core.pieces import piece_count
 
 _GGUF_MAGIC = b"GGUF"
+# Имена типов тензоров GGML (ggml.h; те же коды, что в inference/gguf.py).
+_GGUF_DTYPE_NAMES = {
+    0: "F32",
+    1: "F16",
+    2: "Q4_0",
+    3: "Q4_1",
+    6: "Q5_0",
+    7: "Q5_1",
+    8: "Q8_0",
+    9: "Q8_1",
+    10: "Q2_K",
+    11: "Q3_K",
+    12: "Q4_K",
+    13: "Q5_K",
+    14: "Q6_K",
+    30: "BF16",
+}
 _FSCTL_SET_SPARSE = 0x000900C4
 
 
@@ -132,15 +149,10 @@ def hash_layer_bytes(path: str | Path, layer: LayerInfo, piece_size: int) -> str
     return hash_file_region(path, layer.piece_start * max(1, piece_size), layer.size)
 
 
-def parse_gguf_layers(
-    path: str | Path, piece_size: int, total_size: int | None = None
-) -> list[LayerInfo]:
-    """Parse GGUF tensor offsets and group them into layers (R7 layer map).
-
-    ``total_size`` задаёт полный размер модели, когда на диске лежит только
-    выделенный префикс (частичная загрузка по ссылке). Без него берётся размер
-    файла.
-    """
+def _read_gguf_tensor_index(
+    path: str | Path,
+) -> tuple[list[tuple[str, int, int]], int, dict[str, object]]:
+    """Индекс тензоров GGUF: ``(имя, dtype, абсолютное смещение)``, граница данных, метаданные."""
     path = Path(path)
     with open(path, "rb") as fh:
         if fh.read(4) != _GGUF_MAGIC:
@@ -149,38 +161,87 @@ def parse_gguf_layers(
         if version != 3:
             raise ValueError(f"неподдерживаемая версия GGUF: {version}")
         tensor_count, kv_count = struct.unpack("<QQ", fh.read(16))
+        metadata: dict[str, object] = {}
         for _ in range(kv_count):
-            _read_string(fh)
+            key = _read_string(fh)
             value_type = struct.unpack("<I", fh.read(4))[0]
-            _read_value(fh, value_type)
-        tensors: list[tuple[str, int]] = []
+            metadata[key] = _read_value(fh, value_type)
+        raw: list[tuple[str, int, int]] = []
         for _ in range(tensor_count):
             name = _read_string(fh)
             n_dims = struct.unpack("<I", fh.read(4))[0]
             fh.read(8 * n_dims)
-            fh.read(4)
+            dtype = struct.unpack("<I", fh.read(4))[0]
             offset = struct.unpack("<Q", fh.read(8))[0]
-            tensors.append((name, offset))
+            raw.append((name, dtype, offset))
         data_offset = gguf_data_offset(fh.tell())
-        tensors = [(name, data_offset + offset) for name, offset in tensors]
+    tensors = [(name, dtype, data_offset + offset) for name, dtype, offset in raw]
+    return tensors, data_offset, metadata
+
+
+def gguf_tensor_summary(path: str | Path) -> dict[str, object]:
+    """Сводка по тензорам GGUF для проверок импорта (MODEL-03).
+
+    Неизвестные коды dtype не ошибка карты слоёв: вызывающий код логирует
+    предупреждение, а смещения по-прежнему используются.
+    """
+    tensors, data_offset, metadata = _read_gguf_tensor_index(path)
+    counts: dict[str, int] = {}
+    unknown: set[int] = set()
+    for _name, dtype, _offset in tensors:
+        label = _GGUF_DTYPE_NAMES.get(dtype)
+        if label is None:
+            unknown.add(dtype)
+            label = f"unknown({dtype})"
+        counts[label] = counts.get(label, 0) + 1
+    return {
+        "tensors": len(tensors),
+        "dtypes": counts,
+        "unknown_dtypes": sorted(unknown),
+        "file_type": metadata.get("general.file_type"),
+        "data_offset": data_offset,
+        "first_tensor_offset": min((off for _n, _d, off in tensors), default=None),
+    }
+
+
+def parse_gguf_layers(
+    path: str | Path, piece_size: int, total_size: int | None = None
+) -> list[LayerInfo]:
+    """Parse GGUF tensor offsets and group them into layers (R7 layer map).
+
+    ``total_size`` задаёт полный размер модели, когда на диске лежит только
+    выделенный префикс (частичная загрузка по ссылке). Без него берётся размер
+    файла. Смещения и размеры проверяются (MODEL-03): тензор вне
+    ``[data_offset, total)`` или пустой слой — ``ValueError`` (вызывающий код
+    уходит в синтетическую карту с предупреждением в логе).
+    """
+    path = Path(path)
+    tensors, data_offset, _metadata = _read_gguf_tensor_index(path)
     if not tensors:
         raise ValueError("в GGUF нет тензоров")
+    total = int(total_size) if total_size and total_size > 0 else path.stat().st_size
+    for name, _dtype, offset in tensors:
+        if offset < data_offset:
+            raise ValueError(f"тензор {name} начинается в заголовке GGUF (смещение {offset})")
+        if offset >= total:
+            raise ValueError(f"тензор {name} выходит за размер файла (смещение {offset} из {total})")
 
     grouped: dict[int, int] = {}
     names: dict[int, str] = {}
-    for name, offset in tensors:
+    for name, _dtype, offset in tensors:
         match = re.search(r"blk\.(\d+)\.", name)
         idx = int(match.group(1)) if match else (-1 if "embed" in name.lower() else 10**6)
         grouped[idx] = min(grouped.get(idx, offset), offset)
         names.setdefault(idx, name)
     ordered = sorted(grouped)
     result: list[LayerInfo] = []
-    total = int(total_size) if total_size and total_size > 0 else path.stat().st_size
     sizes: dict[int, int] = {}
     for i, idx in enumerate(ordered):
         start_offset = grouped[idx]
         end_offset = grouped[ordered[i + 1]] if i + 1 < len(ordered) else total
-        sizes[idx] = max(end_offset - start_offset, 0)
+        sizes[idx] = end_offset - start_offset
+        if sizes[idx] <= 0:
+            raise ValueError(f"пустой слой GGUF: {names[idx]} (размер {sizes[idx]})")
     last_piece = max(piece_count(total, piece_size) - 1, 0)
     for i, idx in enumerate(ordered):
         piece_start = min(grouped[idx] // piece_size, last_piece)

@@ -14,6 +14,9 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- GGUF layer-map validation (MODEL-03): `parse_gguf_layers` now reads tensor dtypes
+  through a shared index and rejects offsets outside the file or empty layers;
+  `gguf_tensor_summary` reports tensor types and import warns on unknown dtype codes.
 - Hugging Face import normalisation (MODEL-02): `blob`/`raw` links are rewritten to
   direct `/resolve/` downloads (`hf.co` included), repo landing pages are rejected
   with a hint, and agent fetch uses the same normalisation.

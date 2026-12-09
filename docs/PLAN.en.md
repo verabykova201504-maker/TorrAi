@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.3 · 2026-12-10
+**Plan version:** 1.4 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -175,7 +175,7 @@ The prototype is "fully working" only when all of the following hold.
 |---|---|---|---|
 | MODEL-01 | P0 | ✅ `ImportWizardDialog` wizard (source → details → review; Next blocked until the source validates): URL opens the existing progress dialog (field preset), local `.gguf` imports in a background worker with progress, `.torrent`/magnet synchronously; one validation path and dispatcher `ApplicationService.import_model` + `validate_import_source` (+ hex/base32 `parse_magnet_infohash`); legacy dialogs kept | `ui/dialogs.py`, `ui/torrents_view.py`, `app/service.py`, `swarm/bep19.py`, `tests/` |
 | MODEL-02 | P1 | ✅ Hugging Face import: `normalise_huggingface_url` (`blob`/`raw` → `resolve`, `hf.co` → `huggingface.co`) applied in source validation, URL import and agent fetch; bare repo pages rejected with a clear error; file name taken from the direct link | `pack/fetch.py`, `service.py`, `tests/` |
-| MODEL-03 | P1 | Layer map from GGUF tensors; quantisation and size checked | `storage/cache.py`, `inference/gguf.py` |
+| MODEL-03 | P1 | ✅ Layer map from GGUF tensors (shared `_read_gguf_tensor_index` with dtypes); offsets within `[data_offset, total)` and positive layer sizes validated with a clear error (synthetic fallback is logged); `gguf_tensor_summary` counts tensor types and import logs a warning for unknown dtype codes | `storage/cache.py`, `inference/gguf.py`, `tests/` |
 | MODEL-04 | P0 | ✅ Layout: release directory (`.../models--<id>/snapshots`) + `model/<name>` is the single source of truth (`torr_ai/core/paths.py`: `model_relative_path`, `torrent_root_name`, `torrent_save_path`; shared `build_torrent_bytes` in `swarm/bep19.py`) for manifest, torrent and `save_path`; demo and magnet manifests also under `model/`; URL-import integration test | `core/models.py`, `core/paths.py`, `pack/bundle.py`, `swarm/backend.py`, `swarm/bep19.py`, `tests/` |
 | MODEL-05 | P1 | Healing: resume after restart, piece checks, "partial/healing" status | `service.py`, `swarm/`, `ui/details_panel.py` |
 | MODEL-06 | P1 | Verify/recheck: SHA-256 of files, pieces and layers; UI report | `trust/signing.py`, `ui/` |
@@ -491,3 +491,4 @@ file and a URL on a real model.
 | 1.1 | 2026-12-10 | MODEL-04 ✅: unified release/torrent/`save_path` layout in `core/paths.py` + shared `build_torrent_bytes`; `ModelLayoutTests` |
 | 1.2 | 2026-12-10 | MODEL-01 ✅: import wizard (URL/`.gguf`/`.torrent`/magnet), unified `import_model` validation, local-file import; `ImportSourceTests` |
 | 1.3 | 2026-12-10 | MODEL-02 ✅: Hugging Face URL normalisation (`blob`/`raw` → `resolve`) in `pack/fetch.py` + validation; `ImportSourceTests` |
+| 1.4 | 2026-12-10 | MODEL-03 ✅: offset/size validation in `parse_gguf_layers`, `gguf_tensor_summary` with unknown-dtype warnings; `GgufLayerMapTests` |

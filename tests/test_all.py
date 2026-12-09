@@ -296,10 +296,16 @@ class StorageTests(unittest.TestCase):
             data = bytearray()
             data += b"GGUF" + struct.pack("<I", 3) + struct.pack("<QQ", 2, 1)
             data += struct.pack("<Q", 5) + b"magic" + struct.pack("<I", 4) + struct.pack("<I", 0x67676D66)
-            for name in ("tok_embeddings.weight", "blk.0.attn.weight"):
+            for name, tensor_offset in (("tok_embeddings.weight", 0), ("blk.0.attn.weight", 16)):
                 encoded = name.encode()
                 data += struct.pack("<Q", len(encoded)) + encoded
-                data += struct.pack("<I", 1) + struct.pack("<Q", 4) + struct.pack("<I", 2) + struct.pack("<Q", 0)
+                data += (
+                    struct.pack("<I", 1)
+                    + struct.pack("<Q", 4)
+                    + struct.pack("<I", 2)
+                    + struct.pack("<Q", tensor_offset)
+                )
+            data += b"\0" * 32  # данные тензоров: смещения обязаны лежать внутри файла (MODEL-03)
             path.write_bytes(data)
             layers = parse_gguf_layers(path, 1024 * 1024)
             self.assertEqual(len(layers), 2)
@@ -6077,6 +6083,55 @@ class ImportSourceTests(unittest.TestCase):
                 )
             finally:
                 service.store.close()
+
+
+class GgufLayerMapTests(unittest.TestCase):
+    """MODEL-03: карта слоёв из тензоров GGUF, проверка смещений/размеров/квантования."""
+
+    def test_tensor_summary_counts_dtypes_and_file_type(self) -> None:
+        from torr_ai.storage.cache import gguf_tensor_summary
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "tiny.gguf"
+            write_tiny_gguf(path, metadata={"general.file_type": 7})
+            summary = gguf_tensor_summary(path)
+            self.assertEqual(summary["tensors"], 9)
+            self.assertEqual(summary["dtypes"], {"F32": 9})
+            self.assertEqual(summary["unknown_dtypes"], [])
+            self.assertEqual(summary["file_type"], 7)
+            self.assertEqual(summary["first_tensor_offset"], summary["data_offset"])
+
+    def test_parse_layers_cover_tensor_data_without_gaps(self) -> None:
+        from torr_ai.storage.cache import gguf_tensor_summary, parse_gguf_layers
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "tiny.gguf"
+            write_tiny_gguf(path)
+            layers = parse_gguf_layers(path, 64)
+            self.assertGreaterEqual(len(layers), 3)  # embed, blk.0, output
+            total = path.stat().st_size
+            data_offset = gguf_tensor_summary(path)["data_offset"]
+            self.assertEqual(sum(layer.size for layer in layers), total - data_offset)
+            self.assertEqual(layers[0].piece_start, data_offset // 64)
+            for layer in layers:
+                self.assertGreater(layer.size, 0)
+                self.assertLessEqual(layer.piece_start, layer.piece_end)
+
+    def test_parse_layers_reject_offset_beyond_file(self) -> None:
+        from torr_ai.storage.cache import gguf_data_offset, parse_gguf_layers
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "corrupt.gguf"
+            header = bytearray(b"GGUF" + struct.pack("<I", 3) + struct.pack("<QQ", 1, 0))
+            name = b"tok_embeddings.weight"
+            header.extend(struct.pack("<Q", len(name)) + name)
+            header.extend(struct.pack("<I", 1) + struct.pack("<Q", 4))
+            header.extend(struct.pack("<I", 0))  # F32
+            header.extend(struct.pack("<Q", 10**6))  # смещение далеко за файлом
+            header.extend(b"\0" * (gguf_data_offset(len(header)) - len(header)))
+            path.write_bytes(bytes(header) + b"\0" * 16)
+            with self.assertRaises(ValueError):
+                parse_gguf_layers(path, 64)
 
 
 if __name__ == "__main__":
