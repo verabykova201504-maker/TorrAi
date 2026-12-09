@@ -14,6 +14,9 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Forward correctness reference (DIST-07 🧪): independent position-0 block math
+  verified against the kernel on the tiny fixture, plus fixed-seed determinism.
+  Comparison against a real llama.cpp binary remains a manual step (none in env/CI).
 - RPC hardening (DIST-06): forward RPC retries transient failures with a freshly
   signed request per attempt, surfaces HTTP error bodies, and honours a cancel
   event between attempts.

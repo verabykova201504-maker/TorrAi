@@ -7395,7 +7395,7 @@ class RealForwardTests(unittest.TestCase):
             LayerInfo(2, "output.weight", 80, 0, 0),
         ]
 
-    def _run(self, tmp: str, remote_layers: list[int], remote=None):
+    def _run(self, tmp: str, remote_layers: list[int], remote=None, temperature: float = 0.0, seed: int = 0, max_tokens: int = 3):
         from types import SimpleNamespace
 
         from torr_ai.inference.adapters import DistributedAdapter
@@ -7413,7 +7413,9 @@ class RealForwardTests(unittest.TestCase):
             remote,
             model_path_resolver=lambda release_id: (str(path), layers),
         )
-        params = ChatParams(max_tokens=3, temperature=0.0, seed=0, system_prompt="")
+        params = ChatParams(
+            max_tokens=max_tokens, temperature=temperature, seed=seed, system_prompt=""
+        )
         chunks = list(
             adapter.stream(
                 "hi",
@@ -7455,6 +7457,69 @@ class RealForwardTests(unittest.TestCase):
         text = "".join(c.text for c in chunks)
         self.assertEqual(text, "hihihi")
         self.assertFalse(chunks[-1].stats.demo)
+
+    def test_block_matches_independent_reference(self) -> None:
+        """DIST-07: референс одного блока на позиции 0 посчитан независимо от ядра.
+
+        Одна позиция: softmax внимания = [1], RoPE на позиции 0 — тождество,
+        gate/V в фикстуре отсутствуют (V связан с K). Референс повторяет
+        формулы блока вручную на реальных тензорах фикстуры.
+        Сверка с бинарём llama.cpp — ручной шаг (бинаря в окружении/CI нет).
+        """
+        import numpy as np
+
+        from torr_ai.inference.gguf import GGUFLayerKernel, GgufFile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "tiny.gguf"
+            write_tiny_gguf(path)
+            activation = [0.2, -0.1, 0.35, 0.5]
+            gguf = GgufFile(path)
+            try:
+                tensors = {
+                    name: gguf.tensor(f"blk.0.{name}.weight")
+                    for name in ("attn_norm", "attn_q", "attn_k", "attn_output", "ffn_norm", "ffn_up", "ffn_down")
+                }
+            finally:
+                gguf.close()
+
+            def rmsnorm(x, weight):
+                return x / np.sqrt(np.mean(x * x) + 1e-5) * weight
+
+            x = np.asarray(activation, dtype=np.float32)
+            h = rmsnorm(x, tensors["attn_norm"])
+            q = tensors["attn_q"] @ h
+            k = tensors["attn_k"] @ h
+            v = k  # в фикстуре нет attn_v.weight — ядро связано K/V
+            # Одна позиция: softmax([1]) = [1], RoPE(0) = identity, out = V.
+            after_attn = x + tensors["attn_output"] @ v
+            h2 = rmsnorm(after_attn, tensors["ffn_norm"])
+            block_out = after_attn + tensors["ffn_down"] @ (tensors["ffn_up"] @ h2)
+            # forward() затем смешивает результат с последней K-строкой состояния.
+            expected = 0.75 * block_out + 0.25 * k
+
+            layers = [
+                LayerInfo(0, "tok_embeddings.weight", 64, 0, 0),
+                LayerInfo(1, "blk.0.attn_norm.weight", 64, 0, 0),
+                LayerInfo(2, "output.weight", 64, 0, 0),
+            ]
+            kernel = GGUFLayerKernel(path, layers)
+            try:
+                output, kv = kernel.forward(1, activation, window=4)
+            finally:
+                kernel.close()
+            self.assertEqual(len(kv["k"]), 1)
+            for got, want in zip(output, expected.tolist()):
+                self.assertAlmostEqual(got, float(want), places=5)
+
+    def test_seeded_generation_is_deterministic(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            first = self._run(tmp, remote_layers=[], temperature=0.7, seed=42, max_tokens=5)
+            second = self._run(tmp, remote_layers=[], temperature=0.7, seed=42, max_tokens=5)
+        self.assertEqual(
+            "".join(c.text for c in first), "".join(c.text for c in second)
+        )
+        self.assertEqual(first[-1].stats.tokens, second[-1].stats.tokens)
 
 
 class KvSessionTests(unittest.TestCase):
