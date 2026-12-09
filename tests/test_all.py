@@ -4621,6 +4621,7 @@ class BundlePackTests(unittest.TestCase):
                 from torr_ai.swarm.bep19 import torrent_summary
 
                 summary = torrent_summary(torrent_file.read_bytes())
+                self.assertEqual(summary.name, Path(entry.path).name)
                 self.assertEqual(summary.infohash, manifest.infohash)
                 self.assertEqual(summary.total_size, manifest.total_size)
                 self.assertEqual(summary.piece_size, manifest.piece_size)
@@ -4675,6 +4676,186 @@ class BundlePackTests(unittest.TestCase):
         self.assertNotIn("kind", data)
         self.assertNotIn("components", data)
 
+
+class UrlImportTests(unittest.TestCase):
+    """Импорт модели по ссылке: подпись, раскладка торрента и частичная загрузка."""
+
+    @staticmethod
+    def _service(tmp: str, **overrides):
+        from torr_ai.app.settings_store import SettingsStore
+
+        params = dict(
+            data_dir=tmp,
+            use_real_libtorrent=False,
+            layer_node_enabled=False,
+            layer_node_dht=False,
+            discovery_enabled=False,
+            reputation_gossip_enabled=False,
+            api_enabled=False,
+            webseeds_enabled=False,
+        )
+        params.update(overrides)
+        SettingsStore(Path(tmp) / "settings.json").save(Settings(**params))
+        return ApplicationService(data_dir=tmp)
+
+    def test_url_import_builds_signed_multi_file_torrent(self) -> None:
+        from torr_ai.swarm.bep19 import torrent_summary
+
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "tiny.gguf"
+            write_tiny_gguf(source)
+            payload = source.read_bytes()
+            server, thread = _serve_payload(payload, "/tiny.gguf")
+            url = f"http://127.0.0.1:{server.server_address[1]}/tiny.gguf"
+            service = self._service(tmp)
+            try:
+                entry = service.import_model_from_url(
+                    url,
+                    name="Tiny",
+                    release_id="local/url/tiny",
+                    piece_mb=1,
+                    layers=4,
+                    allow_partial=False,
+                )
+                manifest = entry.manifest
+                self.assertEqual(entry.status, ModelStatus.READY)
+                self.assertTrue(entry.verification.ok, entry.verification.reasons)
+                self.assertTrue(manifest.infohash)
+                # infohash обязан попасть в подпись (FIX-03).
+                self.assertTrue(service.signer.verify(manifest, manifest.signature))
+                self.assertTrue(service.verify(manifest).ok)
+                # Настоящая карта слоёв GGUF, а не синтетическая заглушка (FIX-06).
+                self.assertTrue(
+                    any("blk." in layer.name or "embed" in layer.name for layer in manifest.layers),
+                    [layer.name for layer in manifest.layers],
+                )
+                # Файл лежит в раскладке релиза, торрент описывает ту же раскладку.
+                self.assertEqual(Path(entry.path).name, "snapshots")
+                self.assertEqual(
+                    (Path(entry.path) / "model" / "tiny.gguf").read_bytes(), payload
+                )
+                torrent = service.storage.torrent_path(entry.id)
+                summary = torrent_summary(torrent.read_bytes())
+                self.assertEqual(summary.name, "snapshots")
+                self.assertEqual(summary.infohash, manifest.infohash)
+                self.assertEqual(summary.total_size, len(payload))
+                self.assertEqual(
+                    [item.path for item in summary.files], ["model/tiny.gguf"]
+                )
+                self.assertEqual(len(summary.piece_hashes), len(manifest.piece_hashes))
+            finally:
+                service.store.close()
+                _stop_payload_server(server, thread)
+
+    def test_partial_url_import_keeps_full_manifest(self) -> None:
+        from torr_ai.swarm.bep19 import torrent_summary
+
+        payload = bytes(range(256)) * 16
+        server, thread = _serve_payload(payload, "/big.gguf")
+        url = f"http://127.0.0.1:{server.server_address[1]}/big.gguf"
+        with tempfile.TemporaryDirectory() as tmp:
+            service = self._service(tmp)
+            try:
+                entry = service.import_model_from_url(
+                    url,
+                    name="Big",
+                    release_id="local/url/big",
+                    max_size_gb=2048 / (1024**3),
+                    piece_mb=1,
+                    layers=4,
+                    allow_partial=True,
+                )
+                manifest = entry.manifest
+                self.assertEqual(entry.status, ModelStatus.PARTIAL)
+                self.assertEqual(manifest.total_size, len(payload))
+                self.assertEqual(manifest.files[0].size, len(payload))
+                self.assertTrue(manifest.piece_hashes)
+                self.assertTrue(manifest.infohash)
+                self.assertTrue(service.signer.verify(manifest, manifest.signature))
+                # На диске только выделенный префикс, но манифест и торрент полные.
+                on_disk = Path(entry.path) / manifest.files[0].path
+                self.assertEqual(on_disk.stat().st_size, 2048)
+                summary = torrent_summary(
+                    service.storage.torrent_path(entry.id).read_bytes()
+                )
+                self.assertEqual(summary.total_size, len(payload))
+                self.assertEqual(summary.name, "snapshots")
+                self.assertEqual(summary.infohash, manifest.infohash)
+                self.assertEqual(entry.downloaded, 2048)
+                self.assertAlmostEqual(entry.progress, 2048 / len(payload))
+            finally:
+                service.store.close()
+                _stop_payload_server(server, thread)
+
+    def test_simulated_swarm_sets_enum_status(self) -> None:
+        manifest = Manifest(
+            release_id="sim/status",
+            name="Sim",
+            total_size=1000,
+            piece_size=100,
+        )
+        entry = TorrentEntry(
+            manifest=manifest,
+            status=ModelStatus.DOWNLOADING,
+            downloaded=990,
+            progress=0.99,
+            pieces=[PieceStatus.MISSING] * 10,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            swarm = SimulatedSwarm(Settings(data_dir=tmp, use_real_libtorrent=False))
+            swarm.add(entry)
+            swarm._items[entry.id]["peers"] = [
+                PeerInfo(address="10.0.0.1", ul_speed=1_000_000)
+            ]
+            swarm._items[entry.id]["last"] = time.time() - 0.2
+            swarm.tick()
+        self.assertEqual(entry.status, ModelStatus.READY)
+        self.assertNotIn("?" * 5, entry.status.value)
+
+    def test_runtime_manager_uses_pathlib_for_model(self) -> None:
+        from torr_ai.inference.adapters import RuntimeManager
+
+        class FakeProcess:
+            def __init__(self, *args, **kwargs) -> None:
+                self.args = args
+                self._alive = True
+
+            def poll(self):
+                return None if self._alive else 0
+
+            def terminate(self) -> None:
+                self._alive = False
+
+            def wait(self, timeout=None):
+                return 0
+
+            def kill(self) -> None:
+                self._alive = False
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Settings(
+                data_dir=tmp,
+                inference_mode="llama-server",
+                llama_server_path=str(Path(tmp) / "fake-llama-server.exe"),
+            )
+            manager = RuntimeManager(settings)
+            missing = Path(tmp) / "absent.gguf"
+            self.assertFalse(manager.ensure(str(missing)))
+            self.assertIn("не найден", manager.last_error)
+
+            model = Path(tmp) / "model.gguf"
+            model.write_bytes(b"GGUF")
+            with mock.patch.object(adapters_module.subprocess, "Popen", FakeProcess):
+                self.assertTrue(manager.ensure(str(model)), manager.last_error)
+                self.assertTrue(manager.active)
+                manager.stop()
+            self.assertFalse(manager.active)
+
+            # Реальный запуск с несуществующим бинарником не должен падать трейсбеком.
+            manager2 = RuntimeManager(settings)
+            self.assertFalse(manager2.ensure(str(model)))
+            self.assertTrue(manager2.last_error)
+            self.assertNotIn("Path", manager2.last_error)
 
 class IntegrityFixesTests(unittest.TestCase):
     """Фиксы R1/R5/R6 перед упаковкой модели и кода агента."""

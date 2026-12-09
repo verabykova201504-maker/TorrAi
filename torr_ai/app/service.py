@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 from ..core.events import EventBus
-from ..core.models import Manifest, ModelStatus, PieceStatus, Settings, TorrentEntry, VerificationVerdict
+from ..core.models import FileInfo, Manifest, ModelStatus, PieceStatus, Settings, TorrentEntry, VerificationVerdict
 from ..core.paths import safe_relative_path
 from ..core.pieces import piece_count, piece_indices
 from ..core.rules import can_seed, check_license
@@ -465,18 +465,18 @@ class ApplicationService:
         progress_cb=None,
         cancel_cb=None,
     ) -> tuple[Path, int, int, bool]:
-        """??????? ?????? ?? HTTP(S) ?????? ? ??????? ????? ? ??????????.
+        """Скачать модель по HTTP(S) ссылке в каталог загрузок с прогрессом.
 
-        ?????????? (path, downloaded_bytes, total_bytes, partial).
-        ???? allow_partial=True ? ????? ?????? ??????? ?????, ??????????? ??????
-        ?????????? ?????, ? ????? ????? ???????? ??? ????????????.
+        Возвращает (path, downloaded_bytes, total_bytes, partial).
+        Если allow_partial=True и файл больше лимита, читается только выделенный
+        префикс, а остальное можно докачать от других участников.
         """
         from urllib.parse import unquote, urlparse
         from urllib.request import Request, urlopen
 
         url = str(url or "").strip()
         if not url.lower().startswith(("http://", "https://")):
-            raise RuntimeError("?????????????? ?????? HTTP(S) ??????")
+            raise RuntimeError("Поддерживаются только HTTP(S) ссылки")
         limit_bytes = int(max(0.0, float(max_size_gb)) * 1024**3)
         parsed = urlparse(url)
         name = Path(unquote(parsed.path)).name or "model.gguf"
@@ -496,13 +496,13 @@ class ApplicationService:
             if limit_bytes and total and total > limit_bytes:
                 if not allow_partial:
                     raise RuntimeError(
-                        f"???? ??????? ??????? ({total / 1024**3:.2f} ??), ????? {max_size_gb:.2f} ??"
+                        f"Файл слишком большой ({total / 1024**3:.2f} ГБ), лимит {max_size_gb:.2f} ГБ"
                     )
                 target_bytes = limit_bytes
                 partial = True
                 self.log(
-                    f"????? ????? {max_size_gb:.2f} ?? ?????? ??????? ?????? {total / 1024**3:.2f} ??: "
-                    "????? ????????? ?????? ?????????? ?????."
+                    f"Файл {total / 1024**3:.2f} ГБ превышает лимит {max_size_gb:.2f} ГБ: "
+                    "будет сохранён только выделенный префикс."
                 )
             if target_bytes > 0:
                 ok, reason = self.storage.quota_ok(target_bytes)
@@ -513,7 +513,7 @@ class ApplicationService:
             with open(part, "wb") as fh:
                 while True:
                     if cancel_cb and cancel_cb():
-                        raise RuntimeError("???????? ????????")
+                        raise RuntimeError("Загрузка отменена")
                     want = 1024 * 1024
                     if limit_bytes:
                         remaining = limit_bytes - downloaded
@@ -543,19 +543,19 @@ class ApplicationService:
                         )
         if downloaded <= 0:
             part.unlink(missing_ok=True)
-            raise RuntimeError("?????? ????? ??? ???????? ??????")
+            raise RuntimeError("Пустой ответ при загрузке модели")
         if total > 0 and downloaded < total and not allow_partial:
             part.unlink(missing_ok=True)
-            raise RuntimeError("???????? ????????: ?????? ????? ?? ?????????")
+            raise RuntimeError("Загрузка прервана: размер файла не совпадает")
         if total > 0 and downloaded < total:
             partial = True
         part.replace(target)
         if partial:
             self.log(
-                f"?????? ??????? ????????: {target} ({downloaded / 1024**3:.2f} ?? ?? {(total / 1024**3):.2f} ??)"
+                f"Модель загружена частично: {target} ({downloaded / 1024**3:.2f} ГБ из {(total / 1024**3):.2f} ГБ)"
             )
         else:
-            self.log(f"?????? ??????? ?? ??????: {target} ({downloaded / 1024**3:.2f} ??)")
+            self.log(f"Модель скачана по ссылке: {target} ({downloaded / 1024**3:.2f} ГБ)")
         return target, downloaded, (total or downloaded), partial
 
     def import_model_from_url(
@@ -712,8 +712,35 @@ class ApplicationService:
                 remaining -= len(block)
 
         # build full manifest (describes full model size/hash/pieces)
-        from ..storage.cache import build_synthetic_layer_map
+        from ..storage.cache import build_synthetic_layer_map, parse_gguf_layers
+        from ..swarm.bep19 import encode_bencode
         from ..trust.signing import sign_manifest
+
+        try:
+            layers = parse_gguf_layers(model_target, piece_size, total_size=total)
+        except Exception as exc:
+            # Частичный файл/иной формат: карта слоёв строится синтетически.
+            self.log(
+                f"Не удалось разобрать GGUF ({exc}); используется синтетическая карта слоёв"
+            )
+            layers = build_synthetic_layer_map(total, piece_size, layer_count)
+
+        # Торрент повторяет раскладку релиза (name = имя каталога "snapshots",
+        # путь внутри — model/<safe_name>), чтобы libtorrent сохранял байты
+        # ровно туда, где их проверяет verify().
+        info = {
+            b"name": root.name.encode("utf-8"),
+            b"piece length": int(piece_size),
+            b"pieces": b"".join(bytes.fromhex(h) for h in sha1_piece_hashes),
+            b"files": [
+                {
+                    b"length": int(total),
+                    b"path": [b"model", safe_name.encode("utf-8")],
+                }
+            ],
+        }
+        torrent_bytes = encode_bencode({b"info": info})
+        infohash = hashlib.sha1(encode_bencode(info)).hexdigest()
 
         manifest = Manifest(
             release_id=release_id,
@@ -725,26 +752,16 @@ class ApplicationService:
             total_size=total,
             piece_size=piece_size,
             files=[FileInfo(path=model_rel, size=total, sha256=file_hasher.hexdigest())],
-            layers=build_synthetic_layer_map(total, piece_size, layer_count),
+            layers=layers,
+            infohash=infohash,
+            magnet=f"magnet:?xt=urn:btih:{infohash}&dn={name}",
             piece_hashes=piece_hashes,
             piece_hash_alg="sha256",
             kind="model",
             description=f"Импортировано по ссылке: {url}" + (f" (на диске {kept / 1024**3:.2f} ГБ из {total / 1024**3:.2f} ГБ, ожидание докачки)" if partial else ""),
         )
-        # sign manifest
+        # infohash обязан попасть в подпись, поэтому подписываем после сборки торрента.
         manifest = sign_manifest(manifest, self.signer)
-
-        # build torrent manually (single-file) so we don't need full file on disk
-        from ..pack.bencode import encode_bencode
-        info = {
-            b"name": release_id.encode("utf-8"),
-            b"piece length": int(piece_size),
-            b"pieces": b"".join(bytes.fromhex(h) for h in sha1_piece_hashes),
-            b"length": int(total),
-        }
-        torrent_obj = {b"info": info}
-        torrent_bytes = encode_bencode(torrent_obj)
-        manifest.infohash = hashlib.sha1(encode_bencode(info)).hexdigest()
 
         # save manifest.json
         manifest_path = root / "manifest.json"
@@ -823,10 +840,10 @@ class ApplicationService:
         auto_publish: bool = False,
         allow_partial: bool = True,
     ) -> str:
-        """????????? ?????? ?? ?????? ? ???? ? ??????? release_id-????????."""
+        """Запустить загрузку по ссылке в фоне и вернуть release_id-заглушку."""
         safe = "".join(ch if ch.isalnum() else "-" for ch in (name or "url-model").lower()).strip("-") or uuid.uuid4().hex[:8]
         release_id = f"local/url/{safe[:32]}-{uuid.uuid4().hex[:6]}"
-        title = name or url.rsplit("/", 1)[-1] or "???????? ?? ??????"
+        title = name or url.rsplit("/", 1)[-1] or "Модель по ссылке"
 
         placeholder = Manifest(
             release_id=release_id,
@@ -839,7 +856,7 @@ class ApplicationService:
             files=[],
             layers=[],
             kind="bundle",
-            description=f"?????? ?? ??????: {url}",
+            description=f"Модель по ссылке: {url}",
         )
         entry = TorrentEntry(manifest=placeholder, path="", status=ModelStatus.DOWNLOADING, progress=0.0)
         entry.last_error = "Идёт загрузка..."

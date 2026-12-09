@@ -56,6 +56,18 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Fixed
 
+- URL import no longer crashes: `FileInfo` is imported, bencode comes from
+  `torr_ai.swarm.bep19`, and the manifest is signed after `infohash` is set.
+- URL import builds a multi-file `.torrent` that matches the release layout
+  (`snapshots/model/<name>`), so libtorrent `save_path` and verification agree.
+- Bundle `.torrent` root name equals the release directory name (`snapshots`)
+  instead of a slug, keeping seeding and `save_path` consistent.
+- URL import uses `parse_gguf_layers(..., total_size=...)` for real GGUF files and
+  falls back to a synthetic layer map only when the header is incomplete.
+- `llama-server` mode no longer fails with `NameError`: `pathlib.Path` is imported
+  and covered by a runtime test.
+- Restored readable Russian strings in URL import and replaced the mojibake
+  `"?????"` status in the simulated swarm with `ModelStatus.READY`.
 - Orchestrator rare-layer prioritization stays deterministic when multiple layers
   have the same recent demand and telemetry reports a coarse system clock.
 - Telemetry and liveness match the exact `host:port` instead of merging nodes that

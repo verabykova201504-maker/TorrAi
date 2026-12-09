@@ -12,7 +12,6 @@
 from __future__ import annotations
 
 import hashlib
-import re
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -151,22 +150,22 @@ def _hash_pieces(
     return sha256_hashes, sha1_hashes
 
 
-def _torrent_name(release_id: str) -> str:
-    slug = re.sub(r"[^A-Za-z0-9_.-]+", "_", release_id.rsplit("/", 1)[-1]).strip("._")
-    return slug or "torr-ai-bundle"
-
-
 def _build_torrent(
     *,
-    release_id: str,
+    root_name: str,
     piece_size: int,
     files: Iterable[FileInfo],
     sha1_hashes: list[str],
     webseeds: Iterable[str] | None = None,
 ) -> tuple[str, bytes]:
-    """Собрать стандартный .torrent со всеми файлами бандла."""
+    """Собрать стандартный .torrent со всеми файлами бандла.
+
+    ``root_name`` — имя каталога релиза (``snapshots``), а не release_id:
+    libtorrent сохраняет торрент в ``Path(entry.path).parent``, поэтому корень
+    торрента должен совпадать с именем каталога, где лежат ``model/`` и ``agent/``.
+    """
     info = {
-        b"name": _torrent_name(release_id),
+        b"name": root_name.encode("utf-8"),
         b"piece length": int(piece_size),
         b"pieces": b"".join(bytes.fromhex(value) for value in sha1_hashes),
         b"files": [
@@ -377,7 +376,7 @@ class BundlePacker:
         webseed_list = [str(url) for url in (webseeds or []) if str(url).strip()]
         piece_hashes, sha1_hashes = _hash_pieces(self.root, file_infos, self.piece_size)
         infohash, torrent_bytes = _build_torrent(
-            release_id=release_id,
+            root_name=self.root.name,
             piece_size=self.piece_size,
             files=file_infos,
             sha1_hashes=sha1_hashes,

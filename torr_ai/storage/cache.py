@@ -132,8 +132,15 @@ def hash_layer_bytes(path: str | Path, layer: LayerInfo, piece_size: int) -> str
     return hash_file_region(path, layer.piece_start * max(1, piece_size), layer.size)
 
 
-def parse_gguf_layers(path: str | Path, piece_size: int) -> list[LayerInfo]:
-    """Parse GGUF tensor offsets and group them into layers (R7 layer map)."""
+def parse_gguf_layers(
+    path: str | Path, piece_size: int, total_size: int | None = None
+) -> list[LayerInfo]:
+    """Parse GGUF tensor offsets and group them into layers (R7 layer map).
+
+    ``total_size`` задаёт полный размер модели, когда на диске лежит только
+    выделенный префикс (частичная загрузка по ссылке). Без него берётся размер
+    файла.
+    """
     path = Path(path)
     with open(path, "rb") as fh:
         if fh.read(4) != _GGUF_MAGIC:
@@ -168,7 +175,7 @@ def parse_gguf_layers(path: str | Path, piece_size: int) -> list[LayerInfo]:
         names.setdefault(idx, name)
     ordered = sorted(grouped)
     result: list[LayerInfo] = []
-    total = path.stat().st_size
+    total = int(total_size) if total_size and total_size > 0 else path.stat().st_size
     sizes: dict[int, int] = {}
     for i, idx in enumerate(ordered):
         start_offset = grouped[idx]

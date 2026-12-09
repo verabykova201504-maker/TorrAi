@@ -157,17 +157,17 @@
 
 ### M0. Стабилизация (P0)
 
-| ID | P | Задача и критерий приёмки | Файлы |
-|---|---|---|---|
-| FIX-01 | P0 | Импортировать `FileInfo`; URL-импорт не падает с `NameError` | `torr_ai/app/service.py` |
-| FIX-02 | P0 | Заменить импорт bencode на `torr_ai.swarm.bep19`; `.torrent` собирается | `torr_ai/app/service.py`, `torr_ai/swarm/bep19.py` |
-| FIX-03 | P0 | Подписывать манифест после `infohash`; `verify_manifest()` проходит | `torr_ai/app/service.py`, `torr_ai/trust/signing.py` |
-| FIX-04 | P0 | Единый расклад торрента и манифеста; libtorrent не сбрасывает прогресс; интеграционный тест | `service.py`, `pack/bundle.py`, `swarm/backend.py`, `tests/` |
-| FIX-05 | P0 | Импортировать `Path`; `llama-server` проходит `ensure()` с фейковым бинарником | `torr_ai/inference/adapters.py`, `tests/` |
-| FIX-06 | P0 | Убрать все `?????`; строки читаемы в UI и логах | `service.py`, `swarm/backend.py` |
-| FIX-07 | P0 | URL-импорт использует `parse_gguf_layers()` для `.gguf`; fallback логируется | `service.py`, `storage/cache.py` |
-| FIX-08 | P0 | Тесты: URL-импорт (локальный HTTP), llama-server, отсутствие mojibake | `tests/test_all.py` или новый модуль |
-| FIX-09 | P0 | `python -m compileall torr_ai` и статическая проверка не находят неопределённых имён | CI/`tools/` |
+| ID | P | Статус | Задача и критерий приёмки | Файлы |
+|---|---|---|---|---|
+| FIX-01 | P0 | ✅ | Импортировать `FileInfo`; URL-импорт не падает с `NameError` | `torr_ai/app/service.py` |
+| FIX-02 | P0 | ✅ | Заменить импорт bencode на `torr_ai.swarm.bep19`; `.torrent` собирается | `torr_ai/app/service.py`, `torr_ai/swarm/bep19.py` |
+| FIX-03 | P0 | ✅ | Подписывать манифест после `infohash`; `verify_manifest()` проходит | `torr_ai/app/service.py`, `torr_ai/trust/signing.py` |
+| FIX-04 | P0 | ✅ | Единый расклад торрента и манифеста; libtorrent не сбрасывает прогресс; интеграционный тест | `service.py`, `pack/bundle.py`, `swarm/backend.py`, `tests/` |
+| FIX-05 | P0 | ✅ | Импортировать `Path`; `llama-server` проходит `ensure()` с фейковым бинарником | `torr_ai/inference/adapters.py`, `tests/` |
+| FIX-06 | P0 | ✅ | Убрать все `?????`; строки читаемы в UI и логах | `service.py`, `swarm/backend.py` |
+| FIX-07 | P0 | ✅ | URL-импорт использует `parse_gguf_layers()` для `.gguf`; fallback логируется | `service.py`, `storage/cache.py` |
+| FIX-08 | P0 | ✅ | Тесты: URL-импорт (локальный HTTP), llama-server, отсутствие mojibake | `tests/test_all.py` или новый модуль |
+| FIX-09 | P0 | ✅ | `python -m compileall torr_ai` и статическая проверка не находят неопределённых имён | CI/`tools/` |
 
 ### M1. Жизненный цикл модели (P0/P1)
 

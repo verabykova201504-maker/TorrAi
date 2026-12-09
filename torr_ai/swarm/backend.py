@@ -7,7 +7,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ..core.models import Manifest, PeerInfo, PieceStatus, Settings, TorrentEntry
+from ..core.models import Manifest, ModelStatus, PeerInfo, PieceStatus, Settings, TorrentEntry
 
 
 @dataclass
@@ -124,7 +124,7 @@ class SimulatedSwarm(SwarmBackend):
                 entry.peers = len(peers)
                 entry.peer_list = peers[: self.settings.max_peers]
                 continue
-            # ??? ???????? ????? ????????? ?? ?????????? ????????/????????.
+            # Без реальных пиров трафик не растёт: не выдумываем скорость.
             if not peers:
                 entry.dl_speed = 0.0
                 entry.ul_speed = 0.0
@@ -151,7 +151,7 @@ class SimulatedSwarm(SwarmBackend):
             entry.ul_speed = min(4.1 * 1024 * 1024, ul_limit if ul_limit > 0 else 4.1 * 1024 * 1024)
             entry.uploaded += int(entry.ul_speed * dt)
             if entry.progress >= 1.0:
-                entry.status = "?????"
+                entry.status = ModelStatus.READY
     def snapshot(self, release_id: str) -> SwarmSnapshot:
         item = self._items.get(release_id)
         if not item:

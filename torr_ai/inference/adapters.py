@@ -14,6 +14,7 @@ import urllib.request
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
+from pathlib import Path
 
 from ..core.autoconfig import llama_server_args
 from ..core.models import ChatMessage, ChatParams, GenerationStats, RouteHop, Settings

@@ -157,17 +157,17 @@ The prototype is "fully working" only when all of the following hold.
 
 ### M0. Stabilisation (P0)
 
-| ID | P | Task and acceptance criterion | Files |
-|---|---|---|---|
-| FIX-01 | P0 | Import `FileInfo`; URL import no longer raises `NameError` | `torr_ai/app/service.py` |
-| FIX-02 | P0 | Replace the bencode import with `torr_ai.swarm.bep19`; `.torrent` is built | `torr_ai/app/service.py`, `torr_ai/swarm/bep19.py` |
-| FIX-03 | P0 | Sign the manifest after `infohash`; `verify_manifest()` passes | `torr_ai/app/service.py`, `torr_ai/trust/signing.py` |
-| FIX-04 | P0 | One torrent/manifest layout; libtorrent does not reset progress; integration test | `service.py`, `pack/bundle.py`, `swarm/backend.py`, `tests/` |
-| FIX-05 | P0 | Import `Path`; `llama-server` passes `ensure()` with a fake binary | `torr_ai/inference/adapters.py`, `tests/` |
-| FIX-06 | P0 | Remove all `?????`; strings are readable in the UI and logs | `service.py`, `swarm/backend.py` |
-| FIX-07 | P0 | URL import uses `parse_gguf_layers()` for `.gguf`; fallback is logged | `service.py`, `storage/cache.py` |
-| FIX-08 | P0 | Tests: URL import (local HTTP), llama-server, no mojibake | `tests/test_all.py` or a new module |
-| FIX-09 | P0 | `python -m compileall torr_ai` and static checks find no undefined names | CI/`tools/` |
+| ID | P | Status | Task and acceptance criterion | Files |
+|---|---|---|---|---|
+| FIX-01 | P0 | ✅ | Import `FileInfo`; URL import no longer raises `NameError` | `torr_ai/app/service.py` |
+| FIX-02 | P0 | ✅ | Replace the bencode import with `torr_ai.swarm.bep19`; `.torrent` is built | `torr_ai/app/service.py`, `torr_ai/swarm/bep19.py` |
+| FIX-03 | P0 | ✅ | Sign the manifest after `infohash`; `verify_manifest()` passes | `torr_ai/app/service.py`, `torr_ai/trust/signing.py` |
+| FIX-04 | P0 | ✅ | One torrent/manifest layout; libtorrent does not reset progress; integration test | `service.py`, `pack/bundle.py`, `swarm/backend.py`, `tests/` |
+| FIX-05 | P0 | ✅ | Import `Path`; `llama-server` passes `ensure()` with a fake binary | `torr_ai/inference/adapters.py`, `tests/` |
+| FIX-06 | P0 | ✅ | Remove all `?????`; strings are readable in the UI and logs | `service.py`, `swarm/backend.py` |
+| FIX-07 | P0 | ✅ | URL import uses `parse_gguf_layers()` for `.gguf`; fallback is logged | `service.py`, `storage/cache.py` |
+| FIX-08 | P0 | ✅ | Tests: URL import (local HTTP), llama-server, no mojibake | `tests/test_all.py` or a new module |
+| FIX-09 | P0 | ✅ | `python -m compileall torr_ai` and static checks find no undefined names | CI/`tools/` |
 
 ### M1. Model lifecycle (P0/P1)
 
