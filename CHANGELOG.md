@@ -14,6 +14,8 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Import pause and ETA (UI-02): URL downloads can pause/resume between chunks
+  (`pause_cb` in the service, worker flag, dialog button) and show ETA.
 - Settings tools (UI-06): live search over labelled rows, save-time validation
   of server/cache paths and web-seed URLs, and JSON export/import that never
   carries or overwrites secrets (`mesh_secret`).

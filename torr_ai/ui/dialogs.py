@@ -35,7 +35,7 @@ from ..core.models import FileInfo, Manifest, PieceStatus
 from ..core.paths import model_relative_path
 from ..storage.cache import build_synthetic_layer_map
 from . import i18n
-from .theme import fit_to_screen, human_size, make_scroll_area
+from .theme import fit_to_screen, human_size, human_time, make_scroll_area
 
 
 class AddTorrentDialog(QDialog):
@@ -131,9 +131,19 @@ class _ImportUrlWorker(QThread):
         self.service = service
         self.options = options
         self._cancelled = False
+        self._paused = False
 
     def cancel(self) -> None:
         self._cancelled = True
+        self._paused = False
+
+    def set_paused(self, paused: bool) -> None:
+        """UI-02: пауза/возобновление между чанками загрузки."""
+        self._paused = bool(paused)
+
+    @property
+    def paused(self) -> bool:
+        return self._paused
 
     def run(self) -> None:
         try:
@@ -147,6 +157,7 @@ class _ImportUrlWorker(QThread):
                 auto_publish=bool(self.options.get("auto_publish", False)),
                 progress_cb=lambda data: self.progress.emit(data),
                 cancel_cb=lambda: self._cancelled,
+                pause_cb=lambda: self._paused,
             )
             self.finished_ok.emit(entry)
         except Exception as exc:  # pragma: no cover - UI thread boundary
@@ -234,6 +245,9 @@ class ImportModelUrlDialog(QDialog):
         buttons = QHBoxLayout()
         self.start_btn = QPushButton(i18n.t("dlg.url.download_prepare"))
         self.bg_btn = QPushButton(i18n.t("dlg.url.download_background"))
+        self.pause_btn = QPushButton(i18n.t("dlg.url.pause"))
+        self.pause_btn.setEnabled(False)
+        self.pause_btn.clicked.connect(self._toggle_pause)
         self.cancel_btn = QPushButton(i18n.t("dlg.url.cancel"))
         self.close_btn = QPushButton(i18n.t("dlg.url.close"))
         self.close_btn.setEnabled(False)
@@ -244,6 +258,7 @@ class ImportModelUrlDialog(QDialog):
         buttons.addStretch(1)
         buttons.addWidget(self.start_btn)
         buttons.addWidget(self.bg_btn)
+        buttons.addWidget(self.pause_btn)
         buttons.addWidget(self.cancel_btn)
         buttons.addWidget(self.close_btn)
         root.addLayout(buttons)
@@ -270,6 +285,8 @@ class ImportModelUrlDialog(QDialog):
         self.start_btn.setEnabled(False)
         self.bg_btn.setEnabled(False)
         self.cancel_btn.setEnabled(True)
+        self.pause_btn.setEnabled(True)
+        self.pause_btn.setText(i18n.t("dlg.url.pause"))
         self.close_btn.setEnabled(False)
         self.status.setText(i18n.t("dlg.url.downloading"))
         self.progress.setValue(0)
@@ -301,16 +318,30 @@ class ImportModelUrlDialog(QDialog):
         )
         self.accept()
 
+    def _toggle_pause(self) -> None:
+        """UI-02: пауза/возобновление загрузки между чанками."""
+        if not self.worker or not self.worker.isRunning():
+            return
+        paused = not self.worker.paused
+        self.worker.set_paused(paused)
+        self.pause_btn.setText(i18n.t("dlg.url.resume") if paused else i18n.t("dlg.url.pause"))
+        if paused:
+            self.status.setText(i18n.t("dlg.url.paused"))
+
     def cancel(self) -> None:
         if self.worker and self.worker.isRunning():
             self.worker.cancel()
             self.status.setText(i18n.t("dlg.url.canceling"))
             self.cancel_btn.setEnabled(False)
+            self.pause_btn.setEnabled(False)
 
     def _on_progress(self, data: dict) -> None:
         downloaded = int(data.get("downloaded", 0) or 0)
         total = int(data.get("total", 0) or 0)
         speed = float(data.get("speed", 0.0) or 0.0)
+        eta_text = ""
+        if total > downloaded and speed > 0:
+            eta_text = f" · ETA {human_time((total - downloaded) / speed)}"
         if total > 0:
             self.progress.setRange(0, 100)
             self.progress.setValue(min(100, int(downloaded * 100 / total)))
@@ -321,6 +352,7 @@ class ImportModelUrlDialog(QDialog):
                     total=human_size(total),
                     speed=human_size(speed),
                 )
+                + eta_text
             )
         else:
             self.progress.setRange(0, 0)
@@ -336,6 +368,8 @@ class ImportModelUrlDialog(QDialog):
         self.status.setText(i18n.t("dlg.url.done"))
         self.start_btn.setEnabled(True)
         self.cancel_btn.setEnabled(False)
+        self.pause_btn.setEnabled(False)
+        self.pause_btn.setText(i18n.t("dlg.url.pause"))
         self.close_btn.setEnabled(True)
         if magnet:
             # Magnet остаётся в логе/деталях релиза; окно закрываем после успешного импорта.
@@ -351,6 +385,8 @@ class ImportModelUrlDialog(QDialog):
         self.start_btn.setEnabled(True)
         self.bg_btn.setEnabled(True)
         self.cancel_btn.setEnabled(False)
+        self.pause_btn.setEnabled(False)
+        self.pause_btn.setText(i18n.t("dlg.url.pause"))
         self.close_btn.setEnabled(True)
         QMessageBox.critical(self, "TorrAi", message)
 

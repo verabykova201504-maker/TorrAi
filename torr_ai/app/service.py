@@ -896,9 +896,13 @@ class ApplicationService:
         allow_partial: bool = True,
         progress_cb=None,
         cancel_cb=None,
+        pause_cb=None,
         status_cb=None,
     ) -> TorrentEntry:
         """Упрощённый импорт: URL -> скачивание -> манифест/торрент -> (опционально) публикация.
+
+        ``pause_cb`` (UI-02): пока возвращает True, загрузка приостановлена
+        между чанками (отмена по-прежнему проверяется внутри).
 
         Если лимит места меньше размера модели, поток читается полностью (чтобы вычислить
         хеши всех кусков для полного манифеста), но на диск сохраняется только выделенный
@@ -969,6 +973,10 @@ class ApplicationService:
                 raise RuntimeError(reason)
             with open(source_part, "wb") as fh:
                 while True:
+                    while pause_cb and pause_cb():
+                        if cancel_cb and cancel_cb():
+                            raise RuntimeError("Загрузка отменена")
+                        time.sleep(0.1)
                     if cancel_cb and cancel_cb():
                         raise RuntimeError("Загрузка отменена")
                     chunk = resp.read(1024 * 1024)

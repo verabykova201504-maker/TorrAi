@@ -6045,6 +6045,34 @@ class ImportSourceTests(unittest.TestCase):
         uri = "magnet:?xt=urn:btih:" + base64.b32encode(raw).decode().lower()
         self.assertEqual(parse_magnet_infohash(uri), raw.hex())
 
+    def test_url_import_pause_cb_blocks_then_resumes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "tiny.gguf"
+            write_tiny_gguf(source)
+            payload = source.read_bytes()
+            server, thread = _serve_payload(payload, "/tiny.gguf")
+            service = UrlImportTests._service(tmp)
+            calls = {"n": 0}
+
+            def pause_cb() -> bool:
+                calls["n"] += 1
+                return calls["n"] <= 2
+
+            try:
+                entry = service.import_model_from_url(
+                    f"http://127.0.0.1:{server.server_address[1]}/tiny.gguf",
+                    name="TinyPause",
+                    release_id="local/url/pause",
+                    piece_mb=1,
+                    layers=4,
+                    pause_cb=pause_cb,
+                )
+                self.assertEqual(entry.status, ModelStatus.READY)
+                self.assertGreaterEqual(calls["n"], 3)
+            finally:
+                service.store.close()
+                _stop_payload_server(server, thread)
+
     def test_import_model_from_local_file(self) -> None:
         from torr_ai.swarm.bep19 import torrent_summary
 
