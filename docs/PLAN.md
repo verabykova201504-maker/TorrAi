@@ -3,7 +3,7 @@
 > 🌐 **Язык / Language:** **Русский** · [English](PLAN.en.md) · [Правила](RULES.md) · [Архитектура](ARCHITECTURE.ru.md) · [Подробно](README.ru.md)
 
 **Статус:** живой документ. Обновляется в том же коммите, что и код (правило W7).
-**Версия плана:** 1.23 · 2026-12-10
+**Версия плана:** 1.24 · 2026-12-10
 **Цель:** довести TorrAi от сквозного демо-прототипа до полностью рабочего
 локального и распределённого прототипа с понятным, предсказуемым интерфейсом.
 
@@ -249,8 +249,8 @@
 
 | ID | P | Задача и критерий приёмки | Файлы |
 |---|---|---|---|
-| OPS-01 | P1 | GitHub Actions: docs, unit, UI smoke, simulation, Windows | `.github/workflows/` |
-| OPS-02 | P1 | Обязательный `python -m compileall torr_ai` и проверка mojibake | CI/`tools/` |
+| OPS-01 | P1 | ✅ GitHub Actions (`.github/workflows/ci.yml`, заменил docs-only): jobs docs + test на Windows и Ubuntu — install, compileall, mojibake, F821, unit, UI smoke, simulation | `.github/workflows/` |
+| OPS-02 | P1 | ✅ Обязательные `compileall` и `python tools/check_mojibake.py` (+ flake8 F821 на неопределённые имена) в CI и локально | CI/`tools/check_mojibake.py` |
 | OPS-03 | P2 | Портативная сборка (PyInstaller) и установщик Windows | `tools/`, `docs/` |
 | OPS-04 | P2 | Версионирование и релизные заметки | `CHANGELOG.md`, `docs/` |
 | OPS-05 | P2 | Бенчмарки импорта, скачивания и инференса | `tests/`, `docs/` |
@@ -511,3 +511,4 @@
 | 1.21 | 2026-12-10 | DIST-06 ✅: retry транзиентных сбоев RPC с переподписью, HTTP-детали, cancel; тесты `DistRpcRetryTests` |
 | 1.22 | 2026-12-10 | DIST-07 🧪: независимый референс блока + детерминизм по seed (бинарь llama.cpp недоступен); тесты в `RealForwardTests` |
 | 1.23 | 2026-12-10 | DIST-08 ✅: `real_forward_probe` + индикаторы real/demo в чате и деталях; тесты `RealForwardProbeTests` |
+| 1.24 | 2026-12-10 | OPS-01/02 ✅: полный CI (Windows+Linux: docs/compileall/mojibake/F821/unit/smoke/simulation), `tools/check_mojibake.py` |

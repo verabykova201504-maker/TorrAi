@@ -14,6 +14,9 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Full CI (OPS-01/02): GitHub Actions now run docs checks plus Windows/Linux
+  compileall, mojibake (`tools/check_mojibake.py`), F821 undefined-name checks,
+  unit tests, UI smoke and process simulation.
 - Honest real/demo mode indicator (DIST-08): `ChatGateway.real_forward_probe`
   reports whether distributed mode will run the real forward or fall back to the
   demo protocol (with reason), shown in chat and release details before sending.

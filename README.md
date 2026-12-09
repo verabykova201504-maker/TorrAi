@@ -7,6 +7,7 @@
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
 ![Status](https://img.shields.io/badge/status-working%20prototype-orange)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
+![CI](https://github.com/verabykova201504-maker/TorrAi/actions/workflows/ci.yml/badge.svg)
 
 🌐 **Русский** · [English](#english) · [GitHub Pages](https://verabykova201504-maker.github.io/TorrAi/) · [Подробная документация (RU)](docs/README.ru.md) · [Detailed documentation (EN)](docs/README.en.md) · [Архитектура](docs/ARCHITECTURE.ru.md) · [Architecture](docs/ARCHITECTURE.en.md) · [Правила R1–R33](docs/RULES.md)
 

@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.23 · 2026-12-10
+**Plan version:** 1.24 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -249,8 +249,8 @@ the updated KV. The demo imitation stays only in `demo` and is never disguised a
 
 | ID | P | Task and acceptance criterion | Files |
 |---|---|---|---|
-| OPS-01 | P1 | GitHub Actions: docs, unit, UI smoke, simulation, Windows | `.github/workflows/` |
-| OPS-02 | P1 | Mandatory `python -m compileall torr_ai` and a mojibake check | CI/`tools/` |
+| OPS-01 | P1 | ✅ GitHub Actions (`.github/workflows/ci.yml`, replaces docs-only): docs job + test job on Windows and Ubuntu — install, compileall, mojibake, F821, unit, UI smoke, simulation | `.github/workflows/` |
+| OPS-02 | P1 | ✅ Mandatory `compileall` and `python tools/check_mojibake.py` (+ flake8 F821 for undefined names) in CI and locally | CI/`tools/check_mojibake.py` |
 | OPS-03 | P2 | Portable build (PyInstaller) and a Windows installer | `tools/`, `docs/` |
 | OPS-04 | P2 | Versioning and release notes | `CHANGELOG.md`, `docs/` |
 | OPS-05 | P2 | Benchmarks for import, download and inference | `tests/`, `docs/` |
@@ -511,3 +511,4 @@ file and a URL on a real model.
 | 1.21 | 2026-12-10 | DIST-06 ✅: transient RPC retries with re-signing, HTTP details, cancel; `DistRpcRetryTests` |
 | 1.22 | 2026-12-10 | DIST-07 🧪: independent block reference + fixed-seed determinism (no llama.cpp binary); `RealForwardTests` |
 | 1.23 | 2026-12-10 | DIST-08 ✅: `real_forward_probe` + real/demo indicators in chat and details; `RealForwardProbeTests` |
+| 1.24 | 2026-12-10 | OPS-01/02 ✅: full CI (Windows+Linux: docs/compileall/mojibake/F821/unit/smoke/simulation), `tools/check_mojibake.py` |
