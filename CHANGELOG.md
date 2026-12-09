@@ -14,6 +14,9 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Honest real/demo mode indicator (DIST-08): `ChatGateway.real_forward_probe`
+  reports whether distributed mode will run the real forward or fall back to the
+  demo protocol (with reason), shown in chat and release details before sending.
 - Forward correctness reference (DIST-07 🧪): independent position-0 block math
   verified against the kernel on the tiny fixture, plus fixed-seed determinism.
   Comparison against a real llama.cpp binary remains a manual step (none in env/CI).

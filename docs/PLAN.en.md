@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.22 · 2026-12-10
+**Plan version:** 1.23 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -213,7 +213,7 @@ the updated KV. The demo imitation stays only in `demo` and is never disguised a
 | DIST-05 | P1 | ✅ KV cache on the range owner: server-side LRU session store (`session` in RPC, KV no longer carried in the body), sliding window on load/store, client `kv_sha256` verification; stateless mode retained without a session | `inference/node.py`, `inference/adapters.py`, `tests/` |
 | DIST-06 | P1 | ✅ RPC hardening: TLS+HMAC (existing), timeouts (existing), transient-failure retries with per-attempt re-signing, HTTP errors with response body, cancel parameter (checked before each attempt), R10/R16 hop limits in planner/gateway (existing) | `inference/node.py`, `inference/adapters.py`, `tests/` |
 | DIST-07 | P1 | 🧪 Correctness test: fixed-seed determinism (two identical runs) and an independent block reference at position 0; llama.cpp binary comparison is a manual step (no binary in env/CI) | `tests/` |
-| DIST-08 | P1 | UI honestly shows "real/demo" mode and the fallback reason | `ui/chat_view.py`, `ui/details_panel.py` |
+| DIST-08 | P1 | ✅ UI shows the mode before sending: `ChatGateway.real_forward_probe` (cached by path/mtime) → chat label ("real forward" / "demo protocol (fallback): reason") and a line in the release details "Инференс" tab | `inference/gateway.py`, `ui/chat_view.py`, `ui/details_panel.py`, `tests/` |
 | DIST-09 | P2 | Q2_K/Q3_K/IQ/TQ support or a clear refusal message | `inference/gguf.py` |
 | DIST-10 | P2 | Benchmark: tok/s, RTT, loss, route rebuilds | `tests/`, `ui/statistics_view.py` |
 
@@ -510,3 +510,4 @@ file and a URL on a real model.
 | 1.20 | 2026-12-10 | DIST-05 ✅: owner-side session KV (LRU, window, SHA-256); `KvSessionTests` |
 | 1.21 | 2026-12-10 | DIST-06 ✅: transient RPC retries with re-signing, HTTP details, cancel; `DistRpcRetryTests` |
 | 1.22 | 2026-12-10 | DIST-07 🧪: independent block reference + fixed-seed determinism (no llama.cpp binary); `RealForwardTests` |
+| 1.23 | 2026-12-10 | DIST-08 ✅: `real_forward_probe` + real/demo indicators in chat and details; `RealForwardProbeTests` |

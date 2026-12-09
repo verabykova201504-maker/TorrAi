@@ -113,6 +113,9 @@ class ChatView(QWidget):
         self.model_combo.currentIndexChanged.connect(self._on_model_changed)
         self.lbl_model = QLabel("Модель: не выбрана")
         self.lbl_model.setWordWrap(True)
+        self.lbl_mode = QLabel("")
+        self.lbl_mode.setWordWrap(True)
+        self.lbl_mode.setObjectName("hint")
         self.btn_unload = QPushButton("Выгрузить из VRAM")
         self.btn_unload.clicked.connect(self._unload)
         layout.addLayout(buttons)
@@ -121,6 +124,7 @@ class ChatView(QWidget):
         layout.addWidget(QLabel("Модель (готовые и загружаемые):"))
         layout.addWidget(self.model_combo)
         layout.addWidget(self.lbl_model)
+        layout.addWidget(self.lbl_mode)
         layout.addWidget(self.btn_unload)
         return w
 
@@ -619,6 +623,25 @@ class ChatView(QWidget):
         self.lbl_no_model.setVisible(not enabled)
         if not enabled:
             self.lbl_no_model.setText(reason)
+        # DIST-08: режим виден до отправки, а не только по ответу.
+        if mode == "demo":
+            mode_text = "Режим: демо-генератор (диагностика, не модель)"
+        elif mode == "distributed":
+            probe = getattr(self.service.gateway, "real_forward_probe", None)
+            try:
+                is_real, why = probe(selected) if probe else (False, "нет пробы")
+            except Exception:
+                is_real, why = False, "ошибка пробы"
+            mode_text = (
+                "Режим: распределённый реальный forward"
+                if is_real
+                else f"Режим: демо-протокол (fallback): {why}"
+            )
+        elif mode == "llama-server":
+            mode_text = "Режим: llama-server (внешний рантайм)"
+        else:
+            mode_text = "Режим: OpenAI-совместимый API"
+        self.lbl_mode.setText(mode_text)
 
     # ---------- адаптивные возможности ----------
     def _update_capabilities(self) -> None:

@@ -209,6 +209,9 @@ class DetailsPanel(QWidget):
         outer = QVBoxLayout(w)
         self.lbl_plan = QLabel("План слоёв ещё не построен")
         self.lbl_plan.setWordWrap(True)
+        self.lbl_forward_mode = QLabel("")
+        self.lbl_forward_mode.setWordWrap(True)
+        self.lbl_forward_mode.setObjectName("hint")
         self.route_tree = QTreeWidget()
         self.route_tree.setHeaderLabels(
             ["Узел", "Диапазон", "Ping", "Тип", "Стоимость", "Причина"]
@@ -226,6 +229,7 @@ class DetailsPanel(QWidget):
         hint.setObjectName("hint")
         hint.setWordWrap(True)
         outer.addWidget(self.btn_run)
+        outer.addWidget(self.lbl_forward_mode)
         outer.addWidget(self.lbl_plan)
         outer.addWidget(self.route_tree)
         outer.addWidget(self.lbl_perf)
@@ -279,6 +283,23 @@ class DetailsPanel(QWidget):
             f"Статус: {entry.status.value} · готовность {entry.progress * 100:.1f}%{pieces_note} · "
             f"слоёв {entry.layers_ready}/{len(m.layers)} · здоровье: {entry.health}"
         )
+        # DIST-08: реальный forward или демо-протокол — видно в табе «Инференс».
+        mode = str(getattr(self.service.settings, "inference_mode", "") or "")
+        if mode == "distributed":
+            probe = getattr(self.service.gateway, "real_forward_probe", None)
+            try:
+                is_real, why = probe(entry) if probe else (False, "нет пробы")
+            except Exception:
+                is_real, why = False, "ошибка пробы"
+            self.lbl_forward_mode.setText(
+                "Распределённый forward: реальный"
+                if is_real
+                else f"Распределённый forward: демо-протокол (fallback): {why}"
+            )
+        elif mode == "demo":
+            self.lbl_forward_mode.setText("Режим: демо-генератор (диагностика, не модель)")
+        else:
+            self.lbl_forward_mode.setText(f"Режим инференса: {mode or '—'}")
         verdict = entry.verification
         self.lbl_trust.setText(
             f"Подпись: {verdict.label if verdict else '—'} ({verdict.signer if verdict else ''}) · лицензия: {m.license}"

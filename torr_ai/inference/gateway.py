@@ -25,8 +25,9 @@ from ..core.multimodal import (
 )
 from ..core.rules import can_run
 from .adapters import BaseAdapter, DemoAdapter, DistributedAdapter, GenerationChunk, OpenAICompatAdapter, RuntimeManager
-from .node import RemoteLayerClient
+from .node import RemoteLayerClient, ensure_layer_kernel
 from .planner import build_plan
+from .tokenizer import tokenizer_for_model
 from .scheduler import GenerationScheduler
 
 
@@ -68,6 +69,7 @@ class ChatGateway:
         self._caps_cache: dict[str, tuple[float, ModelCapabilities]] = {}
         self._caps_lock = threading.Lock()
         self._entry_models: dict[str, tuple[str, list]] = {}
+        self._real_probe_cache: dict[tuple[str, str, int, int], tuple[bool, str]] = {}
         self.scheduler = GenerationScheduler(
             max_concurrent=int(getattr(settings, "max_concurrent_generations", 2) or 0),
             max_per_session=int(getattr(settings, "max_concurrent_per_session", 1) or 0),
@@ -122,6 +124,44 @@ class ChatGateway:
         self.orchestrator = orchestrator
         if self.settings.inference_mode == "distributed":
             self._configure_adapter()
+
+    def real_forward_probe(self, entry: TorrentEntry | None) -> tuple[bool, str]:
+        """DIST-08: доступен ли реальный forward для релиза + причина fallback.
+
+        Результат кэшируется по (release_id, путь, mtime, размер): UI честно
+        показывает real/demo до отправки, а не только по факту ответа.
+        """
+        mode = str(self.settings.inference_mode or "")
+        if mode != "distributed":
+            return False, mode
+        if entry is None:
+            return False, "модель не выбрана"
+        path = self._model_path_for(entry)
+        if not path or not Path(path).is_file():
+            return False, "GGUF-файл не найден локально"
+        try:
+            stat = Path(path).stat()
+            cache_key = (entry.id, path, stat.st_mtime_ns, stat.st_size)
+        except OSError:
+            return False, "GGUF-файл не найден локально"
+        cached = self._real_probe_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        tokenizer = tokenizer_for_model(path)
+        if tokenizer is None:
+            result = (False, "в GGUF нет токенизатора")
+        else:
+            kernel = ensure_layer_kernel(entry.id, path, list(entry.manifest.layers or []))
+            if kernel is None:
+                result = (False, "ядро не поддерживает слои GGUF")
+            else:
+                try:
+                    kernel.file.embedding_info(expected_vocab=len(tokenizer))
+                    result = (True, "")
+                except ValueError as exc:
+                    result = (False, str(exc))
+        self._real_probe_cache[cache_key] = result
+        return result
 
     def _resolve_model(self, release_id: str):
         """DIST-04: (путь GGUF, слои манифеста) для реального forward по release_id."""

@@ -7701,6 +7701,64 @@ class DistRpcRetryTests(unittest.TestCase):
             )
 
 
+class RealForwardProbeTests(unittest.TestCase):
+    """DIST-08: проба реального forward для честного UI-индикатора режима."""
+
+    def test_probe_demo_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            service = ApplicationService(data_dir=tmp)
+            try:
+                ok, reason = service.gateway.real_forward_probe(None)
+                self.assertFalse(ok)
+                self.assertEqual(reason, "demo")
+            finally:
+                service.shutdown()
+
+    def test_probe_distributed_without_tokenizer_falls_back(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            service = ApplicationService(data_dir=tmp)
+            try:
+                service.gateway.set_mode("distributed")
+                write_tiny_gguf(Path(tmp) / "model.gguf")
+                manifest = small_manifest(service.signer)
+                entry = TorrentEntry(manifest=manifest, path=tmp)
+                ok, reason = service.gateway.real_forward_probe(entry)
+                self.assertFalse(ok)
+                self.assertIn("токенизатор", reason)
+            finally:
+                service.shutdown()
+
+    def test_probe_distributed_with_real_gguf(self) -> None:
+        from torr_ai.inference.node import clear_layer_kernels
+
+        clear_layer_kernels()
+        with tempfile.TemporaryDirectory() as tmp:
+            service = ApplicationService(data_dir=tmp)
+            try:
+                service.gateway.set_mode("distributed")
+                helper = RealForwardTests("test_real_forward_local_layers_stream_tokens")
+                model_dir = Path(tmp) / "model"
+                model_dir.mkdir(parents=True)
+                layers = helper._write_real_gguf(model_dir / "real.gguf")
+                manifest = Manifest(
+                    release_id="test/probe-real",
+                    name="Probe Real",
+                    total_size=4096,
+                    piece_size=1024,
+                    files=[FileInfo("model/real.gguf", 4096)],
+                    layers=layers,
+                )
+                entry = TorrentEntry(manifest=manifest, path=tmp)
+                ok, reason = service.gateway.real_forward_probe(entry)
+                self.assertTrue(ok, reason)
+                # Повторная проба — из кэша, результат тот же.
+                ok2, _reason2 = service.gateway.real_forward_probe(entry)
+                self.assertTrue(ok2)
+            finally:
+                clear_layer_kernels()
+                service.shutdown()
+
+
 if __name__ == "__main__":
     unittest.main()
 
