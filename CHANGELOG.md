@@ -14,6 +14,9 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- OpenAI adapter retry and model list (INFER-03): connections retry before the
+  first byte (refused/timeout/502/503/504) without duplicating streamed tokens,
+  plus `list_models()` over `GET /models`.
 - llama-server crash handling (INFER-02): clearer crash/timeout/refused-connection
   errors, optional one-shot auto-restart (`llama_auto_restart`), `restart()` and a
   restart counter.

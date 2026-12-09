@@ -167,10 +167,11 @@ class DemoAdapter(BaseAdapter):
 class OpenAICompatAdapter(BaseAdapter):
     """Streaming SSE client for llama.cpp / Ollama / OpenAI-compatible multimodal APIs."""
 
-    def __init__(self, base_url: str, model: str, api_key: str = "") -> None:
+    def __init__(self, base_url: str, model: str, api_key: str = "", retries: int = 1) -> None:
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.api_key = api_key
+        self.retries = max(0, int(retries))
 
     # ---------- request helpers ----------
     def _headers(self, content_type: str = "application/json") -> dict[str, str]:
@@ -204,11 +205,54 @@ class OpenAICompatAdapter(BaseAdapter):
             and port == int(getattr(settings, "api_port", 8080))
         )
 
+    def _open(self, request, settings: Settings):
+        """INFER-03: открыть запрос с повторами только до получения ответа.
+
+        Повторяем connection refused/reset, timeout и 502/503/504 — типичные
+        состояния перезапускающегося локального рантайма. После начала
+        стрима повторов нет: уже отданные токены не дублируются.
+        """
+        attempts = self.retries + 1
+        for attempt in range(attempts):
+            try:
+                return urllib.request.urlopen(request, timeout=self._timeout(settings))
+            except urllib.error.HTTPError as exc:
+                if exc.code not in (502, 503, 504) or attempt == attempts - 1:
+                    raise
+            except (urllib.error.URLError, TimeoutError, OSError):
+                if attempt == attempts - 1:
+                    raise
+            time.sleep(0.25 * (attempt + 1))
+        raise RuntimeError("не удалось открыть запрос к рантайму")  # pragma: no cover
+
+    def list_models(self, settings: Settings) -> list[str]:
+        """INFER-03: GET /models — список id моделей внешнего рантайма."""
+        request = urllib.request.Request(
+            self._url("models"), headers=self._headers(), method="GET"
+        )
+        try:
+            with self._open(request, settings) as response:
+                raw = response.read()
+        except (urllib.error.URLError, OSError, TimeoutError) as exc:
+            raise RuntimeError(
+                f"не удалось получить список моделей с {self.base_url}: {exc}"
+            ) from exc
+        try:
+            data = json.loads(raw.decode("utf-8", "replace"))
+        except json.JSONDecodeError as exc:
+            raise RuntimeError(f"некорректный JSON списка моделей: {exc}") from exc
+        models = data.get("data") or []
+        return [
+            str(item["id"])
+            for item in models
+            if isinstance(item, dict) and item.get("id")
+        ]
+
     def _request_bytes(self, path: str, data: bytes, settings: Settings, content_type: str = "application/json") -> bytes:
         request = urllib.request.Request(
             self._url(path), data=data, headers=self._headers(content_type), method="POST"
         )
-        with urllib.request.urlopen(request, timeout=self._timeout(settings)) as response:
+        with self._open(request, settings) as response:
             return response.read()
 
     def _request_json(self, path: str, payload: dict, settings: Settings) -> dict:
@@ -268,7 +312,7 @@ class OpenAICompatAdapter(BaseAdapter):
                 raw = b""
         elif item.get("url"):
             url = str(item["url"])
-            with urllib.request.urlopen(url, timeout=self._timeout(settings)) as response:
+            with self._open(urllib.request.Request(url), settings) as response:
                 raw = response.read()
                 mime = response.headers.get("Content-Type", mime).split(";")[0]
             name = url.split("?")[0].rsplit("/", 1)[-1] or name
@@ -392,7 +436,7 @@ class OpenAICompatAdapter(BaseAdapter):
             )
             tokens = 0
             first_token_ms = 0
-            with urllib.request.urlopen(request, timeout=self._timeout(settings)) as response:
+            with self._open(request, settings) as response:
                 for raw in response:
                     if cancel.is_set():
                         break

@@ -6702,6 +6702,124 @@ class LlamaServerRuntimeTests(unittest.TestCase):
             server.server_close()
 
 
+class OpenAiRetryTests(unittest.TestCase):
+    """INFER-03: retry до первого байта, список моделей."""
+
+    class _FakeResponse:
+        def __init__(self, payload: bytes) -> None:
+            self._payload = payload
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self) -> bytes:
+            return self._payload
+
+        def __iter__(self):
+            return iter(
+                [
+                    b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n',
+                    b"data: [DONE]\n\n",
+                ]
+            )
+
+    def _patch_urlopen(self, fake):
+        original = adapters_module.urllib.request.urlopen
+        adapters_module.urllib.request.urlopen = fake
+        return original
+
+    def _restore(self, original) -> None:
+        adapters_module.urllib.request.urlopen = original
+
+    def test_stream_retries_connection_failure_once(self) -> None:
+        from torr_ai.inference.adapters import OpenAICompatAdapter
+
+        calls = {"count": 0}
+
+        def fake_urlopen(request, timeout=None):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                raise urllib.error.URLError("connection refused")
+            return self._FakeResponse(b"")
+
+        original = self._patch_urlopen(fake_urlopen)
+        try:
+            adapter = OpenAICompatAdapter("http://127.0.0.1:11434/v1", "llama3")
+            chunks = list(
+                adapter.stream(
+                    "привет",
+                    ChatParams(),
+                    Settings(runtime_request_timeout_ms=30000),
+                    threading.Event(),
+                    [],
+                )
+            )
+        finally:
+            self._restore(original)
+        self.assertEqual(calls["count"], 2)
+        self.assertEqual(chunks[0].text, "ok")
+
+    def test_http_400_is_not_retried(self) -> None:
+        from torr_ai.inference.adapters import OpenAICompatAdapter
+
+        calls = {"count": 0}
+
+        def fake_urlopen(request, timeout=None):
+            calls["count"] += 1
+            raise urllib.error.HTTPError(
+                "http://127.0.0.1:11434/v1/chat/completions", 400, "Bad Request", {}, None
+            )
+
+        original = self._patch_urlopen(fake_urlopen)
+        try:
+            adapter = OpenAICompatAdapter("http://127.0.0.1:11434/v1", "llama3")
+            chunks = list(
+                adapter.stream(
+                    "привет",
+                    ChatParams(),
+                    Settings(runtime_request_timeout_ms=30000),
+                    threading.Event(),
+                    [],
+                )
+            )
+        finally:
+            self._restore(original)
+        self.assertEqual(calls["count"], 1)
+        self.assertIn("400", chunks[0].text)
+
+    def test_list_models_parses_ids_and_wraps_errors(self) -> None:
+        from torr_ai.inference.adapters import OpenAICompatAdapter
+
+        payload = json.dumps({"data": [{"id": "m1"}, {"id": "m2"}, {"nope": 1}]}).encode()
+
+        def fake_urlopen(request, timeout=None):
+            return self._FakeResponse(payload)
+
+        original = self._patch_urlopen(fake_urlopen)
+        try:
+            adapter = OpenAICompatAdapter("http://127.0.0.1:11434/v1", "llama3")
+            self.assertEqual(
+                adapter.list_models(Settings(runtime_request_timeout_ms=30000)),
+                ["m1", "m2"],
+            )
+        finally:
+            self._restore(original)
+
+        def failing_urlopen(request, timeout=None):
+            raise urllib.error.URLError("refused")
+
+        original = self._patch_urlopen(failing_urlopen)
+        try:
+            adapter = OpenAICompatAdapter("http://127.0.0.1:11434/v1", "llama3", retries=0)
+            with self.assertRaises(RuntimeError):
+                adapter.list_models(Settings(runtime_request_timeout_ms=30000))
+        finally:
+            self._restore(original)
+
+
 if __name__ == "__main__":
     unittest.main()
 
