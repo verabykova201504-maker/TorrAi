@@ -7829,6 +7829,32 @@ class I18nTests(unittest.TestCase):
             i18n.set_language("ru")
 
 
+class ThemeTests(unittest.TestCase):
+    """UI-10: тёмная/светлая/системная тема."""
+
+    def test_resolve_theme(self) -> None:
+        from torr_ai.ui.theme import resolve_theme
+
+        self.assertEqual(resolve_theme("dark"), "dark")
+        self.assertEqual(resolve_theme("LIGHT"), "light")
+        self.assertEqual(resolve_theme("system", system_is_light=True), "light")
+        self.assertEqual(resolve_theme("system", system_is_light=False), "dark")
+        self.assertEqual(resolve_theme("system"), "dark")
+        self.assertEqual(resolve_theme("bogus"), "dark")
+        self.assertEqual(resolve_theme(None), "dark")
+
+    def test_stylesheets_differ_and_legacy_constant_is_dark(self) -> None:
+        from torr_ai.ui.theme import STYLESHEET, stylesheet
+
+        self.assertIn("#1e1f22", stylesheet("dark"))
+        self.assertIn("#eef0f3", stylesheet("light"))
+        self.assertNotEqual(stylesheet("dark"), stylesheet("light"))
+        self.assertEqual(STYLESHEET, stylesheet("dark"))
+
+    def test_settings_default_theme_dark(self) -> None:
+        self.assertEqual(Settings().ui_theme, "dark")
+
+
 if __name__ == "__main__":
     unittest.main()
 

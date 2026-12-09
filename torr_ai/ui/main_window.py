@@ -19,7 +19,7 @@ from .chat_view import ChatView
 from .orchestrator_view import OrchestratorView
 from .settings_view import RulesView, SettingsView
 from .statistics_view import StatisticsView
-from .theme import STYLESHEET, expanding, fit_to_screen, human_size, human_speed
+from .theme import apply_theme, expanding, fit_to_screen, human_size, human_speed
 from .torrents_view import TorrentsView
 
 
@@ -58,7 +58,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(i18n.t("window.title", version=__version__))
         fit_to_screen(self, 1360, 860)
         self.setMinimumSize(560, 360)
-        self.setStyleSheet(STYLESHEET)
+        apply_theme(getattr(service.settings, "ui_theme", "dark"))
 
         self.tabs = expanding(QTabWidget())
         self.torrents = TorrentsView(service)

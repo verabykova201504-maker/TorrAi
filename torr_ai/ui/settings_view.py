@@ -279,6 +279,16 @@ class SettingsView(QWidget):
         lang_index = self.ui_language.findData(str(getattr(s, "ui_language", "ru") or "ru"))
         if lang_index >= 0:
             self.ui_language.setCurrentIndex(lang_index)
+        self.ui_theme = QComboBox()
+        self.ui_theme.addItem(i18n.t("theme.dark"), "dark")
+        self.ui_theme.addItem(i18n.t("theme.light"), "light")
+        self.ui_theme.addItem(i18n.t("theme.system"), "system")
+        self._combo_items.append(
+            (self.ui_theme, [("dark", "theme.dark"), ("light", "theme.light"), ("system", "theme.system")])
+        )
+        theme_index = self.ui_theme.findData(str(getattr(s, "ui_theme", "dark") or "dark"))
+        if theme_index >= 0:
+            self.ui_theme.setCurrentIndex(theme_index)
         self.base_url = QLineEdit(s.inference_base_url)
         self.runtime_timeout = QSpinBox()
         self.runtime_timeout.setRange(30, 3600)
@@ -343,6 +353,7 @@ class SettingsView(QWidget):
         self.remote_concurrency.setValue(int(getattr(s, "max_remote_layer_concurrency", 4) or 4))
         self._row(form2, "set.mode_label", self.mode)
         self._row(form2, "settings.language", self.ui_language)
+        self._row(form2, "theme.label", self.ui_theme)
         self._row(form2, "set.base_url", self.base_url)
         self._row(form2, "set.runtime_timeout", self.runtime_timeout)
         self._row(form2, "set.model_name", self.model_name)
@@ -702,6 +713,7 @@ class SettingsView(QWidget):
         s.mesh_secret = self.secret.text()
         s.inference_mode = self.mode.currentText()
         s.ui_language = str(self.ui_language.currentData() or "ru")
+        s.ui_theme = str(self.ui_theme.currentData() or "dark")
         s.inference_base_url = self.base_url.text()
         s.runtime_request_timeout_ms = self.runtime_timeout.value() * 1000
         s.inference_model = self.model_name.text()
@@ -755,8 +767,10 @@ class SettingsView(QWidget):
         self.service.gateway.set_mode(s.inference_mode)
         self.service.set_upload_limit(s.upload_limit_kbps)
         from . import i18n as _i18n
+        from .theme import apply_theme
 
         _i18n.set_language(s.ui_language)
+        apply_theme(s.ui_theme)
         self.service.save_settings()
         QMessageBox.information(self, i18n.t("set.auto_done_title"), i18n.t("set.saved_body"))
 

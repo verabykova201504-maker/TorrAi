@@ -14,6 +14,8 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Interface themes (UI-10): dark/light/system palettes in `ui/theme.py`, applied
+  app-wide without restart via `Settings.ui_theme` and the settings combo.
 - Interface localisation (UI-01 ✅): `ui/i18n.py` RU/EN dictionary with live
   language switching (no restart), `Settings.ui_language` and a settings combo;
   main window, all views, all dialogs, tables, status bar, size/time units and

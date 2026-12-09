@@ -408,6 +408,7 @@ class Settings:
     hybrid_network: bool = True
     onboarding_accepted: bool = False  # согласие на нагрузку ПК и хранение данных
     ui_language: str = "ru"  # UI-01: ru | en, переключается без перезапуска
+    ui_theme: str = "dark"  # UI-10: dark | light | system
     speed_profile: str = "auto"  # auto | moderate | slow
     resource_profile: str = "auto"  # auto | low | high
     remote_nodes_allowed: bool = True  # инверсия ChatParams.local_only по умолчанию

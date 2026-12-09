@@ -47,6 +47,15 @@ def main() -> int:
     assert window.orchestrator.tabs.tabText(0) == "Layer clones"
     assert window.chat.btn_new.text().startswith("+"), window.chat.btn_new.text()
     assert window.settings.btn_save.text() == "Save settings", window.settings.btn_save.text()
+    # UI-10: тема применяется ко всему приложению и переключается живьём.
+    from torr_ai.ui import theme as _theme
+
+    _theme.apply_theme("light")
+    app.processEvents()
+    assert "#eef0f3" in app.styleSheet(), app.styleSheet()[:80]
+    _theme.apply_theme("dark")
+    app.processEvents()
+    assert "#1e1f22" in app.styleSheet(), app.styleSheet()[:80]
     _i18n.set_language("ru")
     app.processEvents()
     assert window.tabs.tabText(0) == "Торренты"
