@@ -11,6 +11,11 @@ import random
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+try:
+    import numpy as np
+except ImportError:  # pragma: no cover - numpy есть в requirements
+    np = None  # type: ignore[assignment]
+
 
 @dataclass(frozen=True)
 class SamplingParams:
@@ -95,6 +100,9 @@ def sample_token(
         raise ValueError("пустой список логитов")
     penalised = apply_repetition_penalty(logits, seen_ids, params.repetition_penalty)
     if params.temperature is None or float(params.temperature) <= 0:
+        # PERF-05: argmax по всему словарю одним numpy-вызовом вместо max() с lambda.
+        if np is not None:
+            return int(np.argmax(np.asarray(penalised, dtype=np.float64)))
         return max(range(len(penalised)), key=lambda i: penalised[i])
     probs = _softmax(penalised, float(params.temperature))
     allowed = filter_top_k(penalised, params.top_k) & filter_top_p(probs, params.top_p)

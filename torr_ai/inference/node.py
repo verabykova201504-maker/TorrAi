@@ -23,6 +23,11 @@ import uuid
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+try:
+    import numpy as np
+except ImportError:  # pragma: no cover - numpy есть в requirements
+    np = None  # type: ignore[assignment]
+
 from ..core.models import LayerInfo, Manifest, Settings
 from ..trust.credits import (
     MAX_VOUCHER_CAP,
@@ -147,6 +152,19 @@ def _kv_rows(value, dim: int, window: int) -> list[list[float]]:
         return []
     if not isinstance(value, list) or len(value) > window:
         raise ValueError(f"KV должен содержать не более {window} токенов")
+    # PERF-05: однородная матрица — один asarray вместо Python-циклов по
+    # элементам; рваные/нечисловые строки уходят в прежний поэлементный путь.
+    if np is not None and value:
+        try:
+            array = np.asarray(value, dtype=np.float64)
+        except (TypeError, ValueError):
+            array = None
+        if array is not None and array.ndim == 2:
+            if array.shape[1] > dim:
+                raise ValueError("KV-вектор больше активации")
+            if not np.isfinite(array).all():
+                raise ValueError("активация содержит нечисловые значения")
+            return array.tolist()[-window:]
     rows = [_clean_activation(row) for row in value]
     if any(len(row) > dim for row in rows):
         raise ValueError("KV-вектор больше активации")
@@ -322,6 +340,14 @@ def _signed_post(base_url: str, secret: str, path: str, payload: dict) -> urllib
 def _clean_activation(value) -> list[float]:
     if not isinstance(value, list) or not value or len(value) > MAX_ACTIVATION_DIM:
         raise ValueError(f"активация должна содержать 1..{MAX_ACTIVATION_DIM} чисел")
+    if np is not None:
+        try:
+            array = np.asarray(value, dtype=np.float64)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("активация содержит нечисловые значения") from exc
+        if array.shape != (len(value),) or not np.isfinite(array).all():
+            raise ValueError("активация содержит нечисловые значения")
+        return array.tolist()
     result = [float(item) for item in value]
     if any(not math.isfinite(item) for item in result):
         raise ValueError("активация содержит нечисловые значения")

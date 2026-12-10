@@ -7360,6 +7360,22 @@ class GgufKernelFallbackTests(unittest.TestCase):
             self.assertTrue(covered(emb_start))
             self.assertFalse(covered(blk_start))
 
+    def test_clean_activation_vectorized_semantics(self) -> None:
+        """PERF-05: numpy-чистка активации сохраняет прежние отказы."""
+        from torr_ai.inference.node import MAX_ACTIVATION_DIM, _clean_activation
+
+        self.assertEqual(_clean_activation([1, 0.5, -2]), [1.0, 0.5, -2.0])
+        for bad in (
+            [],
+            [float("nan")],
+            [float("inf")],
+            [[1.0]],
+            ["не число"],
+            [0.1] * (MAX_ACTIVATION_DIM + 1),
+        ):
+            with self.assertRaises(ValueError):
+                _clean_activation(bad)
+
     def test_unsupported_tensor_type_raises(self) -> None:
         from torr_ai.inference.gguf import GgufFile, UnsupportedTensorType
 

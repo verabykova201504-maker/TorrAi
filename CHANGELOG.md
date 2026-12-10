@@ -14,6 +14,13 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Vectorized KV/activation cleaning and greedy sampling (PERF-05):
+  `_clean_activation` and `_kv_rows` now validate via a single numpy
+  `asarray` + `isfinite` pass instead of per-element Python loops (the
+  profile showed ~2.5 s cumulative over just 16 generated tokens), and the
+  greedy sampler picks its argmax via numpy. SmolLM2 32-token generation:
+  8.70 s → 7.55 s with identical text. The unreferenced prefix-only
+  `download_model_from_url` helper was removed.
 - Space limit for local file imports (TEST-11): `import_local_model_file`
   honors `max_size_gb`/`allow_partial` with the same sparse tensor-range
   copy as URL import, and both UI workers (wizard file import and the
