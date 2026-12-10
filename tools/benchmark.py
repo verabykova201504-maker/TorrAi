@@ -1,14 +1,13 @@
-"""OPS-05/DIST-10 🧪: локальные ориентировочные бенчмарки на синтетической фикстуре.
+"""OPS-05/DIST-10 🧪: локальные ориентировочные бенчмарки.
 
-Замеряет на текущей машине:
-- импорт локального .gguf (хеши + сборка манифеста/торрента);
-- реальный forward ядра (токены/с на tiny-модели);
-- RPC round-trip к локальному LayerNodeServer (RTT, мс).
+По умолчанию — синтетическая фикстура (импорт, forward ядра tiny-модели,
+RPC RTT); веса поддельные, цифры НЕ сравнительные с llama.cpp.
+С ``--model PATH.gguf`` — реальный forward на настоящей модели через
+DistributedAdapter (жадная генерация, ``demo=False`` обязателен): время,
+токены/с и образец текста; скорость голого Python-ядра на mmap планируется
+намного ниже llama.cpp, это честный ориентир локальной машины.
 
-Это НЕ сравнительные цифры с llama.cpp: фикстура синтетическая, веса
-поддельные. Скрипт только печатает результаты и пишет JSON рядом
-(``benchmark.json`` в корне data_dir по умолчанию — текущая папка).
-Запуск: ``python tools/benchmark.py [--json PATH]``
+Запуск: ``python tools/benchmark.py [--json PATH] [--model PATH --tokens N]``
 """
 from __future__ import annotations
 
@@ -115,12 +114,94 @@ def benchmark_rpc(tmp: str) -> dict:
     }
 
 
+def benchmark_real_forward(model_path: str, tokens: int = 4, prompt: str = "The capital of France is") -> dict:
+    """OPS-05: реальный forward на настоящей GGUF-модели (локально, без RPC)."""
+    from types import SimpleNamespace
+
+    from torr_ai.core.models import ChatParams
+    from torr_ai.inference.adapters import DistributedAdapter
+    from torr_ai.inference.gguf import GgufFile
+    from torr_ai.inference.node import clear_layer_kernels
+    from torr_ai.storage.cache import parse_gguf_layers
+
+    path = Path(model_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"модель не найдена: {path}")
+    layers = parse_gguf_layers(path, piece_size=4 * 1024 * 1024)
+    gguf = GgufFile(path)
+    try:
+        metadata = gguf.metadata
+        info = gguf.embedding_info()
+    finally:
+        gguf.close()
+    plan = SimpleNamespace(
+        entry_id="bench/real",
+        local_layers=[layer.index for layer in layers],
+        remote_layers=[],
+        estimated_rtt_ms=0.0,
+        remote_node=lambda index: "",
+    )
+    adapter = DistributedAdapter(
+        None, model_path_resolver=lambda release_id: (str(path), layers)
+    )
+    params = ChatParams(
+        max_tokens=max(1, int(tokens)), temperature=0.0, seed=0, system_prompt=""
+    )
+    started = time.perf_counter()
+    try:
+        chunks = list(
+            adapter.stream(
+                prompt,
+                params,
+                Settings(demo_tokens_per_sec=1000.0),
+                threading.Event(),
+                [],
+                plan=plan,
+            )
+        )
+    finally:
+        clear_layer_kernels()
+    elapsed = time.perf_counter() - started
+    stats = chunks[-1].stats if chunks else None
+    generated = int(stats.tokens) if stats else 0
+    text = "".join(chunk.text for chunk in chunks if not chunk.done)
+    return {
+        "elapsed_s": round(elapsed, 3),
+        "tokens": generated,
+        "tok_per_s": round(generated / max(elapsed, 1e-9), 3) if generated else 0.0,
+        "demo": bool(stats and stats.demo),
+        "text_sample": text.strip()[:160],
+        "prompt": prompt,
+        "file_bytes": path.stat().st_size,
+        "architecture": str(metadata.get("general.architecture", "")),
+        "block_count": metadata.get(f"{metadata.get('general.architecture', 'llama')}.block_count"),
+        "embedding_length": info.get("hidden"),
+        "vocab": info.get("vocab"),
+        "layers": len(layers),
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="TorrAi local benchmarks (synthetic fixture)")
     parser.add_argument("--json", default="", help="куда записать JSON с результатами")
+    parser.add_argument("--model", default="", help="реальная GGUF-модель для forward-замера")
+    parser.add_argument("--tokens", type=int, default=4, help="токенов жадной генерации (режим --model)")
+    parser.add_argument("--prompt", default="The capital of France is", help="промпт (режим --model)")
     args = parser.parse_args()
 
-    results: dict[str, object] = {"kind": "torrai-benchmark-synthetic", "results": {}}
+    if args.model:
+        results: dict[str, object] = {
+            "kind": "torrai-benchmark-real",
+            "results": {"forward_real": benchmark_real_forward(args.model, args.tokens, args.prompt)},
+        }
+        print(json.dumps(results, ensure_ascii=False, indent=2))
+        if args.json:
+            Path(args.json).write_text(
+                json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+        return 0
+
+    results = {"kind": "torrai-benchmark-synthetic", "results": {}}
     with tempfile.TemporaryDirectory() as tmp:
         results["results"]["import"] = benchmark_import(tmp)
         results["results"]["forward"] = benchmark_forward(tmp)

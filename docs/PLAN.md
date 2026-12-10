@@ -3,7 +3,7 @@
 > 🌐 **Язык / Language:** **Русский** · [English](PLAN.en.md) · [Правила](RULES.md) · [Архитектура](ARCHITECTURE.ru.md) · [Подробно](README.ru.md)
 
 **Статус:** живой документ. Обновляется в том же коммите, что и код (правило W7).
-**Версия плана:** 1.54 · 2026-12-10
+**Версия плана:** 1.55 · 2026-12-10
 **Цель:** довести TorrAi от сквозного демо-прототипа до полностью рабочего
 локального и распределённого прототипа с понятным, предсказуемым интерфейсом.
 
@@ -194,7 +194,7 @@
 | INFER-04 | P1 | ✅ `demo`: текст ответа всегда начинается с «[Демо-режим]… не ответ реальной модели»; `GenerationStats.demo=True` у демо- и распределённого (демо-текст) адаптеров, пометка «· демо (не модель)» в UI, поле `demo` в нестриминговом API-ответе | `inference/adapters.py`, `ui/chat_view.py`, `inference/api.py`, `tests/` |
 | INFER-05 | P1 | ✅ Стриминг: Stop/отмена во всех адаптерах завершается финальным чанком с метриками (demo/distributed отмена в prefill больше не возвращает голый `return` без финального чанка; OpenAI — финальный чанк после break); TTFT и tok/s в финальной статистике | `gateway.py`, `api.py`, `chat_view.py`, `inference/adapters.py`, `tests/` |
 | INFER-06 | P1 | ✅ Ошибки: `GenerationChunk.error/error_code` (`runtime_timeout`, `runtime_unavailable`, `runtime_http_<код>`, `layer_rpc_error`, `model_not_ready`, `route_lost`, `inference_error`…), подсказки в тексте, кнопка «↻ Повторить» в чате после ошибки, `error{code,message}` в SSE API | `inference/`, `ui/chat_view.py`, `tests/` |
-| INFER-07 | P1 | ✅ GGUF-ядро: `SUPPORTED_DTYPES`/`is_supported_dtype` (F32/F16/BF16/Q4_0/Q8_0/Q4_K/Q5_K/Q6_K), чтение тензоров через per-call mmap с fallback на seek/read, `supports()` требует поддерживаемых dtype всех тензоров слоя, `ensure_layer_kernel` логирует предупреждение при fallback в stub вместо молчаливого исключения | `inference/gguf.py`, `node.py`, `tests/` |
+| INFER-07 | P1 | ✅ GGUF-ядро: `SUPPORTED_DTYPES`/`is_supported_dtype` (F32/F16/BF16/Q4_0/Q4_1/Q5_0/Q5_1/Q8_0/Q4_K/Q5_K/Q6_K), чтение тензоров через per-call mmap с fallback на seek/read, `supports()` требует поддерживаемых dtype всех тензоров слоя, `ensure_layer_kernel` логирует предупреждение при fallback в stub вместо молчаливого исключения | `inference/gguf.py`, `node.py`, `tests/` |
 | INFER-08 | P2 | ✅ GPU-offload слоёв по VRAM: `llama_server_args` пробрасывает `-ngl/--main-gpu/--tensor-split` из настроек GPU/VRAM/tensor_split; применяется в RuntimeManager при запуске llama-server | `core/autoconfig.py`, `inference/adapters.py`, `tests/` |
 | INFER-09 | P2 | ✅ Мультимодальность OpenAI-режима: image_url/input_audio content parts, генерация image/audio и транскрипция в адаптере, лимит размера вложений `max_attachment_mb` в `load_attachment` | `core/multimodal.py`, `inference/adapters.py`, `tests/` |
 
@@ -214,7 +214,7 @@
 | DIST-06 | P1 | ✅ RPC hardening: TLS+HMAC (было), таймауты (было), retry транзиентных сбоев с переподписью запроса на каждой попытке, HTTP-ошибки с телом ответа, параметр cancel (проверка перед попыткой), лимиты переходов R10/R16 в планировщике/gateway (были) | `inference/node.py`, `inference/adapters.py`, `tests/` |
 | DIST-07 | P1 | ✅ Тест корректности: фиксированный seed (детерминизм двух прогонов), независимый референс блока на позиции 0 и сверка с настоящим бинарём llama.cpp b12977 (`tools/compare_llama.py`): токены жадной генерации совпали по id на 6 шагов, вероятности первого шага — с diff ≤4e-4. По ходу исправлены ggml-layout тензоров, SwiGLU, interleaved RoPE и финальный norm; в CI бинаря нет, сверка остаётся ручным шагом | `tests/`, `inference/gguf.py`, `tools/compare_llama.py` |
 | DIST-08 | P1 | ✅ UI честно показывает режим до отправки: `ChatGateway.real_forward_probe` (кэш по пути/mtime) → подпись в чате («реальный forward» / «демо-протокол (fallback): причина») и строка в табе «Инференс» деталей релиза | `inference/gateway.py`, `ui/chat_view.py`, `ui/details_panel.py`, `tests/` |
-| DIST-09 | P2 | ✅ Явный отказ для неподдерживаемых квантов: общий хвост импорта проверяет типы тензоров GGUF и отклоняет Q2_K/Q3_K/IQ и т.п. с понятным сообщением (поддерживаются F32/F16/BF16/Q4_0/Q8_0/Q4_K/Q5_K/Q6_K); неизвестные коды dtype остаются предупреждением | `app/service.py`, `storage/cache.py`, `tests/` |
+| DIST-09 | P2 | ✅ Явный отказ для неподдерживаемых квантов: общий хвост импорта проверяет типы тензоров GGUF и отклоняет Q2_K/Q3_K/IQ и т.п. с понятным сообщением (поддерживаются F32/F16/BF16/Q4_0/Q4_1/Q5_0/Q5_1/Q8_0/Q4_K/Q5_K/Q6_K); неизвестные коды dtype остаются предупреждением | `app/service.py`, `storage/cache.py`, `tests/` |
 | DIST-10 | P2 | 🧪 Бенчмарк распределённого тракта: `tools/benchmark.py` меряет forward (токены/с) и RPC RTT на локальном узле; потери/перестроение маршрута — в телеметрии оркестратора, отдельного прогона нет | `tools/benchmark.py`, `tests/`, `ui/statistics_view.py` |
 
 ### M4. Интерфейс и UX (P1)
@@ -253,7 +253,7 @@
 | OPS-02 | P1 | ✅ Обязательные `compileall` и `python tools/check_mojibake.py` (+ flake8 F821 на неопределённые имена) в CI и локально | CI/`tools/check_mojibake.py` |
 | OPS-03 | P2 | ✅ Портативная сборка: `tools/build_portable.spec` + `tools/build_portable.ps1` (PyInstaller onedir, windowed, иконка `tools/torrai.ico`), проверена реальным запуском `dist/TorrAi/TorrAi.exe`; установщик Inno — отдельная задача при необходимости | `tools/`, `docs/` |
 | OPS-04 | P2 | Версионирование и релизные заметки | `CHANGELOG.md`, `docs/` |
-| OPS-05 | P2 | 🧪 Бенчмарки: `tools/benchmark.py` (импорт локального GGUF, forward ядра, RPC RTT); синтетическая фикстура, цифры ориентировочные и зависят от машины | `tools/benchmark.py`, `docs/` |
+| OPS-05 | P2 | 🧪 Бенчмарки: `tools/benchmark.py` — синтетика (импорт, forward, RPC RTT) и real-режим `--model PATH.gguf` (жадная генерация на настоящей модели); проверено на SmolLM2-135M-Instruct Q4_K_M: токены совпали с llama.cpp b12977, ~0.35 tok/s генерации на машине разработчика (Python-ядро деквантует веса на каждый токен); цифры зависят от машины | `tools/benchmark.py`, `docs/` |
 | OPS-06 | P2 | ✅ OpenAPI-схема локального API: `openapi_schema()` (OpenAPI 3.0.3, все маршруты /v1/*) + эндпоинт `GET /openapi.json` | `inference/api.py`, `tests/` |
 | OPS-07 | P2 | ✅ Установщик Windows: `tools/installer.iss` + `tools/build_installer.ps1` (Inno Setup 6, EN/RU, ярлыки), проверен реальной компиляцией в `dist/TorrAi-Setup.exe` (~46 МБ) | `tools/` |
 | DHT-01 | P2 | ✅ Append-only журнал каталога DHT (реализация рекомендации TRUST-04): записи `journal:<node>:<seq>` по монотонной ver, чтение union со свежайшей seq, без гонок записи общего индекса | `swarm/dht.py`, `tests/` |
@@ -544,3 +544,4 @@
 | 1.52 | 2026-12-10 | OPS-07 ✅: установщик Windows (Inno Setup), проверен компиляцией |
 | 1.53 | 2026-12-10 | DHT-01 ✅: append-only журнал каталога DHT с чтением union по seq |
 | 1.54 | 2026-12-10 | DIST-07 ✅: сверка с бинарём llama.cpp b12977 (token-for-token), ggml-layout/SwiGLU/RoPE/final-norm в ядре, `tools/compare_llama.py` |
+| 1.55 | 2026-12-10 | OPS-05 🧪: real-режим бенчмарка на SmolLM2-135M (совпал с llama.cpp); деквантовка Q4_1/Q5_0/Q5_1 и исправленный Q4_0, снят лимит 256 у локального ядра, `parse_gguf_layers` по offset-порядку |

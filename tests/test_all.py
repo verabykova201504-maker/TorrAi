@@ -605,7 +605,10 @@ class LayerNodeTests(unittest.TestCase):
         from torr_ai.inference.gguf import (
             DT_BF16,
             DT_Q4_0,
+            DT_Q4_1,
             DT_Q4_K,
+            DT_Q5_0,
+            DT_Q5_1,
             DT_Q5_K,
             DT_Q6_K,
             DT_Q8_0,
@@ -615,9 +618,30 @@ class LayerNodeTests(unittest.TestCase):
         # Идентификаторы типов должны совпадать с ggml.h.
         self.assertEqual((DT_Q8_0, DT_BF16, DT_Q4_K, DT_Q5_K, DT_Q6_K), (8, 30, 12, 13, 14))
 
+        # ggml-layout: младшие нибблы — первая половина блока, старшие — вторая.
         q4_raw = struct.pack("<e", 1.0) + bytes([0x88, 0x99] + [0x88] * 14)
         q4 = GgufFile._dequant_blocks(q4_raw, DT_Q4_0, 32)
-        self.assertEqual(q4[:4].tolist(), [0.0, 0.0, 1.0, 1.0])
+        self.assertEqual(q4[:4].tolist(), [0.0, 1.0, 0.0, 0.0])
+        self.assertEqual(q4[16:20].tolist(), [0.0, 1.0, 0.0, 0.0])
+
+        q41_raw = struct.pack("<ee", 2.0, 1.0) + bytes([0x21] * 16)
+        q41 = GgufFile._dequant_blocks(q41_raw, DT_Q4_1, 32)
+        self.assertEqual(float(q41[0]), 3.0)  # младший ниббл 1*2+1
+        self.assertEqual(float(q41[16]), 5.0)  # старший ниббл 2*2+1
+
+        # OPS-05: Q5_0 встречается в реальных конверсиях (SmolLM2 Q4_K_M);
+        # порядок блока ggml — d, qh[4], qs[16].
+        q50_raw = struct.pack("<e", 1.0) + bytes([0x01, 0x00, 0x01, 0x00]) + bytes([0x10] * 16)
+        q50 = GgufFile._dequant_blocks(q50_raw, DT_Q5_0, 32)
+        self.assertEqual(float(q50[0]), 0.0)  # (0|16)-16 — бит 0 в qh
+        self.assertEqual(float(q50[1]), -16.0)  # (0|0)-16
+        self.assertEqual(float(q50[16]), 1.0)  # (1|16)-16 — бит 16 в qh
+        self.assertEqual(float(q50[17]), -15.0)  # (1|0)-16
+
+        q51_raw = struct.pack("<ee", 2.0, 0.5) + bytes(4) + bytes([0x10] * 16)
+        q51 = GgufFile._dequant_blocks(q51_raw, DT_Q5_1, 32)
+        self.assertEqual(float(q51[0]), 0.5)
+        self.assertEqual(float(q51[16]), 2.5)
 
         q8_raw = struct.pack("<e", 2.0) + bytes([0, 1, 255, 254] + [0] * 28)
         q8 = GgufFile._dequant_blocks(q8_raw, DT_Q8_0, 32)
@@ -7574,6 +7598,23 @@ class RealForwardTests(unittest.TestCase):
             "".join(c.text for c in first), "".join(c.text for c in second)
         )
         self.assertEqual(first[-1].stats.tokens, second[-1].stats.tokens)
+
+
+class BenchmarkRealForwardTests(unittest.TestCase):
+    """OPS-05: real-режим tools/benchmark.py идёт настоящим forward (не demo)."""
+
+    def test_real_forward_on_fixture_file(self) -> None:
+        from tools.benchmark import benchmark_real_forward
+
+        helper = RealForwardTests("test_real_forward_local_layers_stream_tokens")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "real.gguf"
+            helper._write_real_gguf(path)
+            result = benchmark_real_forward(str(path), tokens=3, prompt="hi")
+        self.assertFalse(result["demo"])
+        self.assertEqual(result["tokens"], 3)
+        self.assertGreater(result["tok_per_s"], 0.0)
+        self.assertIn("hihihi"[:3], result["text_sample"])
 
 
 class KvSessionTests(unittest.TestCase):

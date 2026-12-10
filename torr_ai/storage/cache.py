@@ -260,9 +260,12 @@ def parse_gguf_layers(
     ordered = sorted(grouped)
     result: list[LayerInfo] = []
     sizes: dict[int, int] = {}
-    for i, idx in enumerate(ordered):
+    # OPS-05: тензоры в настоящих GGUF не обязаны идти в логическом порядке
+    # (output_norm может лежать перед блоками) — диапазоны считаем по смещениям.
+    by_offset = sorted(ordered, key=lambda idx: grouped[idx])
+    for position, idx in enumerate(by_offset):
         start_offset = grouped[idx]
-        end_offset = grouped[ordered[i + 1]] if i + 1 < len(ordered) else total
+        end_offset = grouped[by_offset[position + 1]] if position + 1 < len(by_offset) else total
         sizes[idx] = end_offset - start_offset
         if sizes[idx] <= 0:
             raise ValueError(f"пустой слой GGUF: {names[idx]} (размер {sizes[idx]})")

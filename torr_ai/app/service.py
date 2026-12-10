@@ -794,7 +794,7 @@ class ApplicationService:
             if unsupported_names:
                 raise RuntimeError(
                     f"GGUF содержит неподдерживаемые типы тензоров {unsupported_names}: "
-                    "ядро поддерживает F32/F16/BF16/Q4_0/Q8_0/Q4_K/Q5_K/Q6_K. "
+                    "ядро поддерживает F32/F16/BF16/Q4_0/Q4_1/Q5_0/Q5_1/Q8_0/Q4_K/Q5_K/Q6_K. "
                     "Скачайте версию модели с поддерживаемым квантованием."
                 )
         except RuntimeError:

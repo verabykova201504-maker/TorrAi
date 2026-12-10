@@ -14,6 +14,16 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Real-model benchmarks and legacy quants (OPS-05 🧪): `tools/benchmark.py
+  --model PATH.gguf` runs greedy generation on a real GGUF through the
+  DistributedAdapter (verified on SmolLM2-135M-Instruct Q4_K_M: token-for-token
+  agreement with llama.cpp b12977, ~0.35 tok/s generation on the dev machine —
+  the Python kernel dequantizes on every token). The kernel now decodes
+  Q4_1/Q5_0/Q5_1 (in ggml block order d[,m],qh,qs) and reads Q4_0 in the true
+  ggml split-half layout; the local kernel no longer truncates activations to
+  256 dims, and `parse_gguf_layers` computes layer spans by file offset (real
+  GGUF tensor order differs from logical order). RPC activations stay capped
+  at 256 dims.
 - Append-only DHT catalog journal (DHT-01): per-node monotonic-seq records
   read as a union, avoiding shared-index publish races (TRUST-04 follow-up).
 - Windows installer (OPS-07): Inno Setup script + build wrapper producing

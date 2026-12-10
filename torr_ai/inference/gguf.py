@@ -1,7 +1,8 @@
 """Real GGUF tensor loader and transformer-layer kernel.
 
-Supported tensor types: F32, F16, BF16, Q4_0, Q8_0 and the K-quants Q4_K,
-Q5_K and Q6_K (including Q4_K_M/Q5_K_M/Q6_K files, which mix them with F16).
+Supported tensor types: F32, F16, BF16, legacy quants Q4_0/Q4_1/Q5_0/Q5_1/Q8_0
+and the K-quants Q4_K, Q5_K and Q6_K (including Q4_K_M/Q5_K_M/Q6_K files,
+which mix them with F16; Q5_0 appears in e.g. SmolLM2 Q4_K_M conversions).
 Attention supports RoPE, grouped-query attention and separate K/V caches
 (with a tied fallback when the model has no ``attn_v.weight``).
 """
@@ -25,6 +26,9 @@ from ..storage.cache import gguf_data_offset, read_gguf_string, read_gguf_value
 DT_F32 = 0
 DT_F16 = 1
 DT_Q4_0 = 2
+DT_Q4_1 = 3
+DT_Q5_0 = 6
+DT_Q5_1 = 7
 DT_Q8_0 = 8
 DT_Q2_K = 10
 DT_Q3_K = 11
@@ -33,7 +37,8 @@ DT_Q5_K = 13
 DT_Q6_K = 14
 DT_BF16 = 30
 ITEMSIZE = {DT_F32: 4, DT_F16: 2, DT_BF16: 2}
-BLOCK_BYTES = {DT_Q4_0: 18, DT_Q8_0: 34}
+# Размеры блоков легаси-квантов (ggml-common.h): 32 веса на блок.
+BLOCK_BYTES = {DT_Q4_0: 18, DT_Q4_1: 20, DT_Q5_0: 22, DT_Q5_1: 24, DT_Q8_0: 34}
 BLOCK_WEIGHTS = 32
 # Суперблоки K-квантов содержат 256 весов; размеры структур из ggml-common.h.
 K_BLOCK_BYTES = {DT_Q4_K: 144, DT_Q5_K: 176, DT_Q6_K: 210}
@@ -203,7 +208,7 @@ class GgufFile:
         else:
             raise UnsupportedTensorType(
                 f"тип {info.dtype} тензора {name} пока не поддерживается "
-                "(доступны F32/F16/BF16/Q4_0/Q8_0/Q4_K/Q5_K/Q6_K)"
+                "(доступны F32/F16/BF16/Q4_0/Q4_1/Q5_0/Q5_1/Q8_0/Q4_K/Q5_K/Q6_K)"
             )
         raw = self._read_bytes(self.data_offset + info.offset, size)
         if len(raw) != size:
@@ -229,18 +234,61 @@ class GgufFile:
             return GgufFile._dequant_k_blocks(raw, dtype, count)
         blocks = (count + BLOCK_WEIGHTS - 1) // BLOCK_WEIGHTS
         packed = np.frombuffer(raw, dtype=np.uint8).reshape(blocks, BLOCK_BYTES[dtype])
-        scales = np.frombuffer(packed[:, :2].copy().tobytes(), dtype="<f2").astype(np.float32)
+
+        def half16(first: int, last: int):
+            return np.frombuffer(
+                packed[:, first:last].copy().tobytes(), dtype="<f2"
+            ).astype(np.float32).reshape(blocks, -1)
+
+        values = np.empty((blocks, BLOCK_WEIGHTS), dtype=np.float32)
+        half = BLOCK_WEIGHTS // 2
+        if dtype == DT_Q8_0:
+            quant = np.frombuffer(packed[:, 2:].copy().tobytes(), dtype="<i1").reshape(
+                blocks, BLOCK_WEIGHTS
+            )
+            values[:] = quant.astype(np.float32)
+            return (values * half16(0, 2)[:, :1]).reshape(-1)
+        # Легаси-кванты ggml: младшие нибблы qs идут в первую половину блока,
+        # старшие — во вторую (dequantize_row_* в ggml-quants.c). Раньше Q4_0
+        # чередовал пары, что не соответствовало файлам llama.cpp (OPS-05).
+        mins = np.zeros((blocks, 1), dtype=np.float32)
+        offset = 2
+        if dtype in (DT_Q4_1, DT_Q5_1):
+            mins = half16(2, 4)
+            offset = 4
+        scale = half16(0, 2)
+        # В ggml-common.h block_q5_*: порядок полей d[, m], qh[4], qs[16] —
+        # qh идёт ПЕРЕД qs (в mm/q4_1 qs сразу после d/m).
+        quant_offset = offset
+        qh_offset = None
+        if dtype == DT_Q5_0:
+            qh_offset, quant_offset = 2, 6
+        elif dtype == DT_Q5_1:
+            qh_offset, quant_offset = 4, 8
+        quant = packed[:, quant_offset : quant_offset + 16].astype(np.int16)
+        low = quant & 0x0F
+        high = quant >> 4
+        if dtype in (DT_Q5_0, DT_Q5_1):
+            # qh — 32 бита старших битов: биты 0..15 для первой половины,
+            # 16..31 для второй (см. dequantize_row_q5_* в ggml-quants.c).
+            qh = (
+                np.frombuffer(
+                    packed[:, qh_offset : qh_offset + 4].copy().tobytes(), dtype="<u4"
+                )
+                .astype(np.uint32)[:, None]
+            )
+            index = np.arange(half, dtype=np.uint32)[None, :]
+            low = low | (((qh >> index) & 1) << 4).astype(np.int16)
+            high = high | (((qh >> (index + 16)) & 1) << 4).astype(np.int16)
+            if dtype == DT_Q5_0:
+                low = low - 16
+                high = high - 16
         if dtype == DT_Q4_0:
-            quant = packed[:, 2:]
-            low = (quant & 0x0F).astype(np.float32) - 8.0
-            high = (quant >> 4).astype(np.float32) - 8.0
-            values = np.empty((blocks, BLOCK_WEIGHTS), dtype=np.float32)
-            values[:, 0::2] = low
-            values[:, 1::2] = high
-        else:
-            quant = np.frombuffer(packed[:, 2:].copy().tobytes(), dtype="<i1").reshape(blocks, BLOCK_WEIGHTS)
-            values = quant.astype(np.float32)
-        return (values * scales[:, None]).reshape(-1)
+            low = low - 8
+            high = high - 8
+        values[:, :half] = low.astype(np.float32) * scale + mins
+        values[:, half:] = high.astype(np.float32) * scale + mins
+        return values.reshape(-1)
 
     @staticmethod
     def _scale_min_k4(j: int, scales):
@@ -319,7 +367,10 @@ class GGUFLayerKernel:
     Missing tensors degrade to identity operations, so even partial models work.
     """
 
-    MAX_DIM = 256
+    # OPS-05: локальное ядро не режет скрытое состояние до 256 — иначе реальные
+    # модели (hidden 576+) шли бы с обрезанной активацией. RPC-путь по-прежнему
+    # ограничен node.MAX_ACTIVATION_DIM=256 на уровне валидации полезной нагрузки.
+    MAX_DIM = 16384
 
     def __init__(self, path: str | Path, layers=None) -> None:
         self.file = GgufFile(path)

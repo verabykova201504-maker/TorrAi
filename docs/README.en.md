@@ -242,7 +242,7 @@ open chat.
 | Swarm | `libtorrent 2.1` when a `.torrent` exists, otherwise built-in simulation; DHT/peers/speeds/seeding; web-seeds for cold start, including BEP19 `url-list` from `.torrent` (HTTP Range per file or layer URL templates, accepted only by manifest SHA-256) |
 | Layer nodes | LAN multicast **and** public DHT (BEP44 mutable items): node catalog under a separate salt, record versions and per-node shards, lookup by layer; announcements under network-secret and `node_id` keys plus a compatible per-release record. Layers are really downloaded from DHT nodes over signed RPC with SHA-256 verification, catalog cache 30 s, R7 order (critical layers first). Announcements are signed with HMAC-SHA256, DHT records with an Ed25519 key from the same secret. TLS over the HMAC channel with a certificate derived from the network secret; replay protection and SHA-256 checks against the manifest (R1/R9/R12) |
 | Distributed RPC | `distributed` mode: activations are computed by local layers and remote nodes over signed `POST /v1/forward` via TLS; the node response is checked by signature and hash, the route comes from the planner |
-| GGUF kernel | GGUF v3 tensor loader (F32/F16/BF16/Q4_0/Q8_0, K-quants Q4_K/Q5_K/Q6_K including Q4_K_M/Q5_K_M/Q6_K) and a real RMSNorm → attention (RoPE + GQA) → SwiGLU block; enabled automatically when a node has a real `.gguf`, otherwise a deterministic stub runs |
+| GGUF kernel | GGUF v3 tensor loader (F32/F16/BF16/Q4_0/Q4_1/Q5_0/Q5_1/Q8_0, K-quants Q4_K/Q5_K/Q6_K including Q4_K_M/Q5_K_M/Q6_K) and a real RMSNorm → attention (RoPE + GQA) → SwiGLU block; enabled automatically when a node has a real `.gguf`, otherwise a deterministic stub runs |
 | KV cache | the layer owner receives KV in the request and returns the updated sliding window; format `{"k": [...], "v": [...]}` with legacy list KV for compatibility, separate K/V are SHA-256 checked and live only inside one generation (R14) |
 | Planner | critical path + rarest-first, route grouping by node, piece priority R7, Run gate R8, automatic GPU layer selection by VRAM; clone choice by RTT, bandwidth, queue, load, reputation and per-peer model completeness |
 | Orchestrator | clones on disk/in RAM/VRAM, demand-driven hot layers, load spreading across clones, replication of overloaded layers, token counters and automatic R16 rerouting |
@@ -272,7 +272,7 @@ Llama answers.
 **Option D — distributed prototype.** Mode `distributed`: the planner assigns local and remote
 layers; local layers apply a deterministic function and remote layers go through signed RPC to
 discovered nodes. If a real GGUF is in the cache/release, the real kernel runs for
-F32/F16/BF16/Q4_0/Q8_0 and K-quants Q4_K/Q5_K/Q6_K with separate K/V; other types (Q2_K/Q3_K/IQ/TQ)
+F32/F16/BF16/Q4_0/Q4_1/Q5_0/Q5_1/Q8_0 and K-quants Q4_K/Q5_K/Q6_K with separate K/V; other types (Q2_K/Q3_K/IQ/TQ)
 use the stub. Without real weights this is still only route diagnostics, not a model answer.
 
 ## Chat adaptation to model modalities
@@ -363,7 +363,7 @@ bridges (`EventBus` → `Signal`); tables update at 5 Hz and the layer grid is v
 
 This is a working end-to-end prototype, not a production P2P network. In particular:
 
-- the GGUF kernel decodes F32/F16/BF16/Q4_0/Q8_0 and K-quants Q4_K/Q5_K/Q6_K (including
+- the GGUF kernel decodes F32/F16/BF16/Q4_0/Q4_1/Q5_0/Q5_1/Q8_0 and K-quants Q4_K/Q5_K/Q6_K (including
   Q4_K_M/Q5_K_M/Q6_K files); Q2_K/Q3_K, IQ and TQ types are not supported yet — they keep using
   `layer_transform_with_kv`;
 - attention supports RoPE (interleaved, as llama.cpp computes it on GGUF data), GQA and separate
