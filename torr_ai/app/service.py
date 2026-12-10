@@ -345,6 +345,24 @@ class ApplicationService:
             pass
         print(f"[TorrAi] {text}", flush=True)
 
+    def _log_once(self, key: tuple, message: str, *, window: float = 600.0) -> None:
+        """Не повторять одну и ту же строку лога чаще окна (ERR-03/ERR-04).
+
+        Циклические healing/репликация иначе спамят events одинаковыми
+        строками (404 пиров, слои без SHA-256) на каждом проходе.
+        """
+        now = time.monotonic()
+        if now - self._replication_fail_logged.get(key, float("-inf")) <= window:
+            return
+        self._replication_fail_logged[key] = now
+        if len(self._replication_fail_logged) > 512:
+            self._replication_fail_logged = {
+                item_key: stamp
+                for item_key, stamp in self._replication_fail_logged.items()
+                if now - stamp <= window
+            }
+        self.log(message)
+
     @property
     def entries(self) -> list[TorrentEntry]:
         active = list(self.swarm.entries.values())
@@ -2042,7 +2060,7 @@ class ApplicationService:
         """Скачать конкретный слой у выбранного оркестратором клона."""
         layer = entry.manifest.layers[index]
         if reason := self._layer_hash_error(layer):
-            self.log(reason)
+            self._log_once(("sha256", entry.id, index), reason)
             return False
         try:
             data = self.remote_layers.fetch_layer(
@@ -2052,17 +2070,10 @@ class ApplicationService:
             # ERR-03: дедупликация одинакового отказа в логе (окно 600 с по
             # ключу пир+релиз+слой) — в events живого узла были сотни
             # одинаковых строк «не отдал слой … 404» подряд.
-            log_key = (peer.address, entry.id, index)
-            now = time.monotonic()
-            if now - self._replication_fail_logged.get(log_key, float("-inf")) > 600.0:
-                self.log(f"репликация: {peer.address} не отдал слой {index}: {exc}")
-                self._replication_fail_logged[log_key] = now
-                if len(self._replication_fail_logged) > 512:
-                    self._replication_fail_logged = {
-                        key: stamp
-                        for key, stamp in self._replication_fail_logged.items()
-                        if now - stamp <= 600.0
-                    }
+            self._log_once(
+                (peer.address, entry.id, index),
+                f"репликация: {peer.address} не отдал слой {index}: {exc}",
+            )
             return False
         if not self._store_layer(entry, layer, data):
             return False
@@ -2389,7 +2400,7 @@ class ApplicationService:
     def fetch_layer(self, entry: TorrentEntry, index: int) -> bytes:
         layer = entry.manifest.layers[index]
         if reason := self._layer_hash_error(layer):
-            self.log(reason)
+            self._log_once(("sha256", entry.id, index), reason)
             raise RuntimeError(reason)
         try:
             data = self.webseeds.fetch_layer(entry, index, layer.sha256)
@@ -2453,7 +2464,10 @@ class ApplicationService:
             ):
                 continue
             if reason := self._layer_hash_error(layer):
-                self.log(f"слой {layer.index}: {reason}")
+                self._log_once(
+                    ("sha256", entry.id, layer.index),
+                    f"слой {layer.index}: {reason}",
+                )
                 continue
             data = self.webseeds.fetch_layer(entry, layer.index, layer.sha256)
             if data is None or not self._store_layer(entry, layer, data):
@@ -2499,7 +2513,10 @@ class ApplicationService:
             ):
                 continue
             if reason := self._layer_hash_error(layer):
-                self.log(f"слой {layer.index}: {reason}")
+                self._log_once(
+                    ("sha256", entry.id, layer.index),
+                    f"слой {layer.index}: {reason}",
+                )
                 continue
             holders = [node for node in nodes if index in node.layers]
             if orchestrator is not None:

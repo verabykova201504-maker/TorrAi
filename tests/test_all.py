@@ -8955,6 +8955,64 @@ class OrchestratorActionTests(unittest.TestCase):
             finally:
                 service.store.close()
 
+    def test_heal_passes_do_not_spam_sha256_log(self) -> None:
+        """ERR-04: повторные heal-проходы по слою без SHA-256 — одна строка лога."""
+        with tempfile.TemporaryDirectory() as tmp:
+            service = UrlImportTests._service(tmp)
+            try:
+                service.settings.webseeds_enabled = True
+                service.webseeds.fetch_layer = lambda *_a, **_k: None
+                # Синтетический манифест без хешей кусков _layer_bytes_ok
+                # считает вакуумно True — форсируем вход в R1-ветку.
+                service._layer_bytes_ok = lambda *_a, **_k: False
+                entry = service.add_torrent(small_manifest(service.signer))
+                for layer in entry.manifest.layers[1:]:
+                    layer.sha256 = "cd" * 32
+                entry.manifest.layers[0].sha256 = ""
+                service.download_from_webseeds(entry)
+                service.download_from_webseeds(entry)
+                hits = []
+                for row in service.store.conn.execute(
+                    "SELECT payload FROM events WHERE topic = 'log'"
+                ):
+                    raw = str(row[0])
+                    try:
+                        text = json.loads(raw)
+                    except Exception:
+                        text = raw
+                    if isinstance(text, str) and "у слоя нет SHA-256" in text:
+                        hits.append(text)
+                self.assertEqual(len(hits), 1, hits)
+            finally:
+                service.store.close()
+
+    def test_replicate_layer_sha256_log_deduped(self) -> None:
+        """ERR-04: _replicate_layer по слою без SHA-256 не спамит R1 в лог."""
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as tmp:
+            service = UrlImportTests._service(tmp)
+            try:
+                entry = service.add_torrent(small_manifest(service.signer))
+                entry.manifest.layers[0].sha256 = ""
+                peer = SimpleNamespace(address="https://127.0.0.1:9")
+                self.assertFalse(service._replicate_layer(entry, 0, peer))
+                self.assertFalse(service._replicate_layer(entry, 0, peer))
+                hits = []
+                for row in service.store.conn.execute(
+                    "SELECT payload FROM events WHERE topic = 'log'"
+                ):
+                    raw = str(row[0])
+                    try:
+                        text = json.loads(raw)
+                    except Exception:
+                        text = raw
+                    if isinstance(text, str) and "у слоя нет SHA-256" in text:
+                        hits.append(text)
+                self.assertEqual(len(hits), 1, hits)
+            finally:
+                service.store.close()
+
 
 class ReleaseDeleteTests(unittest.TestCase):
     """MODEL-10: полное удаление релиза с очисткой кэша и истории."""

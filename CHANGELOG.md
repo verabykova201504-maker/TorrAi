@@ -14,6 +14,13 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Fixed
 
+- Heal cycles no longer spam the log with R1 SHA-less layer skips (ERR-04):
+  `download_from_webseeds`/`download_from_dht`/`fetch_layer`/
+  `_replicate_layer` logged "у слоя нет SHA-256…" for every affected layer
+  on every periodic heal pass (76 repeats in a live event log). All four
+  sites now go through a shared `_log_once` helper that deduplicates
+  identical lines per key over a 600 s window (the ERR-03 mechanism,
+  factored out of the replication failure path).
 - Replication no longer retries a peer that 404s on a layer every cycle
   (ERR-03): a peer advertising a layer it does not serve was resurrected by
   each fresh DHT advertisement (`observe()` resets `alive`), producing
