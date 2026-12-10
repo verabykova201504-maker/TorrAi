@@ -501,6 +501,12 @@ class SettingsView(QWidget):
         self.local_observer_key.setWordWrap(True)
         self.keys = QLabel(", ".join(k[:12] for k in s.pinned_public_keys) or "—")
         self.keys.setWordWrap(True)
+        self.blocked_releases_edit = QLineEdit(
+            ", ".join(str(item) for item in (getattr(s, "blocked_releases", []) or []))
+        )
+        self.blocked_releases_edit.setPlaceholderText(i18n.t("set.blocked_releases_ph"))
+        self._placeholders.append((self.blocked_releases_edit, "set.blocked_releases_ph"))
+        self._row(form3, "set.blocked_releases", self.blocked_releases_edit)
         self._row(form3, "set.pinned_keys", self.keys)
         self._row(form3, "set.att_trust", self.att_mode)
         self._row(form3, "set.trusted_obs", self.trusted_obs)
@@ -905,6 +911,11 @@ class SettingsView(QWidget):
         s.attestation_allowed_releases = [
             item.strip()
             for item in self.allowed_releases.text().split(",")
+            if item.strip()
+        ]
+        s.blocked_releases = [
+            item.strip()
+            for item in self.blocked_releases_edit.text().split(",")
             if item.strip()
         ]
         s.observer_key_source = self.observer_source.currentData() or "independent"

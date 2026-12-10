@@ -13,7 +13,7 @@ from ..core.events import EventBus
 from ..core.models import FileInfo, Manifest, ModelStatus, PieceStatus, Settings, TorrentEntry, VerificationVerdict
 from ..core.paths import model_relative_path, safe_file_name, safe_relative_path, torrent_root_name
 from ..core.pieces import piece_count, piece_indices
-from ..core.rules import can_seed, check_license
+from ..core.rules import can_seed, check_license, is_blocked_release
 from ..inference.adapters import RuntimeManager
 from ..inference.api import ApiServer
 from ..inference.gateway import ChatGateway
@@ -1461,7 +1461,7 @@ class ApplicationService:
         entry = self.entry(release_id)
         if entry is None:
             raise RuntimeError("нет такого релиза")
-        allowed, reason = can_seed(entry)
+        allowed, reason = can_seed(entry, self.settings)
         if not allowed:
             raise RuntimeError(reason)
         allowed, reason = check_license(entry.manifest)
@@ -1487,7 +1487,7 @@ class ApplicationService:
             raise RuntimeError("нет такого релиза")
         if not consent:
             raise PermissionError("R3: публикация требует явного согласия пользователя")
-        allowed, reason = can_seed(entry)
+        allowed, reason = can_seed(entry, self.settings)
         if not allowed:
             raise RuntimeError(reason)
         allowed, reason = check_license(entry.manifest)
@@ -1572,6 +1572,45 @@ class ApplicationService:
         if verdict.reasons:
             self.log(f"Манифест импортирован ({verdict.label}): {manifest.release_id}")
         return entry
+
+    def license_decisions(self, manifest) -> list[dict[str, object]]:
+        """TRUST-03: журнал лицензионных решений по манифесту (подпись/лицензия/takedown)."""
+        decisions: list[dict[str, object]] = []
+        allowed, reason = check_license(manifest)
+        decisions.append(
+            {
+                "check": "license",
+                "allowed": allowed,
+                "reason": reason or "лицензия допускает распространение",
+                "license": str(manifest.license or ""),
+                "release_id": str(manifest.release_id or ""),
+            }
+        )
+        blocked = is_blocked_release(manifest, self.settings)
+        decisions.append(
+            {
+                "check": "takedown",
+                "allowed": not blocked,
+                "reason": "R12: релиз заблокирован (takedown)" if blocked else "релизы в takedown-списке отсутствуют",
+                "release_id": str(manifest.release_id or ""),
+            }
+        )
+        return decisions
+
+    def block_release(self, release_id_or_infohash: str, *, blocked: bool = True) -> bool:
+        """TRUST-03: добавить/убрать релиз из takedown-списка настроек."""
+        value = str(release_id_or_infohash or "").strip()
+        if not value:
+            return False
+        current = [str(item) for item in (self.settings.blocked_releases or [])]
+        lowered = value.lower()
+        current = [item for item in current if item.strip().lower() != lowered]
+        if blocked:
+            current.append(value)
+        self.settings.blocked_releases = current
+        self.save_settings()
+        self.log(f"TRUST-03: {'заблокирован' if blocked else 'разблокирован'} релиз {value}")
+        return True
 
     def export_trust(self, path: str | Path) -> Path:
         """TRUST-02: подписанный снапшот кредитов/репутации для переноса на другой узел."""

@@ -29,7 +29,18 @@ RULES: dict[str, str] = {
 }
 
 
-def can_seed(entry: TorrentEntry) -> tuple[bool, str]:
+def is_blocked_release(manifest: Manifest, settings: Settings) -> bool:
+    """TRUST-03: релиз в takedown-списке (по release_id или infohash)."""
+    blocked = {str(item).strip().lower() for item in (getattr(settings, "blocked_releases", []) or [])}
+    if not blocked:
+        return False
+    return (
+        str(manifest.release_id or "").strip().lower() in blocked
+        or str(manifest.infohash or "").strip().lower() in blocked
+    )
+
+
+def can_seed(entry: TorrentEntry, settings: Settings | None = None) -> tuple[bool, str]:
     if entry.verification is not None and not entry.verification.ok:
         return False, "R6: раздача запрещена для непроверенного релиза"
     if entry.progress < 0.999:
@@ -39,6 +50,9 @@ def can_seed(entry: TorrentEntry) -> tuple[bool, str]:
     allowed, reason = check_license(entry.manifest)
     if not allowed:
         return False, reason
+    # TRUST-03: takedown-список блокирует раздачу независимо от лицензии.
+    if settings is not None and is_blocked_release(entry.manifest, settings):
+        return False, "R12: релиз заблокирован (takedown)"
     return True, ""
 
 

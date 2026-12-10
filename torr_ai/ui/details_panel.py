@@ -450,14 +450,25 @@ class DetailsPanel(QWidget):
         else:
             self.lbl_forward_mode.setText(i18n.t("det.fd_mode", mode=mode or "—"))
         verdict = entry.verification
-        self.lbl_trust.setText(
-            i18n.t(
-                "det.trust",
-                label=verdict.label if verdict else "—",
-                signer=verdict.signer if verdict else "",
-                license=m.license,
-            )
+        trust_text = i18n.t(
+            "det.trust",
+            label=verdict.label if verdict else "—",
+            signer=verdict.signer if verdict else "",
+            license=m.license,
         )
+        # TRUST-03: журнал решений по лицензии/takedown виден прямо в деталях.
+        try:
+            decisions = self.service.license_decisions(m)
+            parts = [
+                f"{item['check']}: "
+                + i18n.t("det.decision_allowed" if item["allowed"] else "det.decision_blocked")
+                + (f" ({item['reason']})" if item.get("reason") else "")
+                for item in decisions
+            ]
+            trust_text += "\n" + i18n.t("det.license_decisions", text="; ".join(parts))
+        except Exception:
+            pass
+        self.lbl_trust.setText(trust_text)
         self.lbl_trust.setObjectName("good" if verdict and verdict.ok else "bad")
         if m.components:
             parts = [

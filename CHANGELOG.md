@@ -14,6 +14,9 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Takedown and license decisions (TRUST-03): a settings takedown list
+  (release_id/infohash) blocking publish/seed, and a per-release license
+  decision log in the details panel.
 - Signed trust export/import (TRUST-02): Ed25519-signed credit/reputation
   snapshots with monotonic-balance import and tamper rejection.
 - Narrow-window support (UI-14): main window minimum lowered to 520×340.

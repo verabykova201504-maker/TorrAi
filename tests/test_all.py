@@ -8224,6 +8224,51 @@ class TrustExportImportTests(unittest.TestCase):
                 source.shutdown()
 
 
+class TakedownTests(unittest.TestCase):
+    """TRUST-03: takedown-список и журнал лицензионных решений."""
+
+    def test_blocked_release_cannot_publish_or_seed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            service = UrlImportTests._service(tmp)
+            try:
+                manifest = small_manifest(service.signer)
+                entry = service.add_torrent(manifest)
+                entry.progress = 1.0
+                for i in range(len(entry.pieces)):
+                    entry.pieces[i] = PieceStatus.VERIFIED
+                entry.verification = service.verify(manifest)
+                service.block_release(entry.id)
+                with self.assertRaises(RuntimeError) as ctx:
+                    service.publish_release(entry.id, consent=True)
+                self.assertIn("takedown", str(ctx.exception))
+                with self.assertRaises(RuntimeError):
+                    service.seed_from_cache(entry.id)
+                decisions = service.license_decisions(manifest)
+                takedown = next(d for d in decisions if d["check"] == "takedown")
+                self.assertFalse(takedown["allowed"])
+                service.block_release(entry.id, blocked=False)
+                decisions = service.license_decisions(manifest)
+                takedown = next(d for d in decisions if d["check"] == "takedown")
+                self.assertTrue(takedown["allowed"])
+            finally:
+                service.store.close()
+
+    def test_blocked_by_infohash(self) -> None:
+        from torr_ai.core.rules import is_blocked_release
+
+        with tempfile.TemporaryDirectory() as tmp:
+            service = UrlImportTests._service(tmp)
+            try:
+                manifest = small_manifest(service.signer)
+                manifest.infohash = "ab" * 20
+                service.settings.blocked_releases = ["AB" * 20]
+                self.assertTrue(is_blocked_release(manifest, service.settings))
+                service.settings.blocked_releases = []
+                self.assertFalse(is_blocked_release(manifest, service.settings))
+            finally:
+                service.store.close()
+
+
 if __name__ == "__main__":
     unittest.main()
 
