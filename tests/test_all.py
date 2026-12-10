@@ -9259,6 +9259,37 @@ class ImportWizardPartialTests(unittest.TestCase):
             dialog.close()
 
 
+class SettingsStoreLoadTests(unittest.TestCase):
+    """ERR-07: загрузка настроек терпима к устаревшим/лишним ключам."""
+
+    def test_load_ignores_unknown_keys(self) -> None:
+        from torr_ai.app.settings_store import SettingsStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "settings.json"
+            path.write_text(
+                json.dumps(
+                    {
+                        "quota_gb": 7,
+                        "mesh_secret": "abc",
+                        "refresh_hz": 9,
+                        "removed_field_xyz": 1,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            loaded = SettingsStore(path).load()
+            self.assertEqual(loaded.quota_gb, 7)
+            self.assertEqual(loaded.mesh_secret, "abc")
+
+    def test_dead_settings_fields_removed(self) -> None:
+        import dataclasses
+
+        names = {f.name for f in dataclasses.fields(Settings)}
+        for dead in ("refresh_hz", "trusted_peers", "banned_peers"):
+            self.assertNotIn(dead, names)
+
+
 class TrustExportImportTests(unittest.TestCase):
     """TRUST-02: подписанный экспорт/импорт кредитов и репутации."""
 

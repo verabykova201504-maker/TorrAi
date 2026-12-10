@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import fields as dataclass_fields
 from pathlib import Path
 
 from ..core.models import Settings
@@ -13,9 +14,15 @@ class SettingsStore:
     def load(self) -> Settings:
         if self.path.exists():
             try:
-                return Settings(**json.loads(self.path.read_text(encoding="utf-8")))
-            except (json.JSONDecodeError, TypeError):
-                pass
+                data = json.loads(self.path.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError):
+                return Settings()
+            if isinstance(data, dict):
+                # ERR-07: ключи удалённых/переименованных полей в старом JSON
+                # не должны ронять загрузку в молчаливый откат ко всем
+                # дефолтам — фильтруем до известных полей Settings.
+                allowed = {field.name for field in dataclass_fields(Settings)}
+                return Settings(**{k: v for k, v in data.items() if k in allowed})
         return Settings()
 
     def save(self, settings: Settings) -> None:

@@ -396,7 +396,6 @@ class Settings:
     require_layer_sha256: bool = True
     webseed_timeout_ms: int = 5000
     use_real_libtorrent: bool = True
-    refresh_hz: int = 5
     api_enabled: bool = True
     api_port: int = 8080
     api_host: str = "127.0.0.1"
@@ -525,8 +524,6 @@ class Settings:
     )
     log_prompts: bool = False
     pinned_public_keys: list[str] = field(default_factory=list)
-    trusted_peers: list[str] = field(default_factory=list)
-    banned_peers: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if not self.data_dir:

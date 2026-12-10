@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.98 · 2026-12-11
+**Plan version:** 1.99 · 2026-12-11
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -293,6 +293,7 @@ the updated KV. The demo imitation stays only in `demo` and is never disguised a
 | ERR-04 | P2 | ✅ Operational errors from a real `~/.torrai`: 76 repeats of "R1: у слоя нет SHA-256…" in events (Dec 3–6; manifests carry hashes now, but the mechanism is alive) — the periodic `heal_incomplete` cycle logged every SHA-less layer skip on every pass in `download_from_webseeds`/`download_from_dht`/`fetch_layer`/`_replicate_layer`: a single `ApplicationService._log_once` helper (keyed deduplication with a 600 s window, the ERR-03 mechanism) for all R1 sites; regression tests (repeated heal passes over an SHA-less layer produce one log line; `_replicate_layer` likewise) — all green, full suite 298 tests | `app/service.py`, `tests/` |
 | ERR-05 | P2 | ✅ Root cause of the ERR-03 replication 404s: `Orchestrator.observe()` unioned a peer's layers forever — a layer its owner dropped stayed "available" in session telemetry and kept being selected for replication (404). A probe snapshot is the node's authoritative full layer list: for `source="probe"` a non-empty list now replaces telemetry instead of unioning; per-release DHT/LAN advertisements keep the union; regression test (a probe without the layer removes it, a DHT advertisement does not wipe other layers) — green, full suite 299 tests | `inference/orchestrator.py`, `tests/` |
 | ERR-06 | P2 | ✅ Dead import-wizard control: the wizard's `allow_partial` checkbox never reached the workers — `_ImportUrlWorker`, `_LocalImportWorker` and the URL dialog's background path hardcoded `allow_partial=True`, and the wizard preset was not carried into `ImportModelUrlDialog`; unchecking it was silently ignored (violates the DoD "no dead controls"). Workers now read `options["allow_partial"]` (default True for the standalone URL dialog, TEST-11), and the URL dialog's `_options()` propagates the preset value; regression tests (both workers with False/default, preset in `_options`) — all green, full suite 302 tests | `ui/dialogs.py`, `tests/` |
+| ERR-07 | P2 | ✅ Dead settings (audit of all 128 `Settings` fields): `refresh_hz`, `trusted_peers`, `banned_peers` are read nowhere (no logic, UI, or tests) — removed from `Settings`; along the way `SettingsStore.load` is hardened — unknown keys from older JSON are filtered out instead of failing into a silent all-defaults rollback (`Settings(**json)` TypeError): removing/renaming fields no longer discards user settings; regression tests (load with extra keys preserves values, dead fields gone) — all green, full suite 305 tests | `core/models.py`, `app/settings_store.py`, `tests/` |
 | BETA-01 | P2 | ✅ Beta 0.3.0: model catalog with direct links (`docs/MODELS.ru.md`/`MODELS.en.md`, links HEAD-verified), a plain-language "download a piece, not the whole model" pitch in README/index and proof on SmolLM2 (48 MB prefix locally + 23 blocks on a separate node process = identical text), qwen2 support (arch-prefixed metadata, NeoX RoPE, q/k/v bias; `_read_value` 100k-cap fix for >100k vocabularies), the 0.3.0 minor release cut (tag `v0.3.0`) + installer rebuild with install-launch verification (window title "TorrAi 0.3.0"; the very first launch right after install once hit an AV-scan DLL race — a relaunch of the same copy is clean) | `docs/`, `inference/gguf.py`, `storage/cache.py`, `README.md`, `tools/release.py` |
 
 ---
@@ -623,5 +624,6 @@ file and a URL on a real model.
 | 1.96 | 2026-12-11 | Release 0.4.1: `tools/release.py patch` (ERR-01…ERR-05), tag `v0.4.1`, installer rebuilt and install-launch-uninstall verified (title "TorrAi 0.4.1") |
 | 1.97 | 2026-12-11 | ERR-06 ✅: the import wizard's allow_partial checkbox now works on every path (file/URL/background) instead of a hardcoded True |
 | 1.98 | 2026-12-11 | TEST-13 ✅: node RPC verified over a non-loopback LAN IP (probe+fetch bypassing 127.0.0.1) |
+| 1.99 | 2026-12-11 | ERR-07 ✅: dead refresh_hz/trusted_peers/banned_peers settings removed; SettingsStore filters unknown keys instead of rolling back to all-defaults |
 | 1.82 | 2026-12-10 | TEST-10 ✅: sparse piece proven for SmolLM2-360M and Qwen2.5-1.5B (cross-process, text matched local) |
 | 1.83 | 2026-12-10 | TEST-11 ✅: space limit works for local files too (sparse); wizard/URL workers pass `allow_partial` |

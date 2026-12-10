@@ -22,6 +22,12 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Fixed
 
+- Dead settings removed and settings loading hardened (ERR-07): an audit of
+  all 128 `Settings` fields found `refresh_hz`, `trusted_peers` and
+  `banned_peers` read nowhere (no logic, UI, or tests) — removed.
+  `SettingsStore.load` now filters unknown keys from older JSON instead of
+  failing into a silent all-defaults rollback, so removing or renaming a
+  field can no longer discard the user's settings.
 - The import wizard's "allow partial model" checkbox now takes effect
   (ERR-06): `_ImportUrlWorker`, `_LocalImportWorker` and the URL dialog's
   background path hardcoded `allow_partial=True`, and the wizard preset
