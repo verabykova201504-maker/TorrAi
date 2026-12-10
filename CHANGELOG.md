@@ -14,6 +14,10 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Sparse piece mode proven for the rest of the catalog (TEST-10):
+  SmolLM2-360M (89 MiB kept of 369 MiB) and Qwen2.5-1.5B (449 MiB kept of
+  1066 MiB) both generate identically to their full local runs with the
+  remaining blocks served by a separate node process; catalog rows updated.
 - Sparse partial import by tensor ranges (TEST-09): a size-limited URL
   import now keeps header + embedding/output/output_norm + whole block
   groups within the limit as a sparse file (holes where the rest will be
