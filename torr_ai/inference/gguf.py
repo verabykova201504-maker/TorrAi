@@ -72,6 +72,13 @@ class GgufTensor:
         return result
 
 
+# PERF-03: распарсенный заголовок (метаданные + индекс тензоров) кэшируется
+# по (путь, mtime_ns, size): токенизатор, ядро и бенчмарк больше не парсят
+# ~100k элементов словаря по 2–3 раза на один файл. Словари общие между
+# экземплярами — вызывающие не должны их мутировать (только чтение).
+_METADATA_CACHE: dict[str, tuple[int, int, dict[str, object], dict[str, GgufTensor], int]] = {}
+_METADATA_CACHE_LIMIT = 8
+
 EMBEDDING_TENSOR_NAMES = ("token_embd.weight", "tok_embeddings.weight", "embeddings.weight")
 OUTPUT_TENSOR_NAMES = ("output.weight", "lm_head.weight")
 
@@ -94,6 +101,16 @@ class GgufFile:
         self.tensors: dict[str, GgufTensor] = {}
         self._mm = None
         self._mm_handle = None
+        _stat = self.path.stat()
+        _cache_key = str(self.path.resolve())
+        _cached = _METADATA_CACHE.get(_cache_key)
+        if (
+            _cached is not None
+            and _cached[0] == _stat.st_mtime_ns
+            and _cached[1] == _stat.st_size
+        ):
+            self.metadata, self.tensors, self.data_offset = _cached[2], _cached[3], _cached[4]
+            return
         with open(self.path, "rb") as fh:
             if fh.read(4) != b"GGUF":
                 raise ValueError("не GGUF файл")
@@ -116,6 +133,15 @@ class GgufFile:
             self.data_offset = gguf_data_offset(fh.tell())
             for name, dims, dtype, offset in raw_tensors:
                 self.tensors[name] = GgufTensor(name, dims, dtype, offset)
+        if len(_METADATA_CACHE) >= _METADATA_CACHE_LIMIT:
+            _METADATA_CACHE.pop(next(iter(_METADATA_CACHE)))
+        _METADATA_CACHE[_cache_key] = (
+            _stat.st_mtime_ns,
+            _stat.st_size,
+            self.metadata,
+            self.tensors,
+            self.data_offset,
+        )
 
     def _find_tensor(self, names: tuple[str, ...]) -> str | None:
         return next((name for name in names if name in self.tensors), None)

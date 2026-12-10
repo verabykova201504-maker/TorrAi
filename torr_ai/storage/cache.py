@@ -127,7 +127,16 @@ def _read_value(fh, value_type: int, depth: int = 0):
         return fh.read(size).decode("utf-8", "replace")
     if value_type == 9 and depth < 3:
         elem_type, count = struct.unpack("<IQ", fh.read(12))
-        return [_read_value(fh, elem_type, depth + 1) for _ in range(min(count, 100_000))]
+        take = min(count, 100_000)
+        # PERF-03: числовые массивы (scores, token_type) читаем одним блоком,
+        # а не по элементу — на словарях в 50k+ токенов это ~0.5 c на заголовок.
+        bulk_fmt = {4: "I", 5: "i", 6: "f"}.get(elem_type)
+        if bulk_fmt is not None:
+            raw = fh.read(take * struct.calcsize("<" + bulk_fmt))
+            if len(raw) < take * struct.calcsize("<" + bulk_fmt):
+                raise ValueError("неожиданный конец GGUF при чтении массива")
+            return list(struct.unpack(f"<{take}{bulk_fmt}", raw))
+        return [_read_value(fh, elem_type, depth + 1) for _ in range(take)]
     raise ValueError(f"неизвестный тип GGUF {value_type}")
 
 

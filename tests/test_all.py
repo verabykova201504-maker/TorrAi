@@ -7216,6 +7216,22 @@ class GgufKernelFallbackTests(unittest.TestCase):
                 gguf.close()
             self.assertEqual(gguf._tensor_cache_elems, 0)
 
+    def test_metadata_cache_shared_and_invalidated_on_rewrite(self) -> None:
+        """PERF-03: заголовок парсится один раз; перезапись файла инвалидирует кэш."""
+        from torr_ai.inference.gguf import GgufFile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "tiny.gguf"
+            write_tiny_gguf(path)
+            first = GgufFile(path)
+            second = GgufFile(path)
+            self.assertIs(first.metadata, second.metadata)
+            self.assertIs(first.tensors, second.tensors)
+            write_tiny_gguf(path, {"llama.attention.head_count": 7})
+            third = GgufFile(path)
+            self.assertIsNot(third.metadata, first.metadata)
+            self.assertEqual(third.metadata.get("llama.attention.head_count"), 7)
+
     def test_unsupported_tensor_type_raises(self) -> None:
         from torr_ai.inference.gguf import GgufFile, UnsupportedTensorType
 

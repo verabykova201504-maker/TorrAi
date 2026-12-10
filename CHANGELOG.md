@@ -18,6 +18,12 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- GGUF header parsed once per process (PERF-03): `GgufFile` caches parsed
+  metadata/tensor index by (path, mtime_ns, size), and numeric metadata
+  arrays are bulk-read. Tokenizer + kernel + benchmark previously re-parsed
+  ~100k header elements 2–3 times per process; a repeat in-process SmolLM2
+  benchmark call drops 4.80 s → 4.09 s (single-shot CLI timings are within
+  run-to-run noise, tokens unchanged).
 - Process simulation on Linux CI (OPS-11): the `Process simulation` step
   (`tests/simulate_process.py`, all 10 flows) now runs on `ubuntu-latest`
   too — verified `completed/success` via the jobs API. No Windows-only
