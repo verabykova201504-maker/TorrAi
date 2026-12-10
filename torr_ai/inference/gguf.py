@@ -12,6 +12,8 @@ import math
 import mmap
 import re
 import struct
+import threading
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -78,6 +80,15 @@ class GgufFile:
     """Reads GGUF v3 header and individual tensors without loading the whole file."""
 
     def __init__(self, path: str | Path) -> None:
+        # PERF-01: LRU-кэш деквантованных тензоров. Без него каждый токен
+        # заново деквантизовал все веса слоя; с кэшем повторные токены платят
+        # только matvec. Лимит — в элементах float32: 256M ≈ 1 ГБ худшего
+        # случая; модели меньше лимита кэшируются целиком (циклический доступ
+        # по слоям при меньшем рабочем множестве даёт нулевой hit-rate LRU).
+        self._tensor_cache: OrderedDict[str, object] = OrderedDict()
+        self._tensor_cache_elems = 0
+        self._cache_max_elems = 256_000_000
+        self._cache_lock = threading.Lock()
         self.path = Path(path)
         self.metadata: dict[str, object] = {}
         self.tensors: dict[str, GgufTensor] = {}
@@ -187,16 +198,29 @@ class GgufFile:
     def close(self) -> None:
         # Постоянных хэндлов нет (mmap открывается per-call) — метод для
         # совместимости с владельцами ядра (register/ensure закрывают старое).
+        with self._cache_lock:
+            self._tensor_cache.clear()
+            self._tensor_cache_elems = 0
         self._mm = None
         self._mm_handle = None
 
     def tensor(self, name: str):
-        """Return one tensor as float32 ndarray; never materializes the whole model."""
+        """Return one tensor as float32 ndarray; never materializes the whole model.
+
+        PERF-01: деквантованный результат кэшируется (LRU, лимит
+        ``_cache_max_elems``) и возвращается как есть — вызывающие не должны
+        менять массив на месте (ядро только читает веса).
+        """
         if np is None:
             raise RuntimeError("для GGUF-вычислений нужен numpy")
         info = self.tensors.get(name)
         if info is None:
             raise KeyError(name)
+        with self._cache_lock:
+            cached = self._tensor_cache.get(name)
+            if cached is not None:
+                self._tensor_cache.move_to_end(name)
+                return cached
         if info.dtype in BLOCK_BYTES:
             blocks = (info.count + BLOCK_WEIGHTS - 1) // BLOCK_WEIGHTS
             size = blocks * BLOCK_BYTES[info.dtype]
@@ -226,7 +250,18 @@ class GgufFile:
         # идут в порядке ne0-контигуации: reshape обязан быть FORTRAN-order,
         # иначе неквадратные тензоры (embedding/output, FFN) читаются неверно
         # (DIST-07: сверено с llama.cpp b12977 на настоящем GGUF-layout).
-        return np.array(values, dtype=np.float32, copy=True).reshape(info.dims, order="F")
+        result = np.array(values, dtype=np.float32, copy=True).reshape(info.dims, order="F")
+        with self._cache_lock:
+            if result.size <= self._cache_max_elems:
+                while (
+                    self._tensor_cache_elems + result.size > self._cache_max_elems
+                    and self._tensor_cache
+                ):
+                    _old_name, old = self._tensor_cache.popitem(last=False)
+                    self._tensor_cache_elems -= old.size  # type: ignore[attr-defined]
+                self._tensor_cache[name] = result
+                self._tensor_cache_elems += result.size
+        return result
 
     @staticmethod
     def _dequant_blocks(raw: bytes, dtype: int, count: int):

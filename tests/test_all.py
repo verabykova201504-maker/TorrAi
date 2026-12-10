@@ -7097,6 +7097,30 @@ class GgufKernelFallbackTests(unittest.TestCase):
                 gguf.close()
                 gguf.close()
 
+    def test_tensor_cache_lru_and_eviction(self) -> None:
+        """PERF-01: повторный tensor() отдаёт кэшированный массив, LRU вытесняет."""
+        from torr_ai.inference.gguf import GgufFile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "tiny.gguf"
+            write_tiny_gguf(path)
+            gguf = GgufFile(path)
+            try:
+                first = gguf.tensor("blk.0.attn_q.weight")
+                second = gguf.tensor("blk.0.attn_q.weight")
+                self.assertIs(first, second)
+                # Лимит в один тензор: следующий вытесняет предыдущий.
+                gguf._cache_max_elems = first.size
+                other_first = gguf.tensor("blk.0.attn_k.weight")
+                other_second = gguf.tensor("blk.0.attn_k.weight")
+                self.assertIs(other_first, other_second)
+                reloaded = gguf.tensor("blk.0.attn_q.weight")
+                self.assertIsNot(reloaded, first)
+                self.assertTrue(bool((reloaded == first).all()))
+            finally:
+                gguf.close()
+            self.assertEqual(gguf._tensor_cache_elems, 0)
+
     def test_unsupported_tensor_type_raises(self) -> None:
         from torr_ai.inference.gguf import GgufFile, UnsupportedTensorType
 

@@ -14,6 +14,12 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Dequantized-tensor cache (PERF-01): `GgufFile.tensor()` caches dequantized
+  arrays in an LRU capped at 256M float32 elements (~1 GB worst case), so
+  repeated tokens pay only matvec instead of re-dequantizing every weight.
+  SmolLM2-135M prefill+4 tokens: 24.9 s → 4.3 s on the dev machine, identical
+  tokens. A smaller cap (64M) measured only ~5% — cyclic per-layer access
+  thrashes an undersized LRU.
 - Two-node E2E on Linux CI (OPS-09): the `Two-node E2E simulation` step now
   runs on `ubuntu-latest` too (green on run `ceba2b9`, both OSes). OPS-05 is
   closed: real-data verification is complete (SmolLM2 vs llama.cpp b12977,
