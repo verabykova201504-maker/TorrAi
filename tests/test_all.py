@@ -8311,6 +8311,31 @@ class OpenApiSchemaTests(unittest.TestCase):
                 service.shutdown()
 
 
+class GpuOffloadAndAttachmentLimitTests(unittest.TestCase):
+    """INFER-08/09: GPU-offload аргументы llama-server и лимит вложений."""
+
+    def test_llama_server_args_include_gpu_offload(self) -> None:
+        from torr_ai.core.autoconfig import llama_server_args
+
+        settings = Settings(gpu_layers=12, gpu_device=1, vram_budget_gb=8.0, tensor_split="0.6,0.4")
+        args = llama_server_args(settings, base="-c 4096").split()
+        self.assertIn("-ngl", args)
+        self.assertEqual(args[args.index("-ngl") + 1], "12")
+        self.assertIn("--main-gpu", args)
+        self.assertIn("--tensor-split", args)
+        self.assertIn("0.6,0.4", args)
+
+    def test_attachment_size_limit_enforced(self) -> None:
+        from torr_ai.core.multimodal import load_attachment
+
+        with tempfile.TemporaryDirectory() as tmp:
+            big = Path(tmp) / "big.png"
+            big.write_bytes(b"x" * 2048)
+            with self.assertRaises(ValueError):
+                load_attachment(big, max_bytes=1024)
+            self.assertEqual(load_attachment(big, max_bytes=4096).size, 2048)
+
+
 if __name__ == "__main__":
     unittest.main()
 

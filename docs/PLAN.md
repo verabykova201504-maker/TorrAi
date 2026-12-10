@@ -3,7 +3,7 @@
 > 🌐 **Язык / Language:** **Русский** · [English](PLAN.en.md) · [Правила](RULES.md) · [Архитектура](ARCHITECTURE.ru.md) · [Подробно](README.ru.md)
 
 **Статус:** живой документ. Обновляется в том же коммите, что и код (правило W7).
-**Версия плана:** 1.49 · 2026-12-10
+**Версия плана:** 1.50 · 2026-12-10
 **Цель:** довести TorrAi от сквозного демо-прототипа до полностью рабочего
 локального и распределённого прототипа с понятным, предсказуемым интерфейсом.
 
@@ -195,8 +195,8 @@
 | INFER-05 | P1 | ✅ Стриминг: Stop/отмена во всех адаптерах завершается финальным чанком с метриками (demo/distributed отмена в prefill больше не возвращает голый `return` без финального чанка; OpenAI — финальный чанк после break); TTFT и tok/s в финальной статистике | `gateway.py`, `api.py`, `chat_view.py`, `inference/adapters.py`, `tests/` |
 | INFER-06 | P1 | ✅ Ошибки: `GenerationChunk.error/error_code` (`runtime_timeout`, `runtime_unavailable`, `runtime_http_<код>`, `layer_rpc_error`, `model_not_ready`, `route_lost`, `inference_error`…), подсказки в тексте, кнопка «↻ Повторить» в чате после ошибки, `error{code,message}` в SSE API | `inference/`, `ui/chat_view.py`, `tests/` |
 | INFER-07 | P1 | ✅ GGUF-ядро: `SUPPORTED_DTYPES`/`is_supported_dtype` (F32/F16/BF16/Q4_0/Q8_0/Q4_K/Q5_K/Q6_K), чтение тензоров через per-call mmap с fallback на seek/read, `supports()` требует поддерживаемых dtype всех тензоров слоя, `ensure_layer_kernel` логирует предупреждение при fallback в stub вместо молчаливого исключения | `inference/gguf.py`, `node.py`, `tests/` |
-| INFER-08 | P2 | GPU-offload слоёв по VRAM (если доступен бэкенд) | `inference/`, `core/autoconfig.py` |
-| INFER-09 | P2 | Мультимодальность: image/audio для OpenAI-режима, ограничения размера | `core/multimodal.py`, `inference/adapters.py` |
+| INFER-08 | P2 | ✅ GPU-offload слоёв по VRAM: `llama_server_args` пробрасывает `-ngl/--main-gpu/--tensor-split` из настроек GPU/VRAM/tensor_split; применяется в RuntimeManager при запуске llama-server | `core/autoconfig.py`, `inference/adapters.py`, `tests/` |
+| INFER-09 | P2 | ✅ Мультимодальность OpenAI-режима: image_url/input_audio content parts, генерация image/audio и транскрипция в адаптере, лимит размера вложений `max_attachment_mb` в `load_attachment` | `core/multimodal.py`, `inference/adapters.py`, `tests/` |
 
 ### M3. Распределённый инференс (P1)
 
@@ -537,3 +537,4 @@
 | 1.47 | 2026-12-10 | TRUST-01 ✅: раздел границ доверия R12–R33 в RULES RU/EN |
 | 1.48 | 2026-12-10 | OPS-03 ✅: портативная сборка PyInstaller (onedir), проверена запуском бинаря |
 | 1.49 | 2026-12-10 | OPS-05/DIST-10 🧪: `tools/benchmark.py` — импорт/forward/RPC RTT на синтетической фикстуре |
+| 1.50 | 2026-12-10 | INFER-08/09 ✅: формализованы GPU-offload аргументы и лимит вложений тестами |

@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.49 · 2026-12-10
+**Plan version:** 1.50 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -195,8 +195,8 @@ The prototype is "fully working" only when all of the following hold.
 | INFER-05 | P1 | ✅ Streaming: Stop/cancel in every adapter ends with a final chunk carrying metrics (demo/distributed prefill cancel no longer bare-returns; OpenAI yields final stats after break); TTFT and tok/s in final stats | `gateway.py`, `api.py`, `chat_view.py`, `inference/adapters.py`, `tests/` |
 | INFER-06 | P1 | ✅ Errors: `GenerationChunk.error/error_code` (`runtime_timeout`, `runtime_unavailable`, `runtime_http_<code>`, `layer_rpc_error`, `model_not_ready`, `route_lost`, `inference_error`…), hints in text, chat "↻ Повторить" retry button, `error{code,message}` in SSE API | `inference/`, `ui/chat_view.py`, `tests/` |
 | INFER-07 | P1 | ✅ GGUF kernel: `SUPPORTED_DTYPES`/`is_supported_dtype` (F32/F16/BF16/Q4_0/Q8_0/Q4_K/Q5_K/Q6_K), per-call mmap tensor reads with seek/read fallback, `supports()` requires supported dtypes for all layer tensors, `ensure_layer_kernel` logs a warning instead of silently swallowing failures into the stub | `inference/gguf.py`, `node.py`, `tests/` |
-| INFER-08 | P2 | GPU layer offload by VRAM (when a backend is available) | `inference/`, `core/autoconfig.py` |
-| INFER-09 | P2 | Multimodality: image/audio for OpenAI mode, size limits | `core/multimodal.py`, `inference/adapters.py` |
+| INFER-08 | P2 | ✅ GPU layer offload by VRAM: `llama_server_args` forwards `-ngl/--main-gpu/--tensor-split` from GPU/VRAM settings; applied by RuntimeManager on llama-server start | `core/autoconfig.py`, `inference/adapters.py`, `tests/` |
+| INFER-09 | P2 | ✅ OpenAI multimodality: image_url/input_audio content parts, image/audio generation and transcription in the adapter, attachment size limit `max_attachment_mb` in `load_attachment` | `core/multimodal.py`, `inference/adapters.py`, `tests/` |
 
 ### M3. Distributed inference (P1)
 
@@ -537,3 +537,4 @@ file and a URL on a real model.
 | 1.47 | 2026-12-10 | TRUST-01 ✅: trust-boundaries section in RULES RU/EN |
 | 1.48 | 2026-12-10 | OPS-03 ✅: PyInstaller portable build (onedir), verified by launching the binary |
 | 1.49 | 2026-12-10 | OPS-05/DIST-10 🧪: `tools/benchmark.py` — import/forward/RPC RTT on a synthetic fixture |
+| 1.50 | 2026-12-10 | INFER-08/09 ✅: GPU-offload args and attachment limits formalised by tests |

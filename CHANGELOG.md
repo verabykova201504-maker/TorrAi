@@ -14,6 +14,8 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- GPU offload and attachment limits (INFER-08/09): llama-server GPU args from
+  settings and enforced OpenAI attachment size limits, covered by tests.
 - Local benchmarks (OPS-05/DIST-10 🧪): `tools/benchmark.py` measures import,
   kernel forward and RPC RTT on the synthetic fixture (machine-dependent).
 - Portable Windows build (OPS-03): PyInstaller onedir spec/script
