@@ -54,7 +54,17 @@ jobs:
       - name: Check for undefined names (F821)
         run: python -m flake8 --select=F821 torr_ai tests
       - name: Unit tests
-        run: python -m unittest discover -s tests
+        shell: bash
+        run: |
+          set -o pipefail
+          python -m unittest discover -s tests 2>&1 | tee unittest.log
+      - name: Upload test logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unittest-${{ matrix.os }}
+          path: unittest.log
+          if-no-files-found: ignore
       - name: UI smoke test
         run: python tests/smoke_ui.py
       - name: Process simulation

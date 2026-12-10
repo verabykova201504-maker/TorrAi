@@ -5,6 +5,11 @@ from PySide6.QtGui import QAction, QFontMetrics, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QDockWidget,
     QLabel,
+    QApplication,
+    QComboBox,
+    QFileDialog,
+    QHBoxLayout,
+    QLineEdit,
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
@@ -12,9 +17,13 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QTabWidget,
     QToolBar,
+    QVBoxLayout,
+    QWidget,
 )
 
 from .. import __version__
+from pathlib import Path
+
 from . import i18n
 from .chat_view import ChatView
 from .orchestrator_view import OrchestratorView
@@ -98,9 +107,39 @@ class MainWindow(QMainWindow):
         self.log_view.setReadOnly(True)
         self.log_view.setMinimumHeight(70)
         self.log_view.setMaximumHeight(160)
+        # UI-13: фильтр по уровню/тексту, копирование, сохранение лога в файл.
+        log_panel = QWidget()
+        log_layout = QVBoxLayout(log_panel)
+        log_layout.setContentsMargins(4, 4, 4, 4)
+        log_controls = QHBoxLayout()
+        self.log_level_combo = QComboBox()
+        self.log_level_combo.addItem(i18n.t("log.filter_level"), "all")
+        self.log_level_combo.addItem(i18n.t("log.level_error"), "error")
+        self.log_level_combo.addItem(i18n.t("log.level_warn"), "warn")
+        self.log_level_combo.currentIndexChanged.connect(lambda _i: self._refilter_log())
+        log_controls.addWidget(self.log_level_combo)
+        self.log_search = QLineEdit()
+        self.log_search.setPlaceholderText(i18n.t("a11y.search"))
+        self.log_search.textChanged.connect(lambda _t: self._refilter_log())
+        log_controls.addWidget(self.log_search, 1)
+        btn_log_copy = QPushButton(i18n.t("log.copy"))
+        self._btn_log_copy = btn_log_copy
+        btn_log_copy.setMaximumWidth(110)
+        btn_log_copy.clicked.connect(
+            lambda: QApplication.clipboard().setText(self.log_view.toPlainText())  # type: ignore[union-attr]
+        )
+        log_controls.addWidget(btn_log_copy)
+        btn_log_save = QPushButton(i18n.t("log.save"))
+        self._btn_log_save = btn_log_save
+        btn_log_save.setMaximumWidth(110)
+        btn_log_save.clicked.connect(self._save_log_file)
+        log_controls.addWidget(btn_log_save)
+        log_layout.addLayout(log_controls)
+        log_layout.addWidget(self.log_view, 1)
+        self._log_lines: list[str] = []
         dock = QDockWidget(i18n.t("dock.log"), self)
         self._dock = dock
-        dock.setWidget(self.log_view)
+        dock.setWidget(log_panel)
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, dock)
 
         self.log_bridge = LogBridge()
@@ -137,6 +176,11 @@ class MainWindow(QMainWindow):
         ):
             action.setText(i18n.t(key))
         self._dock.setWindowTitle(i18n.t("dock.log"))
+        self._btn_log_copy.setText(i18n.t("log.copy"))
+        self._btn_log_save.setText(i18n.t("log.save"))
+        self.log_level_combo.setItemText(0, i18n.t("log.filter_level"))
+        self.log_level_combo.setItemText(1, i18n.t("log.level_error"))
+        self.log_level_combo.setItemText(2, i18n.t("log.level_warn"))
         self._update_error_badge()
         self._tick()
 
@@ -228,8 +272,47 @@ class MainWindow(QMainWindow):
             self.chat.reload_models()
         self.tabs.setCurrentWidget(self.chat)
 
+    @staticmethod
+    def _log_level(text: str) -> str:
+        lowered = text.lower()
+        if "ошибк" in lowered or "error" in lowered or "failed" in lowered or "traceback" in lowered:
+            return "error"
+        if "предупрежд" in lowered or "warning" in lowered or "warn" in lowered:
+            return "warn"
+        return "info"
+
+    def _log_matches(self, text: str) -> bool:
+        level = str(self.log_level_combo.currentData() or "all")
+        if level == "error" and self._log_level(text) != "error":
+            return False
+        if level == "warn" and self._log_level(text) not in ("warn", "error"):
+            return False
+        needle = self.log_search.text().strip().lower()
+        return not needle or needle in text.lower()
+
+    def _refilter_log(self) -> None:
+        self.log_view.clear()
+        for line in self._log_lines:
+            if self._log_matches(line):
+                self.log_view.appendPlainText(line)
+
+    def _save_log_file(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(
+            self, i18n.t("log.save"), "torrai-log.txt", "Text (*.txt)"
+        )
+        if not path:
+            return
+        try:
+            Path(path).write_text(self.log_view.toPlainText(), encoding="utf-8")
+        except OSError as exc:
+            self.notify_error(i18n.t("log.save"), str(exc))
+
     def _on_log(self, text: str) -> None:
-        self.log_view.appendPlainText(text)
+        self._log_lines.append(text)
+        if len(self._log_lines) > 5000:
+            self._log_lines = self._log_lines[-5000:]
+        if self._log_matches(text):
+            self.log_view.appendPlainText(text)
         self.statusBar().showMessage(text[:120], 4000)
         lowered = text.lower()
         if "ошибк" in lowered or "error" in lowered or "failed" in lowered:

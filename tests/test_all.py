@@ -8134,6 +8134,50 @@ class ImportRecommendationTests(unittest.TestCase):
         self.assertEqual(import_recommendations(0)["piece_mb"], 1)
 
 
+class LogFilterAndCsvTests(unittest.TestCase):
+    """UI-13/UI-12: уровни лога и CSV-экспорт статистики."""
+
+    def test_log_level_classification(self) -> None:
+        from torr_ai.ui.main_window import MainWindow
+
+        self.assertEqual(MainWindow._log_level("ошибка загрузки"), "error")
+        self.assertEqual(MainWindow._log_level("HTTP Error 500"), "error")
+        self.assertEqual(MainWindow._log_level("warning: low disk"), "warn")
+        self.assertEqual(MainWindow._log_level("предупреждение: квота"), "warn")
+        self.assertEqual(MainWindow._log_level("релиз добавлен"), "info")
+
+    def test_stats_csv_text(self) -> None:
+        import csv
+        import io
+        import os
+        from types import SimpleNamespace
+
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+
+        _app = QApplication.instance() or QApplication([])
+        from torr_ai.ui.statistics_view import StatisticsView
+
+        service = SimpleNamespace(
+            entries=[
+                SimpleNamespace(
+                    manifest=SimpleNamespace(name="Tiny, Model"),
+                    downloaded=1024,
+                    uploaded=512,
+                    ratio=0.5,
+                    dl_speed=100,
+                    ul_speed=50,
+                )
+            ]
+        )
+        view = StatisticsView(service)
+        rows = list(csv.reader(io.StringIO(view.export_csv_text())))
+        self.assertEqual(len(rows[0]), 5)
+        self.assertEqual(rows[1][0], "Tiny, Model")
+        self.assertEqual(rows[1][1], "1024")
+        self.assertEqual(rows[1][3], "0.50")
+
+
 if __name__ == "__main__":
     unittest.main()
 

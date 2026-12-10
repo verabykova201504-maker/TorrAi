@@ -57,6 +57,10 @@ class StatisticsView(QWidget):
         blayout.addWidget(self.bar)
         layout.addWidget(box)
         layout.addWidget(self.table, 1)
+        # UI-12: экспорт статистики в CSV.
+        self.btn_export_csv = QPushButton(i18n.t("stats.export_csv"))
+        self.btn_export_csv.clicked.connect(self._export_csv)
+        layout.addWidget(self.btn_export_csv)
         set_accessible(self.table, "a11y.stats_table")
         i18n.subscribe(self._retranslate)
 
@@ -70,8 +74,50 @@ class StatisticsView(QWidget):
             i18n.t("stats.col.speed"),
         ]
 
+    def _export_csv(self) -> None:
+        from PySide6.QtWidgets import QFileDialog
+
+        path, _ = QFileDialog.getSaveFileName(
+            self, i18n.t("stats.export_csv"), "torrai-stats.csv", "CSV (*.csv)"
+        )
+        if not path:
+            return
+        try:
+            from pathlib import Path
+
+            Path(path).write_text(self.export_csv_text(), encoding="utf-8-sig")
+        except OSError as exc:
+            notify = getattr(self.window(), "notify_error", None)
+            if callable(notify):
+                notify(i18n.t("stats.export_csv"), str(exc))
+            return
+        notify = getattr(self.window(), "notify", None)
+        if callable(notify):
+            notify(i18n.t("stats.export_csv"), path, kind="success")
+
+    def export_csv_text(self) -> str:
+        """UI-12: CSV по релизам (те же числа, что в таблице)."""
+        import csv
+        import io
+
+        buffer = io.StringIO()
+        writer = csv.writer(buffer)
+        writer.writerow(self._headers())
+        for entry in self.service.entries:
+            writer.writerow(
+                [
+                    entry.manifest.name,
+                    entry.downloaded,
+                    entry.uploaded,
+                    f"{entry.ratio:.2f}",
+                    f"{entry.dl_speed}/{entry.ul_speed}",
+                ]
+            )
+        return buffer.getvalue()
+
     def _retranslate(self) -> None:
         set_accessible(self.table, "a11y.stats_table")
+        self.btn_export_csv.setText(i18n.t("stats.export_csv"))
         self.table.setHorizontalHeaderLabels(self._headers())
         self._box.setTitle(i18n.t("stats.summary"))
         self.lbl_head.setText(i18n.t("stats.total_head"))

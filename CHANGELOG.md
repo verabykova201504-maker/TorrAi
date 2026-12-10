@@ -14,6 +14,8 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Log tools and stats export (UI-12/13): level/text log filtering with copy
+  and save-to-file, plus per-release statistics CSV export.
 - Unsupported-quant refusal (DIST-09): GGUF imports with Q2_K/Q3_K/IQ tensors
   are rejected with a clear message instead of silently degrading.
 - Import recommendations (MODEL-09): piece size and layer count tiers by model
