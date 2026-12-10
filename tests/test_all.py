@@ -6119,6 +6119,24 @@ class OrchestratorTests(unittest.TestCase):
             self.assertEqual(len(calls), before)
             self.assertFalse(again["fetched"])
 
+    def test_probe_layers_replace_stale_telemetry(self) -> None:
+        """ERR-05: probe-снимок без слоя убирает его; DHT-объявление — нет."""
+        from torr_ai.inference.orchestrator import LayerOrchestrator
+
+        orch = LayerOrchestrator(Settings(mesh_secret="s"))
+        orch.observe(PeerInfo("peer:1", layers=[0, 1, 2], latency_ms=1.0))
+        probed = orch.observe(
+            PeerInfo("peer:1", layers=[0, 1], source="probe", latency_ms=1.0)
+        )
+        self.assertTrue(probed.has_layer(1))
+        self.assertFalse(probed.has_layer(2))
+        # DHT-объявление по одному релизу не затирает слои других релизов.
+        advertised = orch.observe(
+            PeerInfo("peer:1", layers=[5], source="dht", latency_ms=1.0)
+        )
+        self.assertTrue(advertised.has_layer(1))
+        self.assertTrue(advertised.has_layer(5))
+
     def test_missing_layer_blocks_ready(self) -> None:
         from torr_ai.inference.orchestrator import LayerOrchestrator
 

@@ -14,6 +14,13 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Fixed
 
+- Probe snapshots now replace stale layer telemetry (ERR-05):
+  `Orchestrator.observe()` unioned every peer's advertised layers forever,
+  so a layer dropped by its owner stayed "available" for the whole session
+  and kept being selected for replication (the 404s behind ERR-03). A probe
+  (`source="probe"`) is the node's authoritative full layer list, so its
+  non-empty list now replaces telemetry; per-release DHT/LAN advertisements
+  keep the union behaviour.
 - Heal cycles no longer spam the log with R1 SHA-less layer skips (ERR-04):
   `download_from_webseeds`/`download_from_dht`/`fetch_layer`/
   `_replicate_layer` logged "у слоя нет SHA-256…" for every affected layer

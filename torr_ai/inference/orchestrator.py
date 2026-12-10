@@ -181,8 +181,17 @@ class LayerOrchestrator:
                 data = PeerInfo(**peer.__dict__)
                 self._telemetry[key] = data
                 return data
-            # Не затираем известные слои пустым объявлением.
-            if peer.layers or peer.layers_memory:
+            # Не затираем известные слои пустым объявлением. ERR-05: probe —
+            # авторитетный снимок всех релизов узла, его непустой список слоёв
+            # заменяет телеметрию: иначе слой, удалённый владельцем, после
+            # union навсегда оставался доступным и давал вечные 404. DHT/LAN
+            # объявления приходят по одному релизу — для них остаётся union.
+            if peer.source == "probe":
+                if peer.layers:
+                    current.layers = sorted(set(peer.layers))
+                if peer.layers_memory:
+                    current.layers_memory = sorted(set(peer.layers_memory))
+            elif peer.layers or peer.layers_memory:
                 current.layers = sorted(set(peer.layers) | set(current.layers))
                 current.layers_memory = sorted(
                     set(peer.layers_memory) | set(current.layers_memory)
