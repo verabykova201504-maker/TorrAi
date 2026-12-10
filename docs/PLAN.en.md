@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.45 · 2026-12-10
+**Plan version:** 1.46 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -254,7 +254,7 @@ the updated KV. The demo imitation stays only in `demo` and is never disguised a
 | OPS-03 | P2 | Portable build (PyInstaller) and a Windows installer | `tools/`, `docs/` |
 | OPS-04 | P2 | Versioning and release notes | `CHANGELOG.md`, `docs/` |
 | OPS-05 | P2 | Benchmarks for import, download and inference | `tests/`, `docs/` |
-| OPS-06 | P2 | OpenAPI schema for the local API | `inference/api.py`, `docs/` |
+| OPS-06 | P2 | ✅ OpenAPI schema for the local API: `openapi_schema()` (OpenAPI 3.0.3, all /v1/* routes) + `GET /openapi.json` endpoint | `inference/api.py`, `tests/` |
 
 ---
 
@@ -533,3 +533,4 @@ file and a URL on a real model.
 | 1.43 | 2026-12-10 | UI-14 ✅: 520×340 minimum window for narrow/high-DPI screens; CI fully green (run #20) |
 | 1.44 | 2026-12-10 | TRUST-02 ✅: signed credit/reputation export/import with monotonic apply; `TrustExportImportTests` |
 | 1.45 | 2026-12-10 | TRUST-03 ✅: takedown list, license decision log in details; `TakedownTests` |
+| 1.46 | 2026-12-10 | OPS-06 ✅: OpenAPI schema and `/openapi.json` endpoint; `OpenApiSchemaTests` |

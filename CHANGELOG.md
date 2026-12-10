@@ -14,6 +14,8 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- OpenAPI schema (OPS-06): `GET /openapi.json` serves an OpenAPI 3.0 document
+  describing all local API routes.
 - Takedown and license decisions (TRUST-03): a settings takedown list
   (release_id/infohash) blocking publish/seed, and a per-release license
   decision log in the details panel.

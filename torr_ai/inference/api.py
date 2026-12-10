@@ -11,8 +11,94 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable
 
+from .. import __version__
 from ..core.models import ChatMessage, ChatParams, ChatSession, Settings
 from ..core.multimodal import ChatAttachment, parse_content_parts
+
+
+def openapi_schema() -> dict:
+    """OPS-06: OpenAPI 3.0 схема локального API (эндпоинт GET /openapi.json)."""
+    return {
+        "openapi": "3.0.3",
+        "info": {
+            "title": "TorrAi local API",
+            "version": __version__,
+            "description": "OpenAI-compatible local API: models, status, chat completions (SSE), images, audio.",
+        },
+        "paths": {
+            "/v1/models": {
+                "get": {
+                    "summary": "List releases",
+                    "responses": {"200": {"description": "Model list"}},
+                }
+            },
+            "/v1/status": {
+                "get": {
+                    "summary": "Runtime status",
+                    "responses": {"200": {"description": "Status snapshot"}},
+                }
+            },
+            "/v1/orchestrator/state": {
+                "get": {
+                    "summary": "Orchestrator snapshot",
+                    "parameters": [
+                        {
+                            "name": "release_id",
+                            "in": "query",
+                            "schema": {"type": "string"},
+                        }
+                    ],
+                    "responses": {"200": {"description": "Orchestrator state"}},
+                }
+            },
+            "/v1/chat/completions": {
+                "post": {
+                    "summary": "Chat completions (SSE when stream=true)",
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "model": {"type": "string"},
+                                        "messages": {"type": "array", "items": {"type": "object"}},
+                                        "stream": {"type": "boolean", "default": False},
+                                        "temperature": {"type": "number"},
+                                        "top_p": {"type": "number"},
+                                        "max_tokens": {"type": "integer"},
+                                        "seed": {"type": "integer"},
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    "responses": {
+                        "200": {"description": "Completion or SSE stream"},
+                        "404": {"description": "Unknown model"},
+                    },
+                }
+            },
+            "/v1/images/generations": {
+                "post": {
+                    "summary": "Generate image",
+                    "responses": {"200": {"description": "Image data"}},
+                }
+            },
+            "/v1/audio/speech": {
+                "post": {
+                    "summary": "Text to speech",
+                    "responses": {"200": {"description": "Audio bytes"}},
+                }
+            },
+            "/openapi.json": {
+                "get": {
+                    "summary": "This OpenAPI schema",
+                    "responses": {"200": {"description": "OpenAPI document"}},
+                }
+            },
+        },
+    }
 
 
 def make_handler(gateway, entries_provider: Callable[[], list]) -> type[BaseHTTPRequestHandler]:
@@ -188,6 +274,9 @@ def make_handler(gateway, entries_provider: Callable[[], list]) -> type[BaseHTTP
 
         # ---------- GET ----------
         def do_GET(self) -> None:  # noqa: N802
+            if self.path.startswith("/openapi.json"):
+                self._json(openapi_schema())
+                return
             if self.path.startswith("/v1/models"):
                 models = []
                 for entry in entries_provider():

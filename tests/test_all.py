@@ -8269,6 +8269,48 @@ class TakedownTests(unittest.TestCase):
                 service.store.close()
 
 
+class OpenApiSchemaTests(unittest.TestCase):
+    """OPS-06: OpenAPI-схема локального API."""
+
+    def test_schema_shape_and_paths(self) -> None:
+        from torr_ai.inference.api import openapi_schema
+
+        schema = openapi_schema()
+        self.assertEqual(schema["openapi"], "3.0.3")
+        paths = schema["paths"]
+        for path in (
+            "/v1/models",
+            "/v1/status",
+            "/v1/orchestrator/state",
+            "/v1/chat/completions",
+            "/v1/images/generations",
+            "/v1/audio/speech",
+            "/openapi.json",
+        ):
+            self.assertIn(path, paths)
+
+    def test_openapi_endpoint_serves_schema(self) -> None:
+        from torr_ai.inference.api import ApiServer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            service = ApplicationService(data_dir=tmp)
+            try:
+                settings = Settings(api_enabled=True, api_host="127.0.0.1", api_port=0)
+                server = ApiServer(settings, service.gateway, lambda: service.entries)
+                server.start()
+                self.assertIsNotNone(server.server)
+                port = server.server.server_address[1]  # type: ignore[union-attr]
+                with urllib.request.urlopen(
+                    f"http://127.0.0.1:{port}/openapi.json", timeout=5
+                ) as response:
+                    data = json.loads(response.read())
+                self.assertEqual(data["info"]["title"], "TorrAi local API")
+                self.assertIn("/v1/chat/completions", data["paths"])
+            finally:
+                server.stop()
+                service.shutdown()
+
+
 if __name__ == "__main__":
     unittest.main()
 
