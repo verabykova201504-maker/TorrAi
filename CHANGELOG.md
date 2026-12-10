@@ -18,6 +18,11 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Full block offload verified (DIST-13): SmolLM2-135M generation with all
+  30 blocks served over RPC (`benchmark.py --distributed --remote-start 0
+  --remote-count 30`, owner-side session KV, 270 calls) reproduces the local
+  tokens exactly in 12.9 s with zero errors; the coordinator keeps only
+  embedding lookup and the LM head.
 - Web-seed byte ranges by layer offset (TEST-03): `WebSeedClient` now
   requests `[layer.offset, offset+size)` instead of the whole piece span, so
   layers sharing a piece no longer receive each other's bytes and fail hash

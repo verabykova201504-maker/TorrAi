@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.68 · 2026-12-10
+**Plan version:** 1.69 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -218,6 +218,7 @@ the updated KV. The demo imitation stays only in `demo` and is never disguised a
 | DIST-10 | P2 | ✅ Distributed-path benchmark: `tools/benchmark.py` measures forward tokens/s and RPC RTT; a dedicated two-process run `tests/simulate_two_nodes.py` — generation via RPC to the primary node, process kill, stream error, clone-down telemetry → reroute to the backup clone → identical text; unit test `DistributedRerouteTests`. Caveat: two processes on one machine, two physical machines were not tested | `tools/benchmark.py`, `tests/`, `ui/statistics_view.py` |
 | DIST-11 | P2 | ✅ RPC activations at real hidden sizes: `MAX_ACTIVATION_DIM` 256 → 16384 (matching `GGUFLayerKernel.MAX_DIM`), `MAX_FORWARD_BODY` 2 → 16 MB. Before the fix distributed SmolLM2 generation died with "activation must contain 1..256 numbers"; after — the same text " Paris." as local in 4.0 s; validation and wide-RPC tests green. Stateless KV at huge hidden sizes is still bounded by the request body — session KV (DIST-05) is the intended path | `inference/node.py`, `tests/` |
 | DIST-12 | P2 | ✅ Multi-layer RPC range on a real model: SmolLM2-135M with 15 consecutive remote blocks (blk.10–blk.24, owner-side session KV over 135 RPC calls) — text "Paris. Paris is" matched local generation in 8.2 s; manual verification on the downloaded model (no weights in CI, mechanics covered by `DistributedRerouteTests`/DIST-05) | `inference/node.py`, `inference/adapters.py`, `tests/` |
+| DIST-13 | P2 | ✅ Full block offload to the node: SmolLM2-135M with all 30 blocks over RPC (`benchmark.py --distributed --remote-start 0 --remote-count 30`, session KV, 270 calls) — text matched local in 12.9 s, zero errors; the coordinator keeps only embedding/LM-head | `tools/benchmark.py`, `inference/node.py`, `tests/` |
 
 ### M4. Interface and UX (P1)
 
@@ -567,3 +568,4 @@ file and a URL on a real model.
 | 1.66 | 2026-12-10 | PERF-02 ✅: `benchmark.py --distributed` — RPC block range in one command; SmolLM2 15 blocks in 7.9 s, text matched |
 | 1.67 | 2026-12-10 | TEST-03 ✅: web-seed Range by `layer.offset`; two-service web-seed E2E in CI (together with two-services) |
 | 1.68 | 2026-12-10 | Release 0.2.1: `tools/release.py patch` (DIST-12/PERF-02/TEST-03), tag `v0.2.1`, installer rebuilt and install-verified |
+| 1.69 | 2026-12-10 | DIST-13 ✅: full RPC offload of SmolLM2 (all 30 blocks, session KV) — text matched local |
