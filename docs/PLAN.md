@@ -3,7 +3,7 @@
 > 🌐 **Язык / Language:** **Русский** · [English](PLAN.en.md) · [Правила](RULES.md) · [Архитектура](ARCHITECTURE.ru.md) · [Подробно](README.ru.md)
 
 **Статус:** живой документ. Обновляется в том же коммите, что и код (правило W7).
-**Версия плана:** 1.59 · 2026-12-10
+**Версия плана:** 1.60 · 2026-12-10
 **Цель:** довести TorrAi от сквозного демо-прототипа до полностью рабочего
 локального и распределённого прототипа с понятным, предсказуемым интерфейсом.
 
@@ -252,7 +252,7 @@
 | OPS-01 | P1 | ✅ GitHub Actions (`.github/workflows/ci.yml`, заменил docs-only): jobs docs + test на Windows и Ubuntu — install, compileall, mojibake, F821, unit, UI smoke, simulation | `.github/workflows/` |
 | OPS-02 | P1 | ✅ Обязательные `compileall` и `python tools/check_mojibake.py` (+ flake8 F821 на неопределённые имена) в CI и локально | CI/`tools/check_mojibake.py` |
 | OPS-03 | P2 | ✅ Портативная сборка: `tools/build_portable.spec` + `tools/build_portable.ps1` (PyInstaller onedir, windowed, иконка `tools/torrai.ico`), проверена реальным запуском `dist/TorrAi/TorrAi.exe`; установщик Inno — отдельная задача при необходимости | `tools/`, `docs/` |
-| OPS-04 | P2 | Версионирование и релизные заметки | `CHANGELOG.md`, `docs/` |
+| OPS-04 | P2 | ✅ Версионирование и релизные заметки: единый источник версии в `torr_ai/__init__.py` + `MyAppVersion` в installer синхронизируются `tools/release.py` (patch/minor/major/cut, `--dry-run`); история нарезана как `[0.1.0] - 2026-12-10` в `CHANGELOG.md` (существующий тег `v0.1.0` на начальном коммите не двигался); тесты `ReleaseScriptTests` | `CHANGELOG.md`, `docs/`, `tools/release.py` |
 | OPS-05 | P2 | ✅ Бенчмарки: `tools/benchmark.py` — синтетика (импорт, forward, RPC RTT) и real-режим `--model PATH.gguf` (жадная генерация на настоящей модели); проверено на SmolLM2-135M-Instruct Q4_K_M: токены совпали с llama.cpp b12977, ~0.35 tok/s генерации на машине разработчика (Python-ядро кэширует деквантованные тензоры — PERF-01); цифры зависят от машины. Статус повышен с 🧪 до ✅: проверка на реальных данных выполнена (SmolLM2 сверен с llama.cpp b12977, двухпроцессный E2E зелён в CI на Windows и Linux) — машинная зависимость цифр это свойство бенчмарков, а не непроверенность | `tools/benchmark.py`, `docs/` |
 | OPS-06 | P2 | ✅ OpenAPI-схема локального API: `openapi_schema()` (OpenAPI 3.0.3, все маршруты /v1/*) + эндпоинт `GET /openapi.json` | `inference/api.py`, `tests/` |
 | OPS-07 | P2 | ✅ Установщик Windows: `tools/installer.iss` + `tools/build_installer.ps1` (Inno Setup 6, EN/RU, ярлыки), проверен реальной компиляцией в `dist/TorrAi-Setup.exe` (~46 МБ) | `tools/` |
@@ -552,3 +552,4 @@
 | 1.57 | 2026-12-10 | OPS-08 ✅: `simulate_two_nodes.py` добавлен шагом в CI (Windows), сценарий зелён локально |
 | 1.58 | 2026-12-10 | OPS-09 ✅: двухпроцессный E2E также на Linux-CI (прогон `ceba2b9` success на обеих ОС); OPS-05 🧪→✅ (реальные данные проверены) |
 | 1.59 | 2026-12-10 | PERF-01 ✅: LRU-кэш деквантованных тензоров (256M элементов); SmolLM2-135M 24.9 с → 4.3 с на префилл+4 токена |
+| 1.60 | 2026-12-10 | OPS-04 ✅: `tools/release.py` (bump/cut, синхронизация версии), changelog нарезан как `[0.1.0] - 2026-12-10`; `ReleaseScriptTests` |

@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.59 · 2026-12-10
+**Plan version:** 1.60 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -252,7 +252,7 @@ the updated KV. The demo imitation stays only in `demo` and is never disguised a
 | OPS-01 | P1 | ✅ GitHub Actions (`.github/workflows/ci.yml`, replaces docs-only): docs job + test job on Windows and Ubuntu — install, compileall, mojibake, F821, unit, UI smoke, simulation | `.github/workflows/` |
 | OPS-02 | P1 | ✅ Mandatory `compileall` and `python tools/check_mojibake.py` (+ flake8 F821 for undefined names) in CI and locally | CI/`tools/check_mojibake.py` |
 | OPS-03 | P2 | ✅ Portable build: `tools/build_portable.spec` + `tools/build_portable.ps1` (PyInstaller onedir, windowed, `tools/torrai.ico` icon), verified by launching `dist/TorrAi/TorrAi.exe`; an Inno installer is a separate task if needed | `tools/`, `docs/` |
-| OPS-04 | P2 | Versioning and release notes | `CHANGELOG.md`, `docs/` |
+| OPS-04 | P2 | ✅ Versioning and release notes: the single version source in `torr_ai/__init__.py` plus the installer's `MyAppVersion` are kept in sync by `tools/release.py` (patch/minor/major/cut, `--dry-run`); history is cut as `[0.1.0] - 2026-12-10` in `CHANGELOG.md` (the existing `v0.1.0` tag on the initial commit was not moved); `ReleaseScriptTests` | `CHANGELOG.md`, `docs/`, `tools/release.py` |
 | OPS-05 | P2 | ✅ Benchmarks: `tools/benchmark.py` — synthetic mode (local .gguf import, kernel forward, RPC RTT) and a real mode `--model PATH.gguf` (greedy generation on a real model); verified on SmolLM2-135M-Instruct Q4_K_M: tokens matched llama.cpp b12977, ~0.35 tok/s generation on the dev machine (the Python kernel caches dequantized tensors — PERF-01); indicative machine-dependent numbers. Promoted from 🧪 to ✅: real-data verification is complete (SmolLM2 vs llama.cpp b12977, two-process E2E green in CI on Windows and Linux) — machine dependence is a property of benchmarks, not unverified state | `tools/benchmark.py`, `docs/` |
 | OPS-06 | P2 | ✅ OpenAPI schema for the local API: `openapi_schema()` (OpenAPI 3.0.3, all /v1/* routes) + `GET /openapi.json` endpoint | `inference/api.py`, `tests/` |
 | OPS-07 | P2 | ✅ Windows installer: `tools/installer.iss` + `tools/build_installer.ps1` (Inno Setup 6, EN/RU, shortcuts), verified by a real compile to `dist/TorrAi-Setup.exe` (~46 MB) | `tools/` |
@@ -552,3 +552,4 @@ file and a URL on a real model.
 | 1.57 | 2026-12-10 | OPS-08 ✅: `simulate_two_nodes.py` wired into CI (Windows step), scenario green locally |
 | 1.58 | 2026-12-10 | OPS-09 ✅: two-process E2E also on Linux CI (run `ceba2b9` success on both OSes); OPS-05 🧪→✅ (real data verified) |
 | 1.59 | 2026-12-10 | PERF-01 ✅: LRU dequantized-tensor cache (256M elements); SmolLM2-135M 24.9 s → 4.3 s for prefill+4 tokens |
+| 1.60 | 2026-12-10 | OPS-04 ✅: `tools/release.py` (bump/cut, version sync), changelog cut as `[0.1.0] - 2026-12-10`; `ReleaseScriptTests` |

@@ -12,8 +12,15 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-10
+
 ### Added
 
+- Release tooling (OPS-04): `tools/release.py` bumps `__version__` and the
+  installer define together and cuts `[Unreleased]` into a dated release
+  section; the accumulated history is cut as `[0.1.0] - 2026-12-10`. Note the
+  existing `v0.1.0` git tag still points at the initial prototype commit —
+  published tags are not moved.
 - Dequantized-tensor cache (PERF-01): `GgufFile.tensor()` caches dequantized
   arrays in an LRU capped at 256M float32 elements (~1 GB worst case), so
   repeated tokens pay only matvec instead of re-dequantizing every weight.

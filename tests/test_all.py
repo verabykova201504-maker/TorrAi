@@ -7773,6 +7773,51 @@ class DistributedRerouteTests(unittest.TestCase):
                 node_b.stop()
 
 
+class ReleaseScriptTests(unittest.TestCase):
+    """OPS-04: bump версии, извлечение/замена в обоих источниках, нарезка changelog."""
+
+    def test_bump_and_parse_version(self) -> None:
+        from tools.release import bump_version, format_version, parse_version
+
+        self.assertEqual(parse_version("0.1.0"), (0, 1, 0))
+        self.assertEqual(format_version((1, 2, 3)), "1.2.3")
+        self.assertEqual(bump_version("0.1.0", "patch"), "0.1.1")
+        self.assertEqual(bump_version("0.1.0", "minor"), "0.2.0")
+        self.assertEqual(bump_version("0.1.0", "major"), "1.0.0")
+        with self.assertRaises(ValueError):
+            bump_version("0.1.0", "build")
+        with self.assertRaises(ValueError):
+            parse_version("1.0")
+        with self.assertRaises(ValueError):
+            parse_version("1.0.x")
+
+    def test_extract_and_replace_version_in_both_sources(self) -> None:
+        from tools.release import extract_version, replace_version
+
+        init_text = '__version__ = "0.1.0"\n'
+        installer_text = '#define MyAppVersion "0.1.0"\n'
+        self.assertEqual(extract_version(init_text), "0.1.0")
+        self.assertEqual(extract_version(installer_text), "0.1.0")
+        self.assertEqual(replace_version(init_text, "0.2.0"), '__version__ = "0.2.0"\n')
+        self.assertEqual(
+            replace_version(installer_text, "0.2.0"), '#define MyAppVersion "0.2.0"\n'
+        )
+        with self.assertRaises(ValueError):
+            extract_version("no version here")
+
+    def test_cut_changelog_inserts_release_section(self) -> None:
+        from tools.release import cut_changelog
+
+        sample = "# Changelog\n\n## [Unreleased]\n\n### Added\n\n- X\n"
+        cut = cut_changelog(sample, "0.1.0", "2026-12-10")
+        self.assertEqual(
+            cut,
+            "# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-12-10\n\n### Added\n\n- X\n",
+        )
+        with self.assertRaises(ValueError):
+            cut_changelog("# Changelog\n", "0.1.0", "2026-12-10")
+
+
 class BenchmarkRealForwardTests(unittest.TestCase):
     """OPS-05: real-режим tools/benchmark.py идёт настоящим forward (не demo)."""
 
