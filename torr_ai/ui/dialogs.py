@@ -462,6 +462,25 @@ class _ImportSourcePage(QWizardPage):
         self.source.textChanged.connect(self._validate)
         self._validate()
 
+    def _apply_recommended_params(self, total_size: int) -> None:
+        """MODEL-09: подставить рекомендации по размеру, если пользователь не трогал параметры."""
+        from ..storage.cache import import_recommendations
+
+        wizard = self.window()
+        if wizard is None or getattr(wizard, "_params_touched", False):
+            return
+        if not hasattr(wizard, "layers") or not hasattr(wizard, "piece_mb"):
+            return
+        rec = import_recommendations(total_size)
+        wizard.layers.blockSignals(True)
+        wizard.piece_mb.blockSignals(True)
+        try:
+            wizard.layers.setValue(rec["layers"])
+            wizard.piece_mb.setValue(rec["piece_mb"])
+        finally:
+            wizard.layers.blockSignals(False)
+            wizard.piece_mb.blockSignals(False)
+
     def kind_value(self) -> str:
         return str(self.kind.currentData() or "url")
 
@@ -494,6 +513,19 @@ class _ImportSourcePage(QWizardPage):
             kinds = self._kinds()
             label = next((text for text, value in kinds if value == detected), detected)
             self.hint.setText(i18n.t("dlg.wizard.recognized", label=label))
+            # MODEL-09: для локальных источников размер известен сразу.
+            try:
+                if detected == "file":
+                    self._apply_recommended_params(Path(self.source.text().strip()).expanduser().stat().st_size)
+                elif detected == "torrent":
+                    from ..swarm.bep19 import torrent_summary
+
+                    summary = torrent_summary(
+                        Path(self.source.text().strip()).expanduser().read_bytes()
+                    )
+                    self._apply_recommended_params(summary.total_size)
+            except (OSError, ValueError):
+                pass
         self.completeChanged.emit()
 
     def isComplete(self) -> bool:  # noqa: N802 - Qt API
@@ -602,6 +634,9 @@ class ImportWizardDialog(QWizard):
         form.addRow(i18n.t("dlg.wizard.piece_label"), self.piece_mb)
         form.addRow(i18n.t("dlg.wizard.model_size_label"), self.size_gb)
         form.addRow(i18n.t("dlg.wizard.limit_label"), self.max_size_gb)
+        self._params_touched = False
+        self.layers.valueChanged.connect(lambda _v: setattr(self, "_params_touched", True))
+        self.piece_mb.valueChanged.connect(lambda _v: setattr(self, "_params_touched", True))
         form.addRow("", self.allow_partial)
         form.addRow("", self.auto_publish)
         self.addPage(details)

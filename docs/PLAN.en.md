@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.39 · 2026-12-10
+**Plan version:** 1.40 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -181,7 +181,7 @@ The prototype is "fully working" only when all of the following hold.
 | MODEL-06 | P1 | ✅ Verify/recheck: structured `ApplicationService.recheck_report` (signature/verdict, file SHA-256, per-piece `verify_piece_map`, per-layer `layer_integrity_map`) and a multiline report in the "Проверка" dialog instead of a truncated error list | `trust/signing.py`, `app/service.py`, `ui/torrents_view.py`, `tests/` |
 | MODEL-07 | P1 | ✅ Seeding: publishing requires explicit consent (`publish_release(consent=...)`, otherwise PermissionError R3; UI consent dialog, auto-publish checkbox); NC/gated licenses blocked in `can_seed` (R12); hardlink view sets read-only on fallback copies (hardlinks share the inode with the cache); upload limit applied to the live libtorrent session without restart (`set_upload_limit` + settings hook) | `service.py`, `core/rules.py`, `storage/cache.py`, `swarm/backend.py`, `ui/`, `tests/` |
 | MODEL-08 | P1 | ✅ Catalog: dedupe by infohash in `save`/`load`/`upsert` (last wins); `export_manifest`/`import_manifest_file` plus service `export_manifest`/`import_manifest` rejecting duplicates by infohash with an optional strict signature gate (`require_valid_signature`) | `app/catalog.py`, `app/service.py`, `tests/` |
-| MODEL-09 | P2 | Piece size and layer count with model-aware recommendations | `storage/cache.py`, `ui/dialogs.py` |
+| MODEL-09 | P2 | ✅ Model-aware recommendations: `import_recommendations(total_size)` (piece 1/4/16/32 MB and layers 8/16/32/64 by size); the import wizard auto-applies them for local .gguf/.torrent sources until the user edits parameters manually | `storage/cache.py`, `ui/dialogs.py`, `tests/` |
 | MODEL-10 | P2 | ✅ Release removal: `remove_torrent(delete_files=...)` — list/DB only by default; with the flag also cache, seed view, .torrent, kernel and chat sessions; delete dialog with a full-delete checkbox and result toast | `service.py`, `app/state.py`, `storage/cache.py`, `inference/node.py`, `ui/torrents_view.py`, `tests/` |
 
 ### M2. Local inference (P1)
@@ -527,3 +527,4 @@ file and a URL on a real model.
 | 1.37 | 2026-12-10 | UI-07 ✅: orchestrator filter, route explanation, selected-layer replication; `OrchestratorActionTests` + smoke |
 | 1.38 | 2026-12-10 | UI-08 ✅: disk quota chosen in onboarding before consent; smoke |
 | 1.39 | 2026-12-10 | MODEL-10 ✅: full release removal with cache/seed-view/history cleanup; `ReleaseDeleteTests` |
+| 1.40 | 2026-12-10 | MODEL-09 ✅: piece/layer recommendations by model size in the import wizard; `ImportRecommendationTests` |

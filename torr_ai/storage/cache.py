@@ -69,6 +69,29 @@ def _extend_sparse_windows(path: Path, size: int) -> None:
         kernel32.CloseHandle(handle)
 
 
+def import_recommendations(total_size: int) -> dict[str, int]:
+    """MODEL-09: рекомендуемые размер куска и число слоёв по полному размеру модели.
+
+    Мелкие модели режутся мельче (быстрее докачка отдельных кусков),
+    крупные — крупнее (меньше оверхед на кусок при достаточной сети).
+    """
+    size = max(0, int(total_size or 0))
+    mib = 1024 * 1024
+    if size < 256 * mib:
+        piece_mb, layers = 1, 8
+    elif size < 2 * 1024 * mib:
+        piece_mb, layers = 4, 16
+    elif size < 8 * 1024 * mib:
+        piece_mb, layers = 16, 32
+    else:
+        piece_mb, layers = 32, 64
+    return {
+        "piece_mb": piece_mb,
+        "piece_size": piece_mb * mib,
+        "layers": layers,
+    }
+
+
 def build_synthetic_layer_map(total_size: int, piece_size: int, count: int = 32) -> list[LayerInfo]:
     if total_size <= 0 or piece_size <= 0:
         return []

@@ -3,7 +3,7 @@
 > 🌐 **Язык / Language:** **Русский** · [English](PLAN.en.md) · [Правила](RULES.md) · [Архитектура](ARCHITECTURE.ru.md) · [Подробно](README.ru.md)
 
 **Статус:** живой документ. Обновляется в том же коммите, что и код (правило W7).
-**Версия плана:** 1.39 · 2026-12-10
+**Версия плана:** 1.40 · 2026-12-10
 **Цель:** довести TorrAi от сквозного демо-прототипа до полностью рабочего
 локального и распределённого прототипа с понятным, предсказуемым интерфейсом.
 
@@ -181,7 +181,7 @@
 | MODEL-06 | P1 | ✅ Проверка/перепроверка: структурированный `ApplicationService.recheck_report` (подпись/вердикт, SHA-256 файлов, `verify_piece_map` по кускам, `layer_integrity_map` по слоям) и многострочный отчёт в диалоге «Проверка» вместо обрезанного списка ошибок | `trust/signing.py`, `app/service.py`, `ui/torrents_view.py`, `tests/` |
 | MODEL-07 | P1 | ✅ Сидинг: публикация только с явным согласием (`publish_release(consent=...)`, без него PermissionError R3; UI — диалог согласия, автопубликация — флажок пользователя); лицензия NC/gated блокируется в `can_seed` (R12); hardlink-вид ставит read-only на fallback-копии (hardlink делит inode с кэшем); лимит upload применяется к живой libtorrent-сессии без перезапуска (`set_upload_limit` + хук в настройках) | `service.py`, `core/rules.py`, `storage/cache.py`, `swarm/backend.py`, `ui/`, `tests/` |
 | MODEL-08 | P1 | ✅ Каталог: дедупликация по infohash в `save`/`load`/`upsert` (последняя версия выигрывает); `export_manifest`/`import_manifest_file` и сервисные `export_manifest`/`import_manifest` с отказом при дубле по infohash и опциональным строгим гейтом подписи (`require_valid_signature`) | `app/catalog.py`, `app/service.py`, `tests/` |
-| MODEL-09 | P2 | Выбор размера куска и числа слоёв с рекомендациями по модели | `storage/cache.py`, `ui/dialogs.py` |
+| MODEL-09 | P2 | ✅ Рекомендации по модели: `import_recommendations(total_size)` (кусок 1/4/16/32 МБ и слои 8/16/32/64 по размеру); мастер импорта подставляет их для локальных .gguf/.torrent, пока пользователь не изменил параметры вручную | `storage/cache.py`, `ui/dialogs.py`, `tests/` |
 | MODEL-10 | P2 | ✅ Удаление релиза: `remove_torrent(delete_files=...)` — по умолчанию только список/БД, с флагом также кэш, seed-вид, .torrent, ядро и сессии чатов релиза; диалог удаления с чекбоксом полного удаления и тостом результата | `service.py`, `app/state.py`, `storage/cache.py`, `inference/node.py`, `ui/torrents_view.py`, `tests/` |
 
 ### M2. Локальный инференс (P1)
@@ -527,3 +527,4 @@
 | 1.37 | 2026-12-10 | UI-07 ✅: фильтр оркестратора, объяснение маршрута, репликация выбранного слоя; тест `OrchestratorActionTests` + smoke |
 | 1.38 | 2026-12-10 | UI-08 ✅: квота места в онбординге до согласия; smoke |
 | 1.39 | 2026-12-10 | MODEL-10 ✅: полное удаление релиза с очисткой кэша/seed-вида/истории; тесты `ReleaseDeleteTests` |
+| 1.40 | 2026-12-10 | MODEL-09 ✅: рекомендации куска/слоёв по размеру модели в мастере импорта; тест `ImportRecommendationTests` |

@@ -8093,6 +8093,24 @@ class ReleaseDeleteTests(unittest.TestCase):
                 service.store.close()
 
 
+class ImportRecommendationTests(unittest.TestCase):
+    """MODEL-09: рекомендации куска/слоёв по размеру модели."""
+
+    def test_tiers(self) -> None:
+        from torr_ai.storage.cache import import_recommendations
+
+        mib = 1024 * 1024
+        self.assertEqual(import_recommendations(10 * mib)["piece_mb"], 1)
+        self.assertEqual(import_recommendations(10 * mib)["layers"], 8)
+        self.assertEqual(import_recommendations(1 * 1024 * mib)["piece_mb"], 4)
+        self.assertEqual(import_recommendations(4 * 1024 * mib)["piece_mb"], 16)
+        self.assertEqual(import_recommendations(4 * 1024 * mib)["layers"], 32)
+        big = import_recommendations(70 * 1024 * mib)
+        self.assertEqual(big["piece_mb"], 32)
+        self.assertEqual(big["piece_size"], 32 * mib)
+        self.assertEqual(import_recommendations(0)["piece_mb"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()
 

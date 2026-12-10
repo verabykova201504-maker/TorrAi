@@ -14,6 +14,8 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Import recommendations (MODEL-09): piece size and layer count tiers by model
+  size, auto-applied in the import wizard for local sources.
 - Full release removal (MODEL-10): optional complete deletion of cache files,
   seed view, .torrent, kernel and chat history from the delete dialog.
 - Onboarding quota (UI-08): first-launch dialog now lets the user pick the
