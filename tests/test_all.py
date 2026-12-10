@@ -8086,6 +8086,36 @@ class DistRpcRetryTests(unittest.TestCase):
 
         return FakeResponse()
 
+    def test_session_mode_omits_kv_from_request_body(self) -> None:
+        """DIST-14: при session клиент не тащит KV в теле (сервер игнорирует)."""
+        from torr_ai.inference import node as node_module
+        from torr_ai.inference.node import RemoteLayerClient
+
+        settings = Settings(mesh_secret="retry-secret", layer_node_tls=False)
+        captured: list[dict] = []
+
+        def fake_urlopen(request, timeout=None, context=None):
+            captured.append(json.loads(request.data.decode("utf-8")))
+            return self._signed_response(settings, [0.1, 0.2], [[0.1, 0.2]])
+
+        original = node_module.urllib.request.urlopen
+        node_module.urllib.request.urlopen = fake_urlopen
+        try:
+            client = RemoteLayerClient(settings)
+            client.forward_state(
+                "127.0.0.1:1", "test/model-q4", 0, [0.1, 0.2],
+                kv=[[9.0, 9.0]], window=4, session="s1",
+            )
+            client.forward_state(
+                "127.0.0.1:1", "test/model-q4", 0, [0.1, 0.2],
+                kv=[[9.0, 9.0]], window=4,
+            )
+        finally:
+            node_module.urllib.request.urlopen = original
+        self.assertEqual(captured[0]["kv"], [])
+        self.assertEqual(captured[0]["session"], "s1")
+        self.assertEqual(captured[1]["kv"], [[9.0, 9.0]])
+
     def test_retry_on_503_then_success(self) -> None:
         from torr_ai.inference import node as node_module
         from torr_ai.inference.node import RemoteLayerClient

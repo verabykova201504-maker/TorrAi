@@ -29,6 +29,11 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Session KV omitted from RPC request bodies (DIST-14): in session mode the
+  client now sends `kv=[]` because the layer owner ignores the body and
+  loads KV from its own store (DIST-05). The SmolLM2 distributed benchmark
+  (15 remote blocks, 32 tokens) drops 44.9 s → 36.9 s (~18%) with identical
+  tokens. Stateless mode is unchanged; older nodes accept the empty KV too.
 - Vectorized kernel hot path (PERF-04): RoPE rotates interleaved pairs in
   batched numpy instead of per-pair Python loops, attention runs all heads
   through one einsum (same GQA head mapping), and activation/logit rounding

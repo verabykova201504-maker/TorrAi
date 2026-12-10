@@ -1537,7 +1537,9 @@ class RemoteLayerClient:
                 "release": release_id,
                 "index": int(index),
                 "activation": clean_activation,
-                "kv": clean_kv,
+                # DIST-14: в сессионном режиме KV хранит владелец слоя и
+                # сервер игнорирует тело — не тащим его в обе стороны зря.
+                "kv": [] if session else clean_kv,
                 "window": window,
                 "ts": int(time.time()),
                 "nonce": uuid.uuid4().hex,

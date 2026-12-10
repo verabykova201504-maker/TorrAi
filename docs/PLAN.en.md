@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.74 · 2026-12-10
+**Plan version:** 1.75 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -219,6 +219,7 @@ the updated KV. The demo imitation stays only in `demo` and is never disguised a
 | DIST-11 | P2 | ✅ RPC activations at real hidden sizes: `MAX_ACTIVATION_DIM` 256 → 16384 (matching `GGUFLayerKernel.MAX_DIM`), `MAX_FORWARD_BODY` 2 → 16 MB. Before the fix distributed SmolLM2 generation died with "activation must contain 1..256 numbers"; after — the same text " Paris." as local in 4.0 s; validation and wide-RPC tests green. Stateless KV at huge hidden sizes is still bounded by the request body — session KV (DIST-05) is the intended path | `inference/node.py`, `tests/` |
 | DIST-12 | P2 | ✅ Multi-layer RPC range on a real model: SmolLM2-135M with 15 consecutive remote blocks (blk.10–blk.24, owner-side session KV over 135 RPC calls) — text "Paris. Paris is" matched local generation in 8.2 s; manual verification on the downloaded model (no weights in CI, mechanics covered by `DistributedRerouteTests`/DIST-05) | `inference/node.py`, `inference/adapters.py`, `tests/` |
 | DIST-13 | P2 | ✅ Full block offload to the node: SmolLM2-135M with all 30 blocks over RPC (`benchmark.py --distributed --remote-start 0 --remote-count 30`, session KV, 270 calls) — text matched local in 12.9 s, zero errors; the coordinator keeps only embedding/LM-head | `tools/benchmark.py`, `inference/node.py`, `tests/` |
+| DIST-14 | P2 | ✅ Don't ship KV in the RPC body in session mode: the client sends `kv=[]` since the server ignores the body and loads KV from its own store (DIST-05); backward compatible (old nodes ignore it too). Measured on SmolLM2 (15 blocks, 32 tokens): 44.9 → 36.9 s (~18%), identical text; payload-capture test green | `inference/node.py`, `tests/` |
 
 ### M4. Interface and UX (P1)
 
@@ -579,3 +580,4 @@ file and a URL on a real model.
 | 1.72 | 2026-12-10 | PERF-03 ✅: GGUF header cache (mtime/size) and bulk numeric-array reads; header parsed once per process instead of three times |
 | 1.73 | 2026-12-10 | PERF-04 ✅: vectorized RoPE/attention/rounding in the kernel; SmolLM2 16 tokens 6.98 → 5.77 s, llama.cpp comparison PASS |
 | 1.74 | 2026-12-10 | TEST-04 ✅: all-mode transition audit (flow #11 in simulate_process) + clean `tokenizer_error` in distributed real forward |
+| 1.75 | 2026-12-10 | DIST-14 ✅: KV no longer duplicated in RPC request bodies in session mode; SmolLM2 distributed 44.9 → 36.9 s |
