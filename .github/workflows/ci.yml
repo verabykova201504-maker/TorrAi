@@ -71,7 +71,6 @@ jobs:
           path: unittest.log
           if-no-files-found: ignore
       - name: UI smoke test
-        if: runner.os == 'Windows'
         run: python tests/smoke_ui.py
       - name: Process simulation
         if: runner.os == 'Windows'
