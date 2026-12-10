@@ -3749,6 +3749,27 @@ class WebSeedTests(unittest.TestCase):
         thread.start()
         return server, thread
 
+    def test_webseed_candidate_range_uses_layer_offset(self) -> None:
+        """TEST-03: Range кандидата = [offset, offset+size), не весь кусок."""
+        from torr_ai.core.models import LayerInfo, Manifest, TorrentEntry
+        from torr_ai.swarm.webseed import WebSeedClient
+
+        manifest = Manifest(
+            release_id="hf/offset",
+            name="offset",
+            total_size=2048,
+            piece_size=1024 * 1024,
+            files=[FileInfo("model/tiny.gguf", 2048)],
+            layers=[
+                LayerInfo(0, "tok_embeddings.weight", 976, 0, 0, offset=0),
+                LayerInfo(1, "blk.0.attn_norm.weight", 416, 0, 0, offset=976),
+            ],
+        )
+        entry = TorrentEntry(manifest=manifest)
+        client = WebSeedClient(Settings(webseed_urls=["http://127.0.0.1:9/base"]))
+        self.assertEqual(client.candidates(entry, 1)[0].byte_range, (976, 1391))
+        self.assertEqual(client.candidates(entry, 0)[0].byte_range, (0, 975))
+
     def test_webseed_range_and_template_with_hash_check(self) -> None:
         from torr_ai.swarm.webseed import WebSeedClient
 

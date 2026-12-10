@@ -16,6 +16,14 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Web-seed byte ranges by layer offset (TEST-03): `WebSeedClient` now
+  requests `[layer.offset, offset+size)` instead of the whole piece span, so
+  layers sharing a piece no longer receive each other's bytes and fail hash
+  checks. Covered by a two-service E2E scenario
+  (`tests/simulate_webseed_services.py`: publish on A, HTTP Range serving,
+  full download on B, byte-identical file, verified pieces, refreshed
+  verification, chat answer) now running in CI alongside the two-node and
+  two-service scenarios.
 - Distributed benchmark mode (PERF-02): `tools/benchmark.py --model PATH
   --distributed --remote-start N --remote-count K` runs greedy generation
   with a consecutive block range served over RPC by a local layer node and

@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.66 · 2026-12-10
+**Plan version:** 1.67 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -265,6 +265,7 @@ the updated KV. The demo imitation stays only in `demo` and is never disguised a
 | PERF-02 | P2 | ✅ Distributed benchmark mode: `tools/benchmark.py --model --distributed --remote-start/--remote-count` measures generation with an RPC block range on a real model (productizing the DIST-12 manual check via `benchmark_distributed_forward`). SmolLM2, 15 remote blocks: 7.9 s, text "Paris. Paris is", zero errors; fixture unit test (`remote_layers=[1]`, identical text) green | `tools/benchmark.py`, `tests/` |
 | TEST-01 | P2 | ✅ Two-service E2E on one machine: `tests/simulate_two_services.py` — service A imports a GGUF, publishes the release (layer hashes) and layers to DHT (FakeDhtSession), service B (separate data dir, pins A's key) downloads all layers, the assembled file matches byte-for-byte, pieces verify, chat answers; scenario exits 0. Fixed along the way: `SwarmService.add` clobbering VERIFIED import pieces, `LayerInfo.offset` (layers sharing a piece overwrote each other), piece VERIFIED marking only on full byte completeness, and the stale DIST-09 quant list. Caveat: one machine/process, physical machines were not tested | `tests/`, `swarm/service.py`, `app/service.py`, `inference/node.py`, `storage/cache.py`, `core/models.py` |
 | TEST-02 | P2 | ✅ Verification refresh after download: `download_from_dht`/`download_from_webseeds` recompute `entry.verification` via `_refresh_verification_after_download` once all pieces are fetched (otherwise integrity stays False from add time and R13 blocks runs despite READY status); criterion met — `Verified/integrity=True` after download in the two-service scenario plus `test_verification_refreshed_after_full_dht_download` | `app/service.py`, `tests/` |
+| TEST-03 | P2 | ✅ Web-seed byte range by layer offset: `WebSeedClient.candidates()` requests `[layer.offset, +size)` instead of the whole piece span (layers sharing a piece no longer receive each other's bytes); two-service E2E `tests/simulate_webseed_services.py` (A serves the file over HTTP Range, B downloads all layers via web-seed, file matches byte-for-byte, verification refreshed) plus a range unit test; scenario wired into CI together with `simulate_two_services.py` | `swarm/webseed.py`, `tests/`, `.github/workflows/ci.yml` |
 
 ---
 
@@ -564,3 +565,4 @@ file and a URL on a real model.
 | 1.64 | 2026-12-10 | Release 0.2.0: `tools/release.py minor` cut, versions synced (`__version__` + installer), changelog `[0.2.0] - 2026-12-10`, tag `v0.2.0` |
 | 1.65 | 2026-12-10 | DIST-12 ✅: distributed SmolLM2 generation with 15 consecutive RPC layers (blk.10–24, session KV) — text matched local |
 | 1.66 | 2026-12-10 | PERF-02 ✅: `benchmark.py --distributed` — RPC block range in one command; SmolLM2 15 blocks in 7.9 s, text matched |
+| 1.67 | 2026-12-10 | TEST-03 ✅: web-seed Range by `layer.offset`; two-service web-seed E2E in CI (together with two-services) |

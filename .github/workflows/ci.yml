@@ -78,7 +78,10 @@ jobs:
         env:
           PYTHONPATH: .
         run: python tests/simulate_process.py
-      - name: Two-node E2E simulation
+      - name: Two-node and two-service E2E simulations
         env:
           PYTHONPATH: .
-        run: python tests/simulate_two_nodes.py
+        run: |
+          python tests/simulate_two_nodes.py
+          python tests/simulate_two_services.py
+          python tests/simulate_webseed_services.py

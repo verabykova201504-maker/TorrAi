@@ -81,8 +81,11 @@ class WebSeedClient:
             return []
         layer = manifest.layers[index]
         piece_size = max(1, manifest.piece_size)
-        start = layer.piece_start * piece_size
-        end = (layer.piece_end + 1) * piece_size - 1
+        # TEST-03: диапазон — байтовая область слоя (offset+size), та же, что
+        # хэширует hash_layer_bytes. Раньше брался весь диапазон кусков от
+        # piece_start*piece_size, и слои одного куска получали чужие байты.
+        start = getattr(layer, "offset", 0) or layer.piece_start * piece_size
+        end = start + max(0, int(layer.size)) - 1 if layer.size else (layer.piece_end + 1) * piece_size - 1
         file = next(
             (
                 item
