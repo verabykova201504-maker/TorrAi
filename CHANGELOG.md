@@ -14,6 +14,8 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Windows installer (OPS-07): Inno Setup script + build wrapper producing
+  `dist/TorrAi-Setup.exe` from the portable build.
 - GPU offload and attachment limits (INFER-08/09): llama-server GPU args from
   settings and enforced OpenAI attachment size limits, covered by tests.
 - Local benchmarks (OPS-05/DIST-10 🧪): `tools/benchmark.py` measures import,
