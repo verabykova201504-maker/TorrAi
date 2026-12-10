@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.57 · 2026-12-10
+**Plan version:** 1.58 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -253,12 +253,12 @@ the updated KV. The demo imitation stays only in `demo` and is never disguised a
 | OPS-02 | P1 | ✅ Mandatory `compileall` and `python tools/check_mojibake.py` (+ flake8 F821 for undefined names) in CI and locally | CI/`tools/check_mojibake.py` |
 | OPS-03 | P2 | ✅ Portable build: `tools/build_portable.spec` + `tools/build_portable.ps1` (PyInstaller onedir, windowed, `tools/torrai.ico` icon), verified by launching `dist/TorrAi/TorrAi.exe`; an Inno installer is a separate task if needed | `tools/`, `docs/` |
 | OPS-04 | P2 | Versioning and release notes | `CHANGELOG.md`, `docs/` |
-| OPS-05 | P2 | 🧪 Benchmarks: `tools/benchmark.py` — synthetic mode (local .gguf import, kernel forward, RPC RTT) and a real mode `--model PATH.gguf` (greedy generation on a real model); verified on SmolLM2-135M-Instruct Q4_K_M: tokens matched llama.cpp b12977, ~0.35 tok/s generation on the dev machine (the Python kernel dequantizes weights per token); indicative machine-dependent numbers | `tools/benchmark.py`, `docs/` |
+| OPS-05 | P2 | ✅ Benchmarks: `tools/benchmark.py` — synthetic mode (local .gguf import, kernel forward, RPC RTT) and a real mode `--model PATH.gguf` (greedy generation on a real model); verified on SmolLM2-135M-Instruct Q4_K_M: tokens matched llama.cpp b12977, ~0.35 tok/s generation on the dev machine (the Python kernel dequantizes weights per token); indicative machine-dependent numbers. Promoted from 🧪 to ✅: real-data verification is complete (SmolLM2 vs llama.cpp b12977, two-process E2E green in CI on Windows and Linux) — machine dependence is a property of benchmarks, not unverified state | `tools/benchmark.py`, `docs/` |
 | OPS-06 | P2 | ✅ OpenAPI schema for the local API: `openapi_schema()` (OpenAPI 3.0.3, all /v1/* routes) + `GET /openapi.json` endpoint | `inference/api.py`, `tests/` |
 | OPS-07 | P2 | ✅ Windows installer: `tools/installer.iss` + `tools/build_installer.ps1` (Inno Setup 6, EN/RU, shortcuts), verified by a real compile to `dist/TorrAi-Setup.exe` (~46 MB) | `tools/` |
 | DHT-01 | P2 | ✅ Append-only DHT catalog journal (implements the TRUST-04 recommendation): `journal:<node>:<seq>` records under monotonic version, union read by freshest seq, no shared-index write races | `swarm/dht.py`, `tests/` |
 | OPS-08 | P2 | ✅ Two-process E2E in CI: a `Two-node E2E simulation` step in the Windows CI job (`.github/workflows/ci.yml`) runs `tests/simulate_two_nodes.py` (like the existing smoke/simulation steps) and fails on a non-zero exit; verified locally (scenario exit 0, F821 clean, YAML valid); cloud run `9f99d91` — success | `.github/workflows/ci.yml`, `tests/` |
-| OPS-09 | P2 | The `Two-node E2E simulation` step also on the Linux job (drop the `if: Windows` guard): the scenario is platform-neutral (subprocesses, ephemeral ports, sets `PYTHONPATH` itself); criterion — a green run on `ubuntu-latest` | `.github/workflows/ci.yml`, `tests/` |
+| OPS-09 | P2 | ✅ The `Two-node E2E simulation` step also on the Linux job (drop the `if: Windows` guard): the scenario is platform-neutral (subprocesses, ephemeral ports, sets `PYTHONPATH` itself); criterion met — run `ceba2b9`: the step completed successfully on both `ubuntu-latest` and `windows-latest` (jobs API) | `.github/workflows/ci.yml`, `tests/` |
 
 ---
 
@@ -549,3 +549,4 @@ file and a URL on a real model.
 | 1.55 | 2026-12-10 | OPS-05 🧪: real-mode benchmark on SmolLM2-135M (matched llama.cpp); Q4_1/Q5_0/Q5_1 dequant plus fixed Q4_0, local-kernel 256 cap lifted, `parse_gguf_layers` by file offset |
 | 1.56 | 2026-12-10 | DIST-10 ✅: two-process E2E (`tests/simulate_two_nodes.py`) — node loss, clone-down, reroute to the backup clone; `DistributedRerouteTests` |
 | 1.57 | 2026-12-10 | OPS-08 ✅: `simulate_two_nodes.py` wired into CI (Windows step), scenario green locally |
+| 1.58 | 2026-12-10 | OPS-09 ✅: two-process E2E also on Linux CI (run `ceba2b9` success on both OSes); OPS-05 🧪→✅ (real data verified) |

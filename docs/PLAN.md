@@ -3,7 +3,7 @@
 > 🌐 **Язык / Language:** **Русский** · [English](PLAN.en.md) · [Правила](RULES.md) · [Архитектура](ARCHITECTURE.ru.md) · [Подробно](README.ru.md)
 
 **Статус:** живой документ. Обновляется в том же коммите, что и код (правило W7).
-**Версия плана:** 1.57 · 2026-12-10
+**Версия плана:** 1.58 · 2026-12-10
 **Цель:** довести TorrAi от сквозного демо-прототипа до полностью рабочего
 локального и распределённого прототипа с понятным, предсказуемым интерфейсом.
 
@@ -253,12 +253,12 @@
 | OPS-02 | P1 | ✅ Обязательные `compileall` и `python tools/check_mojibake.py` (+ flake8 F821 на неопределённые имена) в CI и локально | CI/`tools/check_mojibake.py` |
 | OPS-03 | P2 | ✅ Портативная сборка: `tools/build_portable.spec` + `tools/build_portable.ps1` (PyInstaller onedir, windowed, иконка `tools/torrai.ico`), проверена реальным запуском `dist/TorrAi/TorrAi.exe`; установщик Inno — отдельная задача при необходимости | `tools/`, `docs/` |
 | OPS-04 | P2 | Версионирование и релизные заметки | `CHANGELOG.md`, `docs/` |
-| OPS-05 | P2 | 🧪 Бенчмарки: `tools/benchmark.py` — синтетика (импорт, forward, RPC RTT) и real-режим `--model PATH.gguf` (жадная генерация на настоящей модели); проверено на SmolLM2-135M-Instruct Q4_K_M: токены совпали с llama.cpp b12977, ~0.35 tok/s генерации на машине разработчика (Python-ядро деквантует веса на каждый токен); цифры зависят от машины | `tools/benchmark.py`, `docs/` |
+| OPS-05 | P2 | ✅ Бенчмарки: `tools/benchmark.py` — синтетика (импорт, forward, RPC RTT) и real-режим `--model PATH.gguf` (жадная генерация на настоящей модели); проверено на SmolLM2-135M-Instruct Q4_K_M: токены совпали с llama.cpp b12977, ~0.35 tok/s генерации на машине разработчика (Python-ядро деквантует веса на каждый токен); цифры зависят от машины. Статус повышен с 🧪 до ✅: проверка на реальных данных выполнена (SmolLM2 сверен с llama.cpp b12977, двухпроцессный E2E зелён в CI на Windows и Linux) — машинная зависимость цифр это свойство бенчмарков, а не непроверенность | `tools/benchmark.py`, `docs/` |
 | OPS-06 | P2 | ✅ OpenAPI-схема локального API: `openapi_schema()` (OpenAPI 3.0.3, все маршруты /v1/*) + эндпоинт `GET /openapi.json` | `inference/api.py`, `tests/` |
 | OPS-07 | P2 | ✅ Установщик Windows: `tools/installer.iss` + `tools/build_installer.ps1` (Inno Setup 6, EN/RU, ярлыки), проверен реальной компиляцией в `dist/TorrAi-Setup.exe` (~46 МБ) | `tools/` |
 | DHT-01 | P2 | ✅ Append-only журнал каталога DHT (реализация рекомендации TRUST-04): записи `journal:<node>:<seq>` по монотонной ver, чтение union со свежайшей seq, без гонок записи общего индекса | `swarm/dht.py`, `tests/` |
 | OPS-08 | P2 | ✅ Двухпроцессный E2E в CI: шаг `Two-node E2E simulation` в Windows-job `.github/workflows/ci.yml` запускает `tests/simulate_two_nodes.py` (как существующие smoke/simulation) и падает при его exit≠0; локально сценарий exit 0, F821 чист, YAML валиден; облачный прогон `9f99d91` — success | `.github/workflows/ci.yml`, `tests/` |
-| OPS-09 | P2 | Шаг `Two-node E2E simulation` также на Linux-job (снять `if: Windows`): сценарий платформонезависим (subprocess, эфемерные порты, `PYTHONPATH` выставляет сам), критерий — зелёный прогон на `ubuntu-latest` | `.github/workflows/ci.yml`, `tests/` |
+| OPS-09 | P2 | ✅ Шаг `Two-node E2E simulation` также на Linux-job (снять `if: Windows`): сценарий платформонезависим (subprocess, эфемерные порты, `PYTHONPATH` выставляет сам); критерий выполнен — прогон `ceba2b9`: шаг `completed/success` и на `ubuntu-latest`, и на `windows-latest` (jobs API) | `.github/workflows/ci.yml`, `tests/` |
 
 ---
 
@@ -549,3 +549,4 @@
 | 1.55 | 2026-12-10 | OPS-05 🧪: real-режим бенчмарка на SmolLM2-135M (совпал с llama.cpp); деквантовка Q4_1/Q5_0/Q5_1 и исправленный Q4_0, снят лимит 256 у локального ядра, `parse_gguf_layers` по offset-порядку |
 | 1.56 | 2026-12-10 | DIST-10 ✅: двухпроцессный E2E (`tests/simulate_two_nodes.py`) — потеря узла, clone-down, reroute на запасной клон; `DistributedRerouteTests` |
 | 1.57 | 2026-12-10 | OPS-08 ✅: `simulate_two_nodes.py` добавлен шагом в CI (Windows), сценарий зелён локально |
+| 1.58 | 2026-12-10 | OPS-09 ✅: двухпроцессный E2E также на Linux-CI (прогон `ceba2b9` success на обеих ОС); OPS-05 🧪→✅ (реальные данные проверены) |

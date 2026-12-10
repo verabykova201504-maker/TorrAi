@@ -14,6 +14,11 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Two-node E2E on Linux CI (OPS-09): the `Two-node E2E simulation` step now
+  runs on `ubuntu-latest` too (green on run `ceba2b9`, both OSes). OPS-05 is
+  closed: real-data verification is complete (SmolLM2 vs llama.cpp b12977,
+  two-process E2E in CI) — remaining machine dependence of benchmark numbers
+  is inherent, not unverified state.
 - Two-node E2E in CI (OPS-08): the Windows CI job now runs
   `tests/simulate_two_nodes.py` alongside the smoke and process-simulation
   steps.
