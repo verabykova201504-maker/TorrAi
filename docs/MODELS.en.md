@@ -34,7 +34,7 @@ table (about 32 MB and up for SmolLM2-135M). Honest limitations:
 |---|---|---|---|
 | **SmolLM2-135M-Instruct** (Q4_K_M) | 101 MiB | [Download from Hugging Face](https://huggingface.co/unsloth/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct-Q4_K_M.gguf) | ✅ Fully verified: local, distributed (15 and 30 blocks on a node), a 48 MB piece of 105 MB, token comparison against llama.cpp. Best starting point. |
 | **Qwen2.5-0.5B-Instruct** (Q4_K_M) | 469 MiB | [Download from Hugging Face](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf) | ✅ Local generation is correct ("Paris."), top-1 matched llama.cpp; slow on the CPU kernel. |
-| **SmolLM2-360M-Instruct** (Q8_0) | 368 MiB | [Download from Hugging Face](https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF/resolve/main/smollm2-360m-instruct-q8_0.gguf) | Link is live (HEAD-checked), same llama architecture; not run on this machine. |
+| **SmolLM2-360M-Instruct** (Q8_0) | 368 MiB | [Download from Hugging Face](https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF/resolve/main/smollm2-360m-instruct-q8_0.gguf) | ✅ Verified locally: tokenization and first token ("Paris") matched llama.cpp; prefill ~18 s on the CPU kernel. |
 | **Qwen2.5-1.5B-Instruct** (Q4_K_M) | 1.04 GiB | [Download from Hugging Face](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf) | Link is live (HEAD-checked); not run here. |
 
 ## How to import by URL

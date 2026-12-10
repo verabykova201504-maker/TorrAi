@@ -33,7 +33,7 @@ TorrAi работает с любыми GGUF-моделями. Здесь — п
 |---|---|---|---|
 | **SmolLM2-135M-Instruct** (Q4_K_M) | 101 МиБ | [Скачать с Hugging Face](https://huggingface.co/unsloth/SmolLM2-135M-Instruct-GGUF/resolve/main/SmolLM2-135M-Instruct-Q4_K_M.gguf) | ✅ Полностью: локально, distributed (15 и 30 блоков на узле), кусочек 48 МБ из 105 МБ, сверка токенов с llama.cpp. Лучший старт. |
 | **Qwen2.5-0.5B-Instruct** (Q4_K_M) | 469 МиБ | [Скачать с Hugging Face](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf) | ✅ Локальная генерация верна («Paris.»), top-1 совпал с llama.cpp; медленно на CPU-ядре. |
-| **SmolLM2-360M-Instruct** (Q8_0) | 368 МиБ | [Скачать с Hugging Face](https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF/resolve/main/smollm2-360m-instruct-q8_0.gguf) | Ссылка жива (проверено HEAD-запросом), архитектура та же (llama); запуск на этой машине не тестировался. |
+| **SmolLM2-360M-Instruct** (Q8_0) | 368 МиБ | [Скачать с Hugging Face](https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF/resolve/main/smollm2-360m-instruct-q8_0.gguf) | ✅ Проверено локально: токенизация и первый токен («Paris») совпали с llama.cpp; префилл ~18 с на CPU-ядре. |
 | **Qwen2.5-1.5B-Instruct** (Q4_K_M) | 1.04 ГиБ | [Скачать с Hugging Face](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf) | Ссылка жива (проверено HEAD-запросом); запуск не тестировался. |
 
 ## Как импортировать по ссылке

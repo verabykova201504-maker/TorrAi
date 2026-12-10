@@ -12,6 +12,13 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ## [Unreleased]
 
+### Added
+
+- Catalog verification (TEST-06): SmolLM2-360M-Instruct Q8_0 from the model
+  catalog verified against llama.cpp b12977 — identical prompt tokenization
+  and first-step top-1 ("Paris") with the same top-5 set; catalog status
+  raised to "verified locally".
+
 ## [0.3.0] - 2026-12-10
 
 ### Added
