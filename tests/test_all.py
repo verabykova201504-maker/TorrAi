@@ -8178,6 +8178,52 @@ class LogFilterAndCsvTests(unittest.TestCase):
         self.assertEqual(rows[1][3], "0.50")
 
 
+class TrustExportImportTests(unittest.TestCase):
+    """TRUST-02: подписанный экспорт/импорт кредитов и репутации."""
+
+    def test_export_import_roundtrip_and_monotonic_balance(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            source = ApplicationService(data_dir=tmp + "/src")
+            target = ApplicationService(data_dir=tmp + "/dst")
+            try:
+                source.ledger.record_success("peer-a:6881")
+                source.ledger.record_success("peer-b:6881")
+                record = source.ledger.get("peer-a:6881")
+                record.credits_earned = 50.0
+                source.ledger._save(record, "peer-a:6881", "")
+                path = Path(tmp) / "trust.json"
+                source.export_trust(path)
+                result = target.import_trust(path)
+                self.assertGreaterEqual(result["applied"], 1)
+                imported = target.ledger.get("peer-a:6881")
+                self.assertEqual(imported.credits_earned, 50.0)
+                # Повторный импорт не понижает и не дублирует.
+                again = target.import_trust(path)
+                self.assertEqual(again["applied"], 0)
+                self.assertEqual(target.ledger.get("peer-a:6881").credits_earned, 50.0)
+            finally:
+                source.shutdown()
+                target.shutdown()
+
+    def test_tampered_export_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            source = ApplicationService(data_dir=tmp + "/src2")
+            try:
+                path = Path(tmp) / "trust-tampered.json"
+                source.export_trust(path)
+                data = json.loads(path.read_text(encoding="utf-8"))
+                data["balance_earned"] = 999999.0
+                path.write_text(json.dumps(data), encoding="utf-8")
+                target = ApplicationService(data_dir=tmp + "/dst2")
+                try:
+                    with self.assertRaises(ValueError):
+                        target.import_trust(path)
+                finally:
+                    target.shutdown()
+            finally:
+                source.shutdown()
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -14,6 +14,8 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Signed trust export/import (TRUST-02): Ed25519-signed credit/reputation
+  snapshots with monotonic-balance import and tamper rejection.
 - Narrow-window support (UI-14): main window minimum lowered to 520×340.
 - Log tools and stats export (UI-12/13): level/text log filtering with copy
   and save-to-file, plus per-release statistics CSV export.

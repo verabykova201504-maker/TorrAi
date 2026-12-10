@@ -1573,6 +1573,34 @@ class ApplicationService:
             self.log(f"Манифест импортирован ({verdict.label}): {manifest.release_id}")
         return entry
 
+    def export_trust(self, path: str | Path) -> Path:
+        """TRUST-02: подписанный снапшот кредитов/репутации для переноса на другой узел."""
+        import json as _json
+
+        from ..trust.export_import import build_trust_export
+
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        snapshot = build_trust_export(self.ledger, self.observer_key)
+        target.write_text(
+            _json.dumps(snapshot.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        self.log(f"Экспорт доверия записан: {target} (записей: {len(snapshot.records)})")
+        return target
+
+    def import_trust(self, path: str | Path) -> dict[str, int]:
+        """TRUST-02: импортировать подписанный снапшот; локальные лучшие балансы сохраняются."""
+        from ..trust.export_import import apply_trust_export, verify_trust_export
+
+        data = Path(path).read_bytes()
+        snapshot = verify_trust_export(data)
+        result = apply_trust_export(self.ledger, snapshot)
+        self.log(
+            f"Импорт доверия от {snapshot.node_id}: применено {result['applied']}, "
+            f"пропущено {result['skipped']}"
+        )
+        return result
+
     def remove_torrent(self, release_id: str, *, delete_files: bool = False) -> dict[str, object]:
         """MODEL-10: удалить релиз из списка; при ``delete_files`` — также кэш,
         seed-вид, .torrent, ядро и историю чатов этого релиза."""

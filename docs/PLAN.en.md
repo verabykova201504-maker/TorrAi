@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.43 · 2026-12-10
+**Plan version:** 1.44 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -241,7 +241,7 @@ the updated KV. The demo imitation stays only in `demo` and is never disguised a
 | ID | P | Task and acceptance criterion | Files |
 |---|---|---|---|
 | TRUST-01 | P2 | Document the limits of R12–R33: gossip, not Byzantine consensus | `docs/RULES.*.md` |
-| TRUST-02 | P2 | Export/import credits and reputation with signature checks | `trust/` |
+| TRUST-02 | P2 | ✅ Credit/reputation export/import: Ed25519-signed snapshot (`trust/export_import.py`, R26 node_id), import only improves per-node balances (monotonic maxima), tampering rejected; service `export_trust`/`import_trust` | `trust/export_import.py` (new), `app/service.py`, `tests/` |
 | TRUST-03 | P2 | Licenses and takedown: explicit NC/gated labels, decision log | `core/rules.py`, `ui/` |
 | TRUST-04 | P3 | Research CAS/catalog consensus | `docs/`, `swarm/dht.py` |
 
@@ -531,3 +531,4 @@ file and a URL on a real model.
 | 1.41 | 2026-12-10 | DIST-09 ✅: clear import refusal for unsupported quants (Q2_K/Q3_K/IQ…); test in `GgufTokenizerTests` |
 | 1.42 | 2026-12-10 | UI-12/13 ✅: statistics CSV export, log filter/copy/save; `LogFilterAndCsvTests` |
 | 1.43 | 2026-12-10 | UI-14 ✅: 520×340 minimum window for narrow/high-DPI screens; CI fully green (run #20) |
+| 1.44 | 2026-12-10 | TRUST-02 ✅: signed credit/reputation export/import with monotonic apply; `TrustExportImportTests` |
