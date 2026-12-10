@@ -257,7 +257,8 @@ the updated KV. The demo imitation stays only in `demo` and is never disguised a
 | OPS-06 | P2 | ✅ OpenAPI schema for the local API: `openapi_schema()` (OpenAPI 3.0.3, all /v1/* routes) + `GET /openapi.json` endpoint | `inference/api.py`, `tests/` |
 | OPS-07 | P2 | ✅ Windows installer: `tools/installer.iss` + `tools/build_installer.ps1` (Inno Setup 6, EN/RU, shortcuts), verified by a real compile to `dist/TorrAi-Setup.exe` (~46 MB) | `tools/` |
 | DHT-01 | P2 | ✅ Append-only DHT catalog journal (implements the TRUST-04 recommendation): `journal:<node>:<seq>` records under monotonic version, union read by freshest seq, no shared-index write races | `swarm/dht.py`, `tests/` |
-| OPS-08 | P2 | ✅ Two-process E2E in CI: a `Two-node E2E simulation` step in the Windows CI job (`.github/workflows/ci.yml`) runs `tests/simulate_two_nodes.py` (like the existing smoke/simulation steps) and fails on a non-zero exit; verified locally (scenario exit 0, F821 clean, YAML valid) | `.github/workflows/ci.yml`, `tests/` |
+| OPS-08 | P2 | ✅ Two-process E2E in CI: a `Two-node E2E simulation` step in the Windows CI job (`.github/workflows/ci.yml`) runs `tests/simulate_two_nodes.py` (like the existing smoke/simulation steps) and fails on a non-zero exit; verified locally (scenario exit 0, F821 clean, YAML valid); cloud run `9f99d91` — success | `.github/workflows/ci.yml`, `tests/` |
+| OPS-09 | P2 | The `Two-node E2E simulation` step also on the Linux job (drop the `if: Windows` guard): the scenario is platform-neutral (subprocesses, ephemeral ports, sets `PYTHONPATH` itself); criterion — a green run on `ubuntu-latest` | `.github/workflows/ci.yml`, `tests/` |
 
 ---
 
