@@ -18,6 +18,10 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Process simulation on Linux CI (OPS-11): the `Process simulation` step
+  (`tests/simulate_process.py`, all 10 flows) now runs on `ubuntu-latest`
+  too — verified `completed/success` via the jobs API. No Windows-only
+  steps remain in CI.
 - UI smoke on Linux CI (OPS-10): the `UI smoke test` step no longer runs
   only on Windows; verified green on `ubuntu-latest` (jobs API) as well as
   `windows-latest`.
