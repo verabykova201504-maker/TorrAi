@@ -3,7 +3,7 @@
 > 🌐 **Язык / Language:** **Русский** · [English](PLAN.en.md) · [Правила](RULES.md) · [Архитектура](ARCHITECTURE.ru.md) · [Подробно](README.ru.md)
 
 **Статус:** живой документ. Обновляется в том же коммите, что и код (правило W7).
-**Версия плана:** 1.48 · 2026-12-10
+**Версия плана:** 1.49 · 2026-12-10
 **Цель:** довести TorrAi от сквозного демо-прототипа до полностью рабочего
 локального и распределённого прототипа с понятным, предсказуемым интерфейсом.
 
@@ -215,7 +215,7 @@
 | DIST-07 | P1 | 🧪 Тест корректности: фиксированный seed (детерминизм двух прогонов) и независимый референс блока на позиции 0; сверка с бинарём llama.cpp — ручной шаг, бинаря в окружении/CI нет | `tests/` |
 | DIST-08 | P1 | ✅ UI честно показывает режим до отправки: `ChatGateway.real_forward_probe` (кэш по пути/mtime) → подпись в чате («реальный forward» / «демо-протокол (fallback): причина») и строка в табе «Инференс» деталей релиза | `inference/gateway.py`, `ui/chat_view.py`, `ui/details_panel.py`, `tests/` |
 | DIST-09 | P2 | ✅ Явный отказ для неподдерживаемых квантов: общий хвост импорта проверяет типы тензоров GGUF и отклоняет Q2_K/Q3_K/IQ и т.п. с понятным сообщением (поддерживаются F32/F16/BF16/Q4_0/Q8_0/Q4_K/Q5_K/Q6_K); неизвестные коды dtype остаются предупреждением | `app/service.py`, `storage/cache.py`, `tests/` |
-| DIST-10 | P2 | Бенчмарк: tok/s, RTT, потери, перестроение маршрута | `tests/`, `ui/statistics_view.py` |
+| DIST-10 | P2 | 🧪 Бенчмарк распределённого тракта: `tools/benchmark.py` меряет forward (токены/с) и RPC RTT на локальном узле; потери/перестроение маршрута — в телеметрии оркестратора, отдельного прогона нет | `tools/benchmark.py`, `tests/`, `ui/statistics_view.py` |
 
 ### M4. Интерфейс и UX (P1)
 
@@ -253,7 +253,7 @@
 | OPS-02 | P1 | ✅ Обязательные `compileall` и `python tools/check_mojibake.py` (+ flake8 F821 на неопределённые имена) в CI и локально | CI/`tools/check_mojibake.py` |
 | OPS-03 | P2 | ✅ Портативная сборка: `tools/build_portable.spec` + `tools/build_portable.ps1` (PyInstaller onedir, windowed, иконка `tools/torrai.ico`), проверена реальным запуском `dist/TorrAi/TorrAi.exe`; установщик Inno — отдельная задача при необходимости | `tools/`, `docs/` |
 | OPS-04 | P2 | Версионирование и релизные заметки | `CHANGELOG.md`, `docs/` |
-| OPS-05 | P2 | Бенчмарки импорта, скачивания и инференса | `tests/`, `docs/` |
+| OPS-05 | P2 | 🧪 Бенчмарки: `tools/benchmark.py` (импорт локального GGUF, forward ядра, RPC RTT); синтетическая фикстура, цифры ориентировочные и зависят от машины | `tools/benchmark.py`, `docs/` |
 | OPS-06 | P2 | ✅ OpenAPI-схема локального API: `openapi_schema()` (OpenAPI 3.0.3, все маршруты /v1/*) + эндпоинт `GET /openapi.json` | `inference/api.py`, `tests/` |
 
 ---
@@ -536,3 +536,4 @@
 | 1.46 | 2026-12-10 | OPS-06 ✅: OpenAPI-схема и эндпоинт `/openapi.json`; тесты `OpenApiSchemaTests` |
 | 1.47 | 2026-12-10 | TRUST-01 ✅: раздел границ доверия R12–R33 в RULES RU/EN |
 | 1.48 | 2026-12-10 | OPS-03 ✅: портативная сборка PyInstaller (onedir), проверена запуском бинаря |
+| 1.49 | 2026-12-10 | OPS-05/DIST-10 🧪: `tools/benchmark.py` — импорт/forward/RPC RTT на синтетической фикстуре |

@@ -14,6 +14,8 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Local benchmarks (OPS-05/DIST-10 🧪): `tools/benchmark.py` measures import,
+  kernel forward and RPC RTT on the synthetic fixture (machine-dependent).
 - Portable Windows build (OPS-03): PyInstaller onedir spec/script
   (`tools/build_portable.ps1`) producing `dist/TorrAi/TorrAi.exe` with icon.
 - OpenAPI schema (OPS-06): `GET /openapi.json` serves an OpenAPI 3.0 document

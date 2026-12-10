@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.48 · 2026-12-10
+**Plan version:** 1.49 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -215,7 +215,7 @@ the updated KV. The demo imitation stays only in `demo` and is never disguised a
 | DIST-07 | P1 | 🧪 Correctness test: fixed-seed determinism (two identical runs) and an independent block reference at position 0; llama.cpp binary comparison is a manual step (no binary in env/CI) | `tests/` |
 | DIST-08 | P1 | ✅ UI shows the mode before sending: `ChatGateway.real_forward_probe` (cached by path/mtime) → chat label ("real forward" / "demo protocol (fallback): reason") and a line in the release details "Инференс" tab | `inference/gateway.py`, `ui/chat_view.py`, `ui/details_panel.py`, `tests/` |
 | DIST-09 | P2 | ✅ Clear refusal for unsupported quants: the shared import tail checks GGUF tensor types and rejects Q2_K/Q3_K/IQ etc. with a clear message (supported: F32/F16/BF16/Q4_0/Q8_0/Q4_K/Q5_K/Q6_K); unknown dtype codes stay a warning | `app/service.py`, `storage/cache.py`, `tests/` |
-| DIST-10 | P2 | Benchmark: tok/s, RTT, loss, route rebuilds | `tests/`, `ui/statistics_view.py` |
+| DIST-10 | P2 | 🧪 Distributed benchmark: `tools/benchmark.py` measures forward tokens/s and RPC RTT against a local node; loss/route rebuilds live in orchestrator telemetry | `tools/benchmark.py`, `tests/`, `ui/statistics_view.py` |
 
 ### M4. Interface and UX (P1)
 
@@ -253,7 +253,7 @@ the updated KV. The demo imitation stays only in `demo` and is never disguised a
 | OPS-02 | P1 | ✅ Mandatory `compileall` and `python tools/check_mojibake.py` (+ flake8 F821 for undefined names) in CI and locally | CI/`tools/check_mojibake.py` |
 | OPS-03 | P2 | ✅ Portable build: `tools/build_portable.spec` + `tools/build_portable.ps1` (PyInstaller onedir, windowed, `tools/torrai.ico` icon), verified by launching `dist/TorrAi/TorrAi.exe`; an Inno installer is a separate task if needed | `tools/`, `docs/` |
 | OPS-04 | P2 | Versioning and release notes | `CHANGELOG.md`, `docs/` |
-| OPS-05 | P2 | Benchmarks for import, download and inference | `tests/`, `docs/` |
+| OPS-05 | P2 | 🧪 Benchmarks: `tools/benchmark.py` (local .gguf import, kernel forward, RPC RTT); synthetic fixture, indicative machine-dependent numbers | `tools/benchmark.py`, `docs/` |
 | OPS-06 | P2 | ✅ OpenAPI schema for the local API: `openapi_schema()` (OpenAPI 3.0.3, all /v1/* routes) + `GET /openapi.json` endpoint | `inference/api.py`, `tests/` |
 
 ---
@@ -536,3 +536,4 @@ file and a URL on a real model.
 | 1.46 | 2026-12-10 | OPS-06 ✅: OpenAPI schema and `/openapi.json` endpoint; `OpenApiSchemaTests` |
 | 1.47 | 2026-12-10 | TRUST-01 ✅: trust-boundaries section in RULES RU/EN |
 | 1.48 | 2026-12-10 | OPS-03 ✅: PyInstaller portable build (onedir), verified by launching the binary |
+| 1.49 | 2026-12-10 | OPS-05/DIST-10 🧪: `tools/benchmark.py` — import/forward/RPC RTT on a synthetic fixture |
