@@ -29,6 +29,10 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Cross-process wide activations (TEST-05): `tests/simulate_two_nodes.py
+  --wide` reruns the two-process kill/reroute scenario on a hidden=64
+  fixture (RPC activations wider than the old 256 cap), wired into the CI
+  E2E step on both operating systems.
 - Session KV omitted from RPC request bodies (DIST-14): in session mode the
   client now sends `kv=[]` because the layer owner ignores the body and
   loads KV from its own store (DIST-05). The SmolLM2 distributed benchmark
