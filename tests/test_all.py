@@ -4870,6 +4870,74 @@ class UrlImportTests(unittest.TestCase):
             finally:
                 service.store.close()
 
+    def test_url_import_cancel_cleans_part_file(self) -> None:
+        """ERR-01: отменённый URL-импорт не оставляет .part/.probe файлов."""
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "tiny.gguf"
+            write_tiny_gguf(source)
+            server, thread = _serve_payload(source.read_bytes(), path="/tiny.gguf")
+            url = f"http://127.0.0.1:{server.server_address[1]}/tiny.gguf"
+            service = self._service(tmp)
+            try:
+                with self.assertRaises(RuntimeError):
+                    service.import_model_from_url(
+                        url,
+                        name="Cancel",
+                        release_id="local/url/cancel",
+                        piece_mb=1,
+                        layers=3,
+                        cancel_cb=lambda: True,
+                    )
+                leftovers = [
+                    p for p in Path(tmp).rglob("*") if p.is_file() and p.suffix in (".part", ".probe")
+                ]
+                self.assertEqual(leftovers, [])
+            finally:
+                _stop_payload_server(server, thread)
+                service.store.close()
+
+    def test_partial_entry_survives_restart_as_partial(self) -> None:
+        """ERR-01: sparse-partial после перезапуска — PARTIAL с частью VERIFIED."""
+        from tests.simulate_process import wait_until
+
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "tiny.gguf"
+            write_tiny_gguf(source)
+            original = source.read_bytes()
+            payload = original + b"\xab" * (1024 * 1024) + b"\x00" * (2 * 1024 * 1024)
+            server, thread = _serve_payload(payload, path="/tiny.gguf")
+            url = f"http://127.0.0.1:{server.server_address[1]}/tiny.gguf"
+            service = self._service(tmp)
+            try:
+                entry = service.import_model_from_url(
+                    url,
+                    name="SparseRestart",
+                    release_id="local/url/sparse-restart",
+                    piece_mb=1,
+                    layers=3,
+                    max_size_gb=0.002,
+                    allow_partial=True,
+                )
+                self.assertEqual(entry.status, ModelStatus.PARTIAL)
+            finally:
+                _stop_payload_server(server, thread)
+                service.store.close()
+            restarted = self._service(tmp)
+            try:
+                restarted.start()
+                wait_until(
+                    lambda: (e := restarted.entry("local/url/sparse-restart")) is not None
+                    and e.status == ModelStatus.PARTIAL,
+                    timeout=20,
+                    label="partial after restart",
+                )
+                entry2 = restarted.entry("local/url/sparse-restart")
+                self.assertTrue(any(p == PieceStatus.VERIFIED for p in entry2.pieces), entry2.pieces)
+                self.assertTrue(any(p != PieceStatus.VERIFIED for p in entry2.pieces), entry2.pieces)
+            finally:
+                restarted.shutdown()
+                restarted.store.close()
+
     def test_url_import_builds_signed_multi_file_torrent(self) -> None:
         from torr_ai.swarm.bep19 import torrent_summary
 

@@ -532,8 +532,20 @@ class ApplicationService:
                         entry.status = ModelStatus.READY
                         entry.last_error = ""
                     else:
-                        entry.status = ModelStatus.UNVERIFIED
-                        entry.last_error = "; ".join(entry.verification.reasons[:2])
+                        # ERR-01: sparse-partial после перезапуска выглядит
+                        # полным по размеру — верификация кусков по хешам
+                        # отличает частичную загрузку от неподписанной.
+                        verified = self._sync_partial_pieces(entry)
+                        if verified and verified < len(entry.pieces):
+                            entry.status = ModelStatus.PARTIAL
+                            entry.last_error = (
+                                f"Недокачанная: проверено кусков {verified}/{len(entry.pieces)}, "
+                                "ожидание других сидов."
+                            )
+                            self._wait_for_peers.add(entry.id)
+                        else:
+                            entry.status = ModelStatus.UNVERIFIED
+                            entry.last_error = "; ".join(entry.verification.reasons[:2])
                 self.store.save_torrent(entry)
                 self.bus.publish("torrents", self.entries)
                 self.log(f"Проверка завершена: {entry.manifest.name} ({entry.status.value})")
@@ -945,81 +957,91 @@ class ApplicationService:
                     fh.seek(seg_start)
                     fh.write(data[seg_start - base : seg_end - base])
 
-            with open(source_part, "wb") as fh:
-                while True:
-                    while pause_cb and pause_cb():
-                        if cancel_cb and cancel_cb():
-                            raise RuntimeError("Загрузка отменена")
-                        time.sleep(0.1)
-                    if cancel_cb and cancel_cb():
-                        raise RuntimeError("Загрузка отменена")
-                    chunk = resp.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    downloaded += len(chunk)
-                    file_hasher.update(chunk)
-                    # hash full stream by pieces (for manifest SHA-256 and torrent SHA-1)
-                    offset = 0
-                    while offset < len(chunk):
-                        take = min(piece_size - piece_bytes, len(chunk) - offset)
-                        part = chunk[offset:offset + take]
-                        piece_hasher.update(part)
-                        sha1_hasher.update(part)
-                        piece_bytes += take
-                        offset += take
-                        if piece_bytes == piece_size:
-                            piece_hashes.append(piece_hasher.hexdigest())
-                            sha1_piece_hashes.append(sha1_hasher.hexdigest())
-                            piece_hasher = hashlib.sha256()
-                            sha1_hasher = hashlib.sha1()
-                            piece_bytes = 0
-                    # TEST-09: при частичном импорте сохраняем тензорные
-                    # диапазоны в разреженный файл вместо префикса.
-                    chunk_start = stream_offset
-                    stream_offset += len(chunk)
-                    if sparse_pending and ranges is None:
-                        probe_buffer += chunk
-                        if len(probe_buffer) >= 1024 * 1024:
-                            probe_path.write_bytes(bytes(probe_buffer))
-                            try:
-                                ranges = partial_keep_ranges(probe_path, keep_limit, total_size=total)
-                            except Exception:
-                                ranges = None
-                            if ranges:
-                                self._sparse_extend(source_part, total)
-                                _write_ranges(fh, bytes(probe_buffer), 0)
-                                kept = sum(end - start for start, end in ranges)
-                                probe_buffer.clear()
-                                probe_path.unlink(missing_ok=True)
-                            elif len(probe_buffer) > 64 * 1024 * 1024:
-                                sparse_pending = False
-                                fh.seek(0)
-                                fh.write(bytes(probe_buffer[:keep_limit]))
-                                kept = min(len(probe_buffer), keep_limit)
-                                probe_buffer.clear()
-                                probe_path.unlink(missing_ok=True)
-                    elif ranges:
-                        _write_ranges(fh, chunk, chunk_start)
-                    elif not sparse_pending and (keep_limit <= 0 or kept < keep_limit):
-                        can_write = len(chunk) if keep_limit <= 0 else min(len(chunk), keep_limit - kept)
-                        if can_write > 0:
-                            fh.write(chunk[:can_write])
-                            kept += can_write
-                    if progress_cb:
-                        elapsed = max(time.monotonic() - started, 0.001)
-                        progress_cb({
-                            "downloaded": downloaded,
-                            "total": total,
-                            "speed": downloaded / elapsed,
-                            "path": str(source_part),
-                            "partial": bool(keep_limit and keep_limit < total),
-                        })
-                if sparse_pending and ranges is None and probe_buffer:
-                    fh.seek(0)
-                    fh.write(bytes(probe_buffer[:keep_limit]))
-                    fh.truncate(min(len(probe_buffer), keep_limit))
-                    kept = min(len(probe_buffer), keep_limit)
-            probe_path.unlink(missing_ok=True)
+            failed_download = False
+            try:
+                with open(source_part, "wb") as fh:
+                    try:
+                        while True:
+                            while pause_cb and pause_cb():
+                                if cancel_cb and cancel_cb():
+                                    raise RuntimeError("Загрузка отменена")
+                                time.sleep(0.1)
+                            if cancel_cb and cancel_cb():
+                                raise RuntimeError("Загрузка отменена")
+                            chunk = resp.read(1024 * 1024)
+                            if not chunk:
+                                break
+                            downloaded += len(chunk)
+                            file_hasher.update(chunk)
+                            # hash full stream by pieces (for manifest SHA-256 and torrent SHA-1)
+                            offset = 0
+                            while offset < len(chunk):
+                                take = min(piece_size - piece_bytes, len(chunk) - offset)
+                                part = chunk[offset:offset + take]
+                                piece_hasher.update(part)
+                                sha1_hasher.update(part)
+                                piece_bytes += take
+                                offset += take
+                                if piece_bytes == piece_size:
+                                    piece_hashes.append(piece_hasher.hexdigest())
+                                    sha1_piece_hashes.append(sha1_hasher.hexdigest())
+                                    piece_hasher = hashlib.sha256()
+                                    sha1_hasher = hashlib.sha1()
+                                    piece_bytes = 0
+                            # TEST-09: при частичном импорте сохраняем тензорные
+                            # диапазоны в разреженный файл вместо префикса.
+                            chunk_start = stream_offset
+                            stream_offset += len(chunk)
+                            if sparse_pending and ranges is None:
+                                probe_buffer += chunk
+                                if len(probe_buffer) >= 1024 * 1024:
+                                    probe_path.write_bytes(bytes(probe_buffer))
+                                    try:
+                                        ranges = partial_keep_ranges(probe_path, keep_limit, total_size=total)
+                                    except Exception:
+                                        ranges = None
+                                    if ranges:
+                                        self._sparse_extend(source_part, total)
+                                        _write_ranges(fh, bytes(probe_buffer), 0)
+                                        kept = sum(end - start for start, end in ranges)
+                                        probe_buffer.clear()
+                                        probe_path.unlink(missing_ok=True)
+                                    elif len(probe_buffer) > 64 * 1024 * 1024:
+                                        sparse_pending = False
+                                        fh.seek(0)
+                                        fh.write(bytes(probe_buffer[:keep_limit]))
+                                        kept = min(len(probe_buffer), keep_limit)
+                                        probe_buffer.clear()
+                                        probe_path.unlink(missing_ok=True)
+                            elif ranges:
+                                _write_ranges(fh, chunk, chunk_start)
+                            elif not sparse_pending and (keep_limit <= 0 or kept < keep_limit):
+                                can_write = len(chunk) if keep_limit <= 0 else min(len(chunk), keep_limit - kept)
+                                if can_write > 0:
+                                    fh.write(chunk[:can_write])
+                                    kept += can_write
+                            if progress_cb:
+                                elapsed = max(time.monotonic() - started, 0.001)
+                                progress_cb({
+                                    "downloaded": downloaded,
+                                    "total": total,
+                                    "speed": downloaded / elapsed,
+                                    "path": str(source_part),
+                                    "partial": bool(keep_limit and keep_limit < total),
+                                })
+                        if sparse_pending and ranges is None and probe_buffer:
+                            fh.seek(0)
+                            fh.write(bytes(probe_buffer[:keep_limit]))
+                            fh.truncate(min(len(probe_buffer), keep_limit))
+                            kept = min(len(probe_buffer), keep_limit)
+                        probe_path.unlink(missing_ok=True)
+                    except BaseException:
+                        failed_download = True
+                        raise
+            finally:
+                if failed_download:
+                    source_part.unlink(missing_ok=True)
+                    probe_path.unlink(missing_ok=True)
         if downloaded <= 0:
             source_part.unlink(missing_ok=True)
             raise RuntimeError("Пустой ответ при загрузке модели")

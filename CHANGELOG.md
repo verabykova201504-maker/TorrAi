@@ -104,6 +104,16 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Fixed
 
+- Cancelled/failed URL imports no longer leave multi-GB `.part` files in
+  downloads (ERR-01): the streaming loop cleans up its `.part` and `.probe`
+  files in a `finally` block. Regression test asserts a cancelled import
+  leaves neither behind.
+- Sparse partial entries survive restart as PARTIAL (ERR-01): the
+  background verification recounts pieces by hash when integrity fails, so
+  a sparse partial (full apparent size, missing pieces) returns to PARTIAL
+  with wait-for-peers instead of being marked UNVERIFIED — previously the
+  size-based partial check could not see sparseness and R13 stayed blocked
+  with a misleading status.
 - Tokenizer failures in distributed real forward (TEST-04): a prompt token
   missing from the GGUF vocabulary (e.g. the default Russian system prompt
   against a tiny-vocabulary model) now ends the stream with a clean
