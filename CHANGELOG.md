@@ -16,6 +16,10 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- macOS portable build in CI (OPS-13): a dedicated `portable-macos` job
+  builds the PyInstaller onedir on `macos-latest`, smoke-launches the
+  binary offscreen (must still be alive after 20 s) and publishes
+  `TorrAi-macos-arm64.tar.gz` as a workflow artifact.
 - Linux portable build in CI (OPS-12): a dedicated `portable-linux` job
   builds the PyInstaller onedir on Ubuntu, smoke-launches the binary
   offscreen (must still be alive after 25 s) and publishes
