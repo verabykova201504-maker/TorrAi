@@ -8336,6 +8336,62 @@ class GpuOffloadAndAttachmentLimitTests(unittest.TestCase):
             self.assertEqual(load_attachment(big, max_bytes=4096).size, 2048)
 
 
+class DirectoryJournalTests(unittest.TestCase):
+    """TRUST-04: append-only журнал каталога (union свежее индекса)."""
+
+    def test_journal_salt_distinct_per_seq(self) -> None:
+        from torr_ai.swarm.dht import directory_journal_salt
+
+        self.assertNotEqual(
+            directory_journal_salt("rel", "node-a", 1),
+            directory_journal_salt("rel", "node-a", 2),
+        )
+        self.assertNotEqual(
+            directory_journal_salt("rel", "node-a", 1),
+            directory_journal_salt("rel", "node-b", 1),
+        )
+
+    def test_journal_entry_roundtrip_via_memory_session(self) -> None:
+        from torr_ai.core.models import Settings as _S
+        from torr_ai.swarm.dht import (
+            FakeDhtSession,
+            build_directory,
+            derive_node_dht_keys,
+            directory_journal_salt,
+            verify_directory,
+        )
+        from torr_ai.trust.signing import Signer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = _S(mesh_secret="journal-secret")
+            signer = Signer(Path(tmp) / "k.key")
+            manifest = small_manifest(signer)
+            session = FakeDhtSession()
+            keys = derive_node_dht_keys(settings.mesh_secret, "node-journal")
+            salt = directory_journal_salt(manifest.release_id, "node-journal", 7)
+            data = build_directory(
+                settings.mesh_secret,
+                manifest.release_id,
+                [
+                    {
+                        "node_id": "node-journal",
+                        "layers": [0, 1],
+                        "ts": int(time.time()),
+                        "ver": 7,
+                        "pubkey": "",
+                    }
+                ],
+                version=7,
+            )
+            self.assertTrue(session.put(keys, salt, data, timeout=1.0))
+            item = session.get(keys, salt, timeout=1.0)
+            self.assertIsNotNone(item)
+            parsed = verify_directory(settings.mesh_secret, keys, salt, item)
+            self.assertIsNotNone(parsed)
+            self.assertEqual(parsed[0]["node_id"], "node-journal")
+            self.assertEqual(parsed[0]["layers"], [0, 1])
+
+
 if __name__ == "__main__":
     unittest.main()
 

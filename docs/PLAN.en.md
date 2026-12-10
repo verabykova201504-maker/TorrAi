@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.52 · 2026-12-10
+**Plan version:** 1.53 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -256,6 +256,7 @@ the updated KV. The demo imitation stays only in `demo` and is never disguised a
 | OPS-05 | P2 | 🧪 Benchmarks: `tools/benchmark.py` (local .gguf import, kernel forward, RPC RTT); synthetic fixture, indicative machine-dependent numbers | `tools/benchmark.py`, `docs/` |
 | OPS-06 | P2 | ✅ OpenAPI schema for the local API: `openapi_schema()` (OpenAPI 3.0.3, all /v1/* routes) + `GET /openapi.json` endpoint | `inference/api.py`, `tests/` |
 | OPS-07 | P2 | ✅ Windows installer: `tools/installer.iss` + `tools/build_installer.ps1` (Inno Setup 6, EN/RU, shortcuts), verified by a real compile to `dist/TorrAi-Setup.exe` (~46 MB) | `tools/` |
+| DHT-01 | P2 | ✅ Append-only DHT catalog journal (implements the TRUST-04 recommendation): `journal:<node>:<seq>` records under monotonic version, union read by freshest seq, no shared-index write races | `swarm/dht.py`, `tests/` |
 
 ---
 
@@ -541,3 +542,4 @@ file and a URL on a real model.
 | 1.50 | 2026-12-10 | INFER-08/09 ✅: GPU-offload args and attachment limits formalised by tests |
 | 1.51 | 2026-12-10 | TRUST-04 ✅: CAS/catalog-consensus research in ARCHITECTURE RU/EN (append-only journal recommended) |
 | 1.52 | 2026-12-10 | OPS-07 ✅: Windows installer (Inno Setup), verified by compilation |
+| 1.53 | 2026-12-10 | DHT-01 ✅: append-only DHT catalog journal with union reads by seq |

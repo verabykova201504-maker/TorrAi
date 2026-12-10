@@ -101,6 +101,14 @@ def directory_slot_salt(release_id: str, slot: int) -> bytes:
     return dht_salt(f"torr-ai-dir-slot-v1:{release_id}:{int(slot)}")
 
 
+DIRECTORY_JOURNAL_LIMIT = 16
+
+
+def directory_journal_salt(release_id: str, node_id: str, seq: int) -> bytes:
+    """TRUST-04: append-only запись журнала каталога одного узла."""
+    return dht_salt(f"torr-ai-dir-journal-v1:{release_id}:{node_id}:{int(seq)}")
+
+
 def directory_slot_for(node_id: str) -> int:
     digest = hashlib.sha256(str(node_id or "").encode("utf-8")).digest()
     return int.from_bytes(digest[:4], "big") % DIRECTORY_SLOTS
@@ -718,6 +726,23 @@ class DhtLayerDiscovery:
                 timeout=timeout,
                 label="запись узла в каталоге",
             )
+            # TRUST-04: append-only запись журнала — не перетирается гонкой
+            # публикаций общего индекса; читатель берёт свежайшую по seq.
+            try:
+                seq = own["ver"]
+                journal_salt = directory_journal_salt(
+                    release_id, self.discovery.node_id, seq
+                )
+                self._put(
+                    release_id,
+                    self.keys,
+                    journal_salt,
+                    shard,
+                    timeout=timeout,
+                    label="запись журнала каталога",
+                )
+            except Exception:
+                pass
             ok_slot = False
             if getattr(self.settings, "directory_slots_enabled", False):
                 # R28: указатель в одном из слотов. Конкурируют только узлы этого
@@ -914,6 +939,7 @@ class DhtLayerDiscovery:
             if getattr(self.settings, "directory_slots_enabled", False):
                 entries = self._merge_slots(entries, release_id, timeout)
             entries = self._merge_shards(entries, release_id, timeout)
+            entries = self._merge_journal(entries, release_id, timeout)
             return self._lookup_directory(
                 entries, legacy_key, release_id, layer_index, timeout
             )
@@ -970,6 +996,56 @@ class DhtLayerDiscovery:
             if parsed:
                 extra.extend(parsed)
         return merge_directory_entries(entries, extra, require_self_certified=self_certified)
+
+    def _merge_journal(
+        self, entries: list[dict], release_id: str, timeout: float
+    ) -> list[dict]:
+        """TRUST-04: union append-only журнала по известным узлам (seq из ver)."""
+        session = self._ensure_session()
+        if session is None:
+            return entries
+        self_certified = bool(getattr(self.discovery, "require_self_certified", False))
+        known_ids = {entry["node_id"] for entry in entries}
+        try:
+            known_ids.update(info.node_id for info in self.discovery.nodes(release_id))
+        except Exception:
+            pass
+        freshest: dict[str, dict] = {}
+        for node_id in sorted(known_ids):
+            keys = derive_node_dht_keys(self.settings.mesh_secret, node_id)
+            best: dict | None = None
+            for seq in range(DIRECTORY_JOURNAL_LIMIT, 0, -1):
+                salt = directory_journal_salt(release_id, node_id, seq)
+                try:
+                    item = session.get(keys, salt, timeout=timeout)
+                except Exception:
+                    item = None
+                if item is None:
+                    continue
+                parsed = verify_directory(
+                    self.settings.mesh_secret,
+                    keys,
+                    salt,
+                    item,
+                    require_self_certified=self_certified,
+                )
+                if not parsed:
+                    continue
+                candidate = next(
+                    (e for e in parsed if e.get("node_id") == node_id), None
+                )
+                if candidate is not None:
+                    best = candidate
+                    break
+            if best is not None:
+                freshest[node_id] = best
+        if not freshest:
+            return entries
+        # Журнал моложе индекса по определению (seq = ver публикации):
+        # мержим с приоритетом журнальных записей через ver/ts порядок.
+        return merge_directory_entries(
+            list(freshest.values()) + entries, require_self_certified=self_certified
+        )
 
     def _merge_shards(
         self, entries: list[dict], release_id: str, timeout: float
