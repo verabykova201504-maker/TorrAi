@@ -8,9 +8,15 @@ SPEC_FILE/SPECPATH внутри spec указывают на каталог tool
 корень проекта вычисляется относительно него — сборку можно запускать
 из любого рабочего каталога.
 """
+import shutil
+import sys
 from pathlib import Path
 
 ROOT = Path(SPECPATH).resolve().parent  # tools/ -> корень репозитория
+# OPS-12: иконка .ico работает только на Windows; UPX — только если бинарь есть
+# (на чистом ubuntu-latest его нет, сборка без него валидна).
+USE_UPX = shutil.which("upx") is not None
+ICON = str(ROOT / "tools" / "torrai.ico") if sys.platform == "win32" else None
 
 a = Analysis(
     [str(ROOT / "run.py")],
@@ -75,14 +81,14 @@ exe = EXE(
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    upx=USE_UPX,
     console=False,
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=str(ROOT / "tools" / "torrai.ico"),
+    icon=ICON,
 )
 
 coll = COLLECT(
@@ -90,7 +96,7 @@ coll = COLLECT(
     a.binaries,
     a.datas,
     strip=False,
-    upx=True,
+    upx=USE_UPX,
     upx_exclude=[],
     name="TorrAi",
 )
