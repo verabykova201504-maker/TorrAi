@@ -8134,7 +8134,12 @@ class KvSessionTests(unittest.TestCase):
         self.assertEqual(server._kv_load(("rel", 0, "s0"), dim=1, window=4), [])
 
     def test_rpc_session_kv_is_owned_by_node(self) -> None:
-        from torr_ai.inference.node import LayerNodeServer, LayerSource, RemoteLayerClient
+        from torr_ai.inference.node import (
+            LayerNodeServer,
+            LayerSource,
+            RemoteLayerClient,
+            layer_transform_with_kv,
+        )
         from torr_ai.trust.signing import Signer
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -8146,20 +8151,29 @@ class KvSessionTests(unittest.TestCase):
             address = node.start(port=0)
             client = RemoteLayerClient(settings)
             try:
-                _first, kv1 = client.forward_state(
+                first, kv1 = client.forward_state(
                     address, manifest.release_id, 0, [0.1, -0.2, 0.3], window=4, session="chat-1"
                 )
-                # Клиент не присылает KV второй раз — узел помнит сессию сам.
+                # PERF-06: в сессионном режиме KV в ответ не возвращается.
+                self.assertEqual(kv1, [])
+                # Клиент не присылает KV второй раз — узел помнит сессию сам:
+                # результат равен локальному stub с KV=[первый результат].
                 second, kv2 = client.forward_state(
                     address, manifest.release_id, 0, [0.4, -0.5, 0.6], kv=[], window=4, session="chat-1"
                 )
-                self.assertEqual(len(kv1), 1)
-                self.assertEqual(len(kv2), 2)
-                self.assertEqual(kv2[-1], second)
-                _third, kv_other = client.forward_state(
+                self.assertEqual(kv2, [])
+                expected_second, _ = layer_transform_with_kv(
+                    manifest.release_id, 0, [0.4, -0.5, 0.6], [first], 4
+                )
+                self.assertEqual(second, expected_second)
+                third, kv_other = client.forward_state(
                     address, manifest.release_id, 0, [0.1, 0.2, 0.3], kv=[], window=4, session="chat-2"
                 )
-                self.assertEqual(len(kv_other), 1)
+                self.assertEqual(kv_other, [])
+                expected_third, _ = layer_transform_with_kv(
+                    manifest.release_id, 0, [0.1, 0.2, 0.3], [], 4
+                )
+                self.assertEqual(third, expected_third)
             finally:
                 node.stop()
 
@@ -8230,6 +8244,64 @@ class DistRpcRetryTests(unittest.TestCase):
         self.assertEqual(captured[0]["kv"], [])
         self.assertEqual(captured[0]["session"], "s1")
         self.assertEqual(captured[1]["kv"], [[9.0, 9.0]])
+
+    def test_session_response_without_kv_body_accepted(self) -> None:
+        """PERF-06: kv=[] + kv_len принимается; в запросе kv_accept выставлен."""
+        from torr_ai.inference import node as node_module
+        from torr_ai.inference.node import RemoteLayerClient, canonical_json, hmac_hex
+
+        settings = Settings(mesh_secret="retry-secret", layer_node_tls=False)
+        captured: list[dict] = []
+
+        def fake_urlopen(request, timeout=None, context=None):
+            captured.append(json.loads(request.data.decode("utf-8")))
+            real_kv = [[0.1, 0.2]]
+            payload = {
+                "release": "test/model-q4",
+                "index": 0,
+                "activation": [0.1, 0.2],
+                "sha256": hashlib.sha256(canonical_json([0.1, 0.2])).hexdigest(),
+                "kv": [],
+                "kv_len": 1,
+                "kv_sha256": hashlib.sha256(canonical_json(real_kv)).hexdigest(),
+                "window": 4,
+                "session": "s1",
+            }
+            body = canonical_json(payload)
+            headers = {
+                "X-TorrAi-Sig": hmac_hex(settings.mesh_secret, hashlib.sha256(body).digest()),
+                "X-TorrAi-Sha256": hashlib.sha256(body).hexdigest(),
+            }
+
+            class FakeResponse:
+                def __init__(self) -> None:
+                    self.headers = headers
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+                def read(self) -> bytes:
+                    return body
+
+            return FakeResponse()
+
+        original = node_module.urllib.request.urlopen
+        node_module.urllib.request.urlopen = fake_urlopen
+        try:
+            client = RemoteLayerClient(settings)
+            values, kv = client.forward_state(
+                "127.0.0.1:1", "test/model-q4", 0, [0.1, 0.2],
+                kv=[[9.0, 9.0]], window=4, session="s1",
+            )
+        finally:
+            node_module.urllib.request.urlopen = original
+        self.assertTrue(captured[0].get("kv_accept"))
+        self.assertEqual(captured[0]["kv"], [])
+        self.assertEqual(values, [0.1, 0.2])
+        self.assertEqual(kv, [])
 
     def test_retry_on_503_then_success(self) -> None:
         from torr_ai.inference import node as node_module

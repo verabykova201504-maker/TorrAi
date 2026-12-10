@@ -14,6 +14,13 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- KV omitted from session-mode RPC responses (PERF-06): clients advertising
+  `kv_accept` receive `kv=[]` plus `kv_len` instead of the full KV (the KV
+  hash stays in the response and the body remains HMAC-signed), complementing
+  DIST-14's request-side omission. The SmolLM2 distributed benchmark (15
+  remote blocks, 32 tokens) drops 35.8 s → 19.1 s with identical tokens.
+  The flag is optional, so older nodes/clients keep the previous full-KV
+  exchange in both directions.
 - Vectorized KV/activation cleaning and greedy sampling (PERF-05):
   `_clean_activation` and `_kv_rows` now validate via a single numpy
   `asarray` + `isfinite` pass instead of per-element Python loops (the

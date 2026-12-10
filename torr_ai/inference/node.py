@@ -970,12 +970,17 @@ class LayerNodeServer:
                             updated_kv = outer._kv_put(
                                 kv_key, updated_kv, len(result), window
                             )
+                        # PERF-06: клиент с kv_accept в сессионном режиме не
+                        # нуждается в теле KV (хранит владелец) — отдаём пустой
+                        # список и длину; хеш настоящего KV остаётся для логов.
+                        omit_kv = bool(session_id and payload.get("kv_accept"))
                         response_data = {
                             "release": release_id,
                             "index": index,
                             "activation": result,
                             "sha256": hashlib.sha256(canonical_json(result)).hexdigest(),
-                            "kv": updated_kv,
+                            "kv": [] if omit_kv else updated_kv,
+                            "kv_len": _kv_length(updated_kv),
                             "kv_sha256": hashlib.sha256(canonical_json(updated_kv)).hexdigest(),
                             "window": window,
                             "session": session_id,
@@ -1572,6 +1577,9 @@ class RemoteLayerClient:
             }
             if session:
                 payload["session"] = str(session)[:128]
+                # PERF-06: узел знаком с флагом отвечает kv=[] + kv_len;
+                # старые узлы его игнорируют и шлют полный KV (совместимо).
+                payload["kv_accept"] = True
             voucher_data = None
             try:
                 if (
@@ -1618,18 +1626,30 @@ class RemoteLayerClient:
             raise NodeUnavailable("узел ответил не за запрошенный слой")
         try:
             values = _clean_activation(result.get("activation"))
-            updated_kv = _clean_kv(result.get("kv"), len(values), window)
+            raw_kv = result.get("kv")
+            kv_len_header = result.get("kv_len")
+            # PERF-06: сессионный ответ без тела KV — валидируем длину;
+            # целостность тела уже покрыта HMAC-подписью ответа.
+            omit_kv = bool(
+                session
+                and raw_kv == []
+                and isinstance(kv_len_header, int)
+                and not isinstance(kv_len_header, bool)
+                and kv_len_header >= 0
+            )
+            updated_kv = [] if omit_kv else _clean_kv(raw_kv, len(values), window)
         except ValueError as exc:
             raise NodeUnavailable(str(exc)) from exc
         if len(values) != len(clean_activation):
             raise NodeUnavailable("узел вернул активацию неверной формы")
         if result.get("sha256") != hashlib.sha256(canonical_json(values)).hexdigest():
             raise NodeUnavailable("R1: хеш активации от узла не совпал")
-        if result.get("kv_sha256") != hashlib.sha256(canonical_json(updated_kv)).hexdigest():
+        if not omit_kv and result.get("kv_sha256") != hashlib.sha256(canonical_json(updated_kv)).hexdigest():
             raise NodeUnavailable("R1: хеш KV от узла не совпал")
         if session:
             # DIST-05: длину сессионного KV клиент не знает — проверяем только окно.
-            if _kv_length(updated_kv) > window:
+            kv_length = int(kv_len_header) if omit_kv else _kv_length(updated_kv)
+            if kv_length > window:
                 raise NodeUnavailable("узел вернул слишком длинный KV-контекст")
         elif _kv_length(updated_kv) > _kv_length(clean_kv) + 1:
             raise NodeUnavailable("узел вернул слишком длинный KV-контекст")
