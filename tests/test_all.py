@@ -6054,6 +6054,71 @@ class OrchestratorTests(unittest.TestCase):
             self.assertFalse(two.get("throttled", False))
             self.assertTrue(again.get("throttled", False))
 
+    def test_replication_peer_cooldown_after_failure(self) -> None:
+        """ERR-03: пир, отказавший по слою, уходит в cooldown — следующий
+        цикл репликации берёт слой у здорового пира, а не долбит плохого."""
+        from torr_ai.inference.orchestrator import LayerOrchestrator
+
+        with tempfile.TemporaryDirectory() as tmp:
+            signer = Signer(Path(tmp) / "key.key")
+            entry = self._entry(signer)
+            settings = Settings(
+                mesh_secret="s",
+                replication_retry_s=3600.0,
+                replication_interval_s=3600.0,
+            )
+            orch = LayerOrchestrator(settings)
+            bad = PeerInfo("bad:1", layers=[0, 1, 2, 3], latency_ms=1.0)
+            good = PeerInfo("good:1", layers=[0, 1, 2, 3], latency_ms=50.0)
+            calls: list[tuple[int, str]] = []
+
+            def fetcher(_entry, index, peer):
+                calls.append((index, peer.address))
+                return peer.address != "bad:1"
+
+            first = orch.auto_replicate(entry, [bad, good], fetcher=fetcher, max_layers=1)
+            self.assertTrue(calls)
+            self.assertTrue(all(address == "bad:1" for _, address in calls))
+            self.assertFalse(first["fetched"])
+            # Общий троттлинг истёк, персональный cooldown пира — нет.
+            orch._last_replication.pop(entry.id, None)
+            orch._retry_after.clear()
+            before = len(calls)
+            second = orch.auto_replicate(entry, [bad, good], fetcher=fetcher, max_layers=1)
+            new_calls = calls[before:]
+            self.assertTrue(new_calls)
+            self.assertTrue(all(address == "good:1" for _, address in new_calls))
+            self.assertTrue(second["fetched"])
+
+    def test_replication_only_bad_peer_is_skipped_without_fetch(self) -> None:
+        """ERR-03: только отказавший пир — слой пропускается без повторного обращения."""
+        from torr_ai.inference.orchestrator import LayerOrchestrator
+
+        with tempfile.TemporaryDirectory() as tmp:
+            signer = Signer(Path(tmp) / "key.key")
+            entry = self._entry(signer)
+            settings = Settings(
+                mesh_secret="s",
+                replication_retry_s=3600.0,
+                replication_interval_s=3600.0,
+            )
+            orch = LayerOrchestrator(settings)
+            bad = PeerInfo("bad:1", layers=[0, 1, 2, 3], latency_ms=1.0)
+            calls: list[tuple[int, str]] = []
+
+            def fetcher(_entry, index, peer):
+                calls.append((index, peer.address))
+                return False
+
+            orch.auto_replicate(entry, [bad], fetcher=fetcher, max_layers=1)
+            self.assertTrue(calls)
+            orch._last_replication.pop(entry.id, None)
+            orch._retry_after.clear()
+            before = len(calls)
+            again = orch.auto_replicate(entry, [bad], fetcher=fetcher, max_layers=1)
+            self.assertEqual(len(calls), before)
+            self.assertFalse(again["fetched"])
+
     def test_missing_layer_blocks_ready(self) -> None:
         from torr_ai.inference.orchestrator import LayerOrchestrator
 
@@ -8854,6 +8919,39 @@ class OrchestratorActionTests(unittest.TestCase):
                     service.replicate_layer("local/missing", 0)
                 with self.assertRaises(RuntimeError):
                     service.replicate_layer(entry.id, 999)
+            finally:
+                service.store.close()
+
+    def test_replicate_layer_failure_log_is_deduped(self) -> None:
+        """ERR-03: повторный отказ того же пира по слою не спамит лог."""
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as tmp:
+            service = UrlImportTests._service(tmp)
+            try:
+                entry = service.add_torrent(small_manifest(service.signer))
+                entry.manifest.layers[0].sha256 = "ab" * 32
+
+                def failing_fetch(*_args, **_kwargs):
+                    raise RuntimeError("HTTP Error 404: Not Found")
+
+                service.remote_layers.fetch_layer = failing_fetch
+                peer = SimpleNamespace(address="https://127.0.0.1:9")
+                self.assertFalse(service._replicate_layer(entry, 0, peer))
+                self.assertFalse(service._replicate_layer(entry, 0, peer))
+                rows = service.store.conn.execute(
+                    "SELECT payload FROM events WHERE topic = 'log'"
+                ).fetchall()
+                hits = []
+                for row in rows:
+                    raw = str(row[0])
+                    try:
+                        text = json.loads(raw)
+                    except Exception:
+                        text = raw
+                    if isinstance(text, str) and "не отдал слой 0" in text:
+                        hits.append(text)
+                self.assertEqual(len(hits), 1, hits)
             finally:
                 service.store.close()
 

@@ -263,6 +263,9 @@ class ApplicationService:
         self._pending_entries: dict[str, TorrentEntry] = {}
         # Partial URL imports waiting for peers to appear before resuming.
         self._wait_for_peers: set[str] = set()
+        # ERR-03: последние отметки одинаковых отказов репликации в логе —
+        # один и тот же пир/слой/404 не спамит события сотнями строк.
+        self._replication_fail_logged: dict[tuple[str, str, int], float] = {}
         # Startup verification is deferred to a background thread so the UI opens instantly.
         self._verify_queue: list[str] = []
         self._verify_stop = threading.Event()
@@ -2046,7 +2049,20 @@ class ApplicationService:
                 peer.address, entry.id, index, layer.sha256
             )
         except Exception as exc:
-            self.log(f"репликация: {peer.address} не отдал слой {index}: {exc}")
+            # ERR-03: дедупликация одинакового отказа в логе (окно 600 с по
+            # ключу пир+релиз+слой) — в events живого узла были сотни
+            # одинаковых строк «не отдал слой … 404» подряд.
+            log_key = (peer.address, entry.id, index)
+            now = time.monotonic()
+            if now - self._replication_fail_logged.get(log_key, float("-inf")) > 600.0:
+                self.log(f"репликация: {peer.address} не отдал слой {index}: {exc}")
+                self._replication_fail_logged[log_key] = now
+                if len(self._replication_fail_logged) > 512:
+                    self._replication_fail_logged = {
+                        key: stamp
+                        for key, stamp in self._replication_fail_logged.items()
+                        if now - stamp <= 600.0
+                    }
             return False
         if not self._store_layer(entry, layer, data):
             return False

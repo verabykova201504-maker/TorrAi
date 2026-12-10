@@ -122,6 +122,12 @@ class LayerOrchestrator:
         # есть равный по стоимости. Ключ: (release, layer, address).
         self._seed_usage: dict[tuple[str, int, str], tuple[int, float]] = {}
         self._retry_after: dict[tuple[str, int], float] = {}
+        # ERR-03: cooldown по паре (релиз, слой, пир) с экспоненциальным
+        # ростом. Пир, рекламирующий слой, которого у него нет (404),
+        # воскрешается свежей DHT-рекламой в observe() каждый цикл —
+        # mark_failure один не останавливает повторный выбор именно его.
+        self._peer_layer_retry: dict[tuple[str, int, str], float] = {}
+        self._peer_layer_failures: dict[tuple[str, int, str], int] = {}
         self._routes: list[dict[str, Any]] = []
         self._seeds: list[dict[str, Any]] = []
         self._events: list[dict[str, Any]] = []
@@ -608,6 +614,21 @@ class LayerOrchestrator:
         candidates = [
             peer for peer in merged if peer.alive and peer.has_layer(index)
         ]
+        if purpose == "replication" and candidates:
+            # ERR-03: не выбираем для репликации пира, недавно отказавшего
+            # именно по этому слою (cooldown в auto_replicate), даже если
+            # свежая реклама снова подняла его alive-флаг.
+            now_retry = time.time()
+            with self._lock:
+                cooling = {
+                    addr
+                    for (rel_id, idx, addr), until in self._peer_layer_retry.items()
+                    if rel_id == entry.id and idx == index and until > now_retry
+                }
+            if cooling:
+                candidates = [
+                    peer for peer in candidates if _norm(peer.address) not in cooling
+                ]
         if not candidates:
             return None
         usage_penalty = float(
@@ -730,6 +751,9 @@ class LayerOrchestrator:
                 with self._lock:
                     self._stats["replicated_layers"] += 1
                     self._retry_after.pop((entry.id, state.index), None)
+                    peer_key = (entry.id, state.index, _norm(choice.peer.address))
+                    self._peer_layer_retry.pop(peer_key, None)
+                    self._peer_layer_failures.pop(peer_key, None)
                 self._event(
                     "replicate",
                     f"слой {state.index} дотянут как клон от {choice.peer.address}: {choice.reason}",
@@ -740,6 +764,21 @@ class LayerOrchestrator:
             else:
                 retry = max(5.0, float(getattr(self.settings, "replication_retry_s", 90.0) or 90.0))
                 self._retry_after[(entry.id, state.index)] = time.time() + retry
+                # ERR-03: персональный cooldown пира по слою растёт экспоненциально
+                # (база — replication_retry_s, потолок — час); сброс — только
+                # успешной отдачей этого слоя этим пиром (ветка выше).
+                peer_key = (entry.id, state.index, _norm(choice.peer.address))
+                with self._lock:
+                    streak = self._peer_layer_failures.get(peer_key, 0) + 1
+                    self._peer_layer_failures[peer_key] = streak
+                    cooldown = min(retry * (2 ** min(streak - 1, 6)), 3600.0)
+                    self._peer_layer_retry[peer_key] = time.time() + cooldown
+                    if len(self._peer_layer_retry) > 2048:
+                        cutoff = time.time()
+                        for key, until in list(self._peer_layer_retry.items()):
+                            if until <= cutoff:
+                                self._peer_layer_retry.pop(key, None)
+                                self._peer_layer_failures.pop(key, None)
                 self.mark_failure(choice.peer.address, f"не отдал слой {state.index}")
         return {"fetched": fetched, "skipped": skipped, "errors": errors}
 

@@ -14,6 +14,14 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Fixed
 
+- Replication no longer retries a peer that 404s on a layer every cycle
+  (ERR-03): a peer advertising a layer it does not serve was resurrected by
+  each fresh DHT advertisement (`observe()` resets `alive`), producing
+  hundreds of identical "не отдал слой … 404" events. Replication now keeps
+  a per-(release, layer, peer) cooldown with exponential backoff (base
+  `replication_retry_s`, capped at 3600 s, reset on success), selection for
+  replication skips cooling peers in favour of healthy ones, and identical
+  failure log lines are deduplicated over a 600 s window.
 - Failed background URL imports no longer leave ghost releases (ERR-02):
   the placeholder manifest of `start_url_import_background` was persisted
   to the state DB before downloading, so a worker failure (e.g. quota)
