@@ -3,7 +3,7 @@
 > 🌐 **Язык / Language:** **Русский** · [English](PLAN.en.md) · [Правила](RULES.md) · [Архитектура](ARCHITECTURE.ru.md) · [Подробно](README.ru.md)
 
 **Статус:** живой документ. Обновляется в том же коммите, что и код (правило W7).
-**Версия плана:** 1.60 · 2026-12-10
+**Версия плана:** 1.61 · 2026-12-10
 **Цель:** довести TorrAi от сквозного демо-прототипа до полностью рабочего
 локального и распределённого прототипа с понятным, предсказуемым интерфейсом.
 
@@ -260,6 +260,7 @@
 | OPS-08 | P2 | ✅ Двухпроцессный E2E в CI: шаг `Two-node E2E simulation` в Windows-job `.github/workflows/ci.yml` запускает `tests/simulate_two_nodes.py` (как существующие smoke/simulation) и падает при его exit≠0; локально сценарий exit 0, F821 чист, YAML валиден; облачный прогон `9f99d91` — success | `.github/workflows/ci.yml`, `tests/` |
 | OPS-09 | P2 | ✅ Шаг `Two-node E2E simulation` также на Linux-job (снять `if: Windows`): сценарий платформонезависим (subprocess, эфемерные порты, `PYTHONPATH` выставляет сам); критерий выполнен — прогон `ceba2b9`: шаг `completed/success` и на `ubuntu-latest`, и на `windows-latest` (jobs API) | `.github/workflows/ci.yml`, `tests/` |
 | PERF-01 | P2 | ✅ Кэш деквантованных тензоров в `GgufFile.tensor()`: LRU с лимитом 256M элементов float32 (≈1 ГБ худший случай; меньший лимит бесполезен — циклический доступ по слоям даёт нулевой hit-rate). Результат на SmolLM2-135M: 24.9 с → 4.3 с на префилл+4 токена (×5.8), токены те же («Paris. Paris is»); тесты ядра зелёные | `inference/gguf.py`, `tests/` |
+| TEST-01 | P2 | ✅ Два сервиса E2E одной машины: `tests/simulate_two_services.py` — сервис A импортирует GGUF, публикует релиз (хеши слоёв) и слои в DHT (FakeDhtSession), сервис B (отдельный data_dir, пин ключа A) докачивает все слои, файл сходится побайтно, куски сверены, чат отвечает; сценарий exit 0. Попутно исправлены: `SwarmService.add` затирал VERIFIED куски импорта, `LayerInfo.offset` (слои одного куска перезаписывали друг друга), пометка куска VERIFIED только при полной побайтной комплектности, устаревший список квантов DIST-09. Оговорка: одна машина/процесс, физические машины не проверялись | `tests/`, `swarm/service.py`, `app/service.py`, `inference/node.py`, `storage/cache.py`, `core/models.py` |
 
 ---
 
@@ -419,7 +420,7 @@
 | Simulation | сквозные сценарии процесса | `$env:PYTHONPATH='.'; python tests/simulate_process.py` |
 | Docs | ссылки, fences, обязательные файлы, RU/EN | `python tools/check_docs.py` |
 | Static | `compileall`, неопределённые имена, mojibake | CI |
-| E2E (P2) | два узла: импорт → сидинг → скачивание → чат | `python tests/simulate_two_nodes.py` (distributed RPC + потеря узла + reroute; полный торрент-путь между машинами не покрыт) |
+| E2E (P2) | два узла: импорт → сидинг → скачивание → чат | `python tests/simulate_two_nodes.py` (distributed RPC + потеря узла + reroute) и `python tests/simulate_two_services.py` (два сервиса: импорт → публикация → DHT-докачка → чат; физические машины не покрыты) |
 
 ### 6.2. Обязательные регрессии
 
@@ -553,3 +554,4 @@
 | 1.58 | 2026-12-10 | OPS-09 ✅: двухпроцессный E2E также на Linux-CI (прогон `ceba2b9` success на обеих ОС); OPS-05 🧪→✅ (реальные данные проверены) |
 | 1.59 | 2026-12-10 | PERF-01 ✅: LRU-кэш деквантованных тензоров (256M элементов); SmolLM2-135M 24.9 с → 4.3 с на префилл+4 токена |
 | 1.60 | 2026-12-10 | OPS-04 ✅: `tools/release.py` (bump/cut, синхронизация версии), changelog нарезан как `[0.1.0] - 2026-12-10`; `ReleaseScriptTests` |
+| 1.61 | 2026-12-10 | TEST-01 ✅: два сервиса E2E (`simulate_two_services.py`); фиксы `SwarmService.add`, `LayerInfo.offset`, полноты куска при докачке слоёв, списка квантов DIST-09 |

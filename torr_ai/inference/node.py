@@ -374,11 +374,14 @@ class LayerSource:
         if self.layer(layer.index) is None:
             raise ValueError(f"слой {layer.index} недоступен на этом узле")
         if self.path:
-            offset = layer.piece_start * self.manifest.piece_size
-            size = (layer.piece_end - layer.piece_start + 1) * self.manifest.piece_size
+            # TEST-01: отдаём ровно layer.size байт с layer.offset — ту
+            # область, которую хэширует hash_layer_bytes и сверяет клиент
+            # fetch_layer. Раньше отдавался весь диапазон кусков от
+            # piece_start*piece_size, и sha256 не совпадал с манифестом.
+            offset = getattr(layer, "offset", 0) or layer.piece_start * self.manifest.piece_size
             with open(self.path, "rb") as fh:
                 fh.seek(offset)
-                return fh.read(min(size, MAX_REAL_BYTES))
+                return fh.read(min(max(0, int(layer.size)), MAX_REAL_BYTES))
         return synthetic_layer_bytes(self.manifest.release_id, layer)
 
 

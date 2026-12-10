@@ -50,6 +50,9 @@ class LayerInfo:
     piece_end: int
     holders: list[str] = field(default_factory=list)
     sha256: str = ""  # R1: хеш диапазона слоя для проверки удалённой передачи
+    # TEST-01: байтовое смещение слоя в файле модели. 0 = легаси-семантика
+    # (начало от piece_start*piece_size) и не попадает в подпись манифеста.
+    offset: int = 0
 
     @property
     def critical(self) -> bool:
@@ -106,6 +109,10 @@ class Manifest:
 
     def to_dict(self, *, with_signature: bool = True) -> dict[str, Any]:
         data = asdict(self)
+        # TEST-01: offset=0 не сериализуем — старые подписи остаются верны.
+        for layer_data in data.get("layers") or []:
+            if not layer_data.get("offset"):
+                layer_data.pop("offset", None)
         if not with_signature:
             data["signature"] = ""
         if not data.get("piece_hashes"):

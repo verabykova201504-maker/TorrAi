@@ -12,6 +12,21 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ## [Unreleased]
 
+### Added
+
+- Two-service E2E scenario (TEST-01): `tests/simulate_two_services.py` — one
+  service imports and publishes a GGUF, a second service (separate data dir)
+  downloads all layers via DHT, the assembled file matches the original
+  byte-for-byte, pieces verify and chat answers. Building it exposed and
+  fixed real bugs: `SwarmService.add` clobbered VERIFIED pieces of a local
+  import (so published manifests had no layer hashes), layers had no byte
+  offset (layers sharing a piece overwrote each other and the GGUF header
+  belonged to no layer) — `LayerInfo.offset` now carries the real span, with
+  zero offsets omitted from signatures for backward compatibility — a piece
+  was marked VERIFIED after its first stored layer instead of only when all
+  covering layers match the manifest hashes, and the DIST-09 import quant
+  list still rejected supported Q4_1/Q5_0/Q5_1 tensors.
+
 ## [0.1.0] - 2026-12-10
 
 ### Added

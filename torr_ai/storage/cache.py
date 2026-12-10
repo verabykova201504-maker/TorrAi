@@ -108,7 +108,7 @@ def build_synthetic_layer_map(total_size: int, piece_size: int, count: int = 32)
         # Последний слой может покрывать куски частично: размер нельзя
         # завышать относительно реального файла, иначе хеш слоя не сойдётся.
         size = min((end - start + 1) * piece_size, max(0, total_size - start * piece_size))
-        layers.append(LayerInfo(i, name, size, start, end))
+        layers.append(LayerInfo(i, name, size, start, end, offset=start * piece_size))
     return layers
 
 
@@ -170,7 +170,10 @@ def hash_file_region(path: str | Path, offset: int, size: int, chunk_size: int =
 
 def hash_layer_bytes(path: str | Path, layer: LayerInfo, piece_size: int) -> str:
     """Вычислить SHA-256 слоя из локального кэша для подписанного манифеста."""
-    return hash_file_region(path, layer.piece_start * max(1, piece_size), layer.size)
+    # TEST-01: слой адресуется своим байтовым offset (parse_gguf_layers),
+    # легаси-манифесты без offset падают обратно на piece-выровненный старт.
+    offset = getattr(layer, "offset", 0) or layer.piece_start * max(1, piece_size)
+    return hash_file_region(path, offset, layer.size)
 
 
 def _read_gguf_tensor_index(
@@ -260,23 +263,31 @@ def parse_gguf_layers(
     ordered = sorted(grouped)
     result: list[LayerInfo] = []
     sizes: dict[int, int] = {}
+    offsets: dict[int, int] = {}
     # OPS-05: тензоры в настоящих GGUF не обязаны идти в логическом порядке
     # (output_norm может лежать перед блоками) — диапазоны считаем по смещениям.
+    # TEST-01: первая по смещению группа начинается с 0 (включая заголовок
+    # GGUF) — иначе заголовок не принадлежит ни одному слою, и файл,
+    # собранный из слоёв на другом узле, не сходится по хешу куска.
     by_offset = sorted(ordered, key=lambda idx: grouped[idx])
+    ends: dict[int, int] = {}
     for position, idx in enumerate(by_offset):
-        start_offset = grouped[idx]
+        start_offset = 0 if position == 0 else grouped[idx]
         end_offset = grouped[by_offset[position + 1]] if position + 1 < len(by_offset) else total
         sizes[idx] = end_offset - start_offset
+        offsets[idx] = start_offset
+        ends[idx] = end_offset
         if sizes[idx] <= 0:
             raise ValueError(f"пустой слой GGUF: {names[idx]} (размер {sizes[idx]})")
     last_piece = max(piece_count(total, piece_size) - 1, 0)
     for i, idx in enumerate(ordered):
+        # Диапазон кусков считаем по тензорным данным (grouped..end), а не по
+        # полному размеру с заголовком: иначе первый слой «захватывает»
+        # чужие куски (регрессия IntegrityFixesTests).
         piece_start = min(grouped[idx] // piece_size, last_piece)
-        # piece_end включительный: последний байт слоя, а не первый байт
-        # следующего. Старая формула захватывала лишний кусок на границе.
-        piece_end = min((grouped[idx] + max(sizes[idx], 1) - 1) // piece_size, last_piece)
+        piece_end = min(max(ends[idx] - 1, grouped[idx]) // piece_size, last_piece)
         piece_end = max(piece_end, piece_start)
-        result.append(LayerInfo(i, names[idx], sizes[idx], piece_start, piece_end))
+        result.append(LayerInfo(i, names[idx], sizes[idx], piece_start, piece_end, offset=offsets[idx]))
     return result
 
 

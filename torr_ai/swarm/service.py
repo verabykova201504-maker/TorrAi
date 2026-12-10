@@ -44,7 +44,12 @@ class SwarmService:
 
     def add(self, entry: TorrentEntry) -> None:
         self.entries[entry.id] = entry
-        entry.pieces = [PieceStatus.MISSING] * max(1, -(-entry.manifest.total_size // entry.manifest.piece_size))
+        # Не затираем уже выставленные статусы (TEST-01): импорт локального
+        # файла ставит VERIFIED до swarm.add, и безусловный сброс ломал
+        # публикацию слоёв (publish_release не заполнял хеши при MISSING).
+        expected = max(1, -(-entry.manifest.total_size // entry.manifest.piece_size))
+        if len(entry.pieces) != expected:
+            entry.pieces = [PieceStatus.MISSING] * expected
         backend = self.backend(entry.id)
         if backend is self._real:
             backend.add(entry, str(self.storage.torrent_path(entry.id)))  # type: ignore[arg-type]

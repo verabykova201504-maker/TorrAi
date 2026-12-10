@@ -4728,6 +4728,24 @@ class UrlImportTests(unittest.TestCase):
         SettingsStore(Path(tmp) / "settings.json").save(Settings(**params))
         return ApplicationService(data_dir=tmp)
 
+    def test_local_import_marks_pieces_verified_and_publish_hashes_layers(self) -> None:
+        """TEST-01: swarm.add не должен затирать VERIFIED куски локального импорта."""
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "tiny.gguf"
+            write_tiny_gguf(source)
+            service = self._service(tmp)
+            try:
+                entry = service.import_model(str(source), name="Tiny", piece_mb=1, layers=3)
+                self.assertTrue(entry.pieces)
+                self.assertTrue(
+                    all(piece == PieceStatus.VERIFIED for piece in entry.pieces),
+                    entry.pieces,
+                )
+                published = service.publish_release(entry.id, consent=True)
+                self.assertTrue(all(layer.sha256 for layer in published.layers))
+            finally:
+                service.store.close()
+
     def test_url_import_builds_signed_multi_file_torrent(self) -> None:
         from torr_ai.swarm.bep19 import torrent_summary
 
@@ -6184,8 +6202,13 @@ class GgufLayerMapTests(unittest.TestCase):
             self.assertGreaterEqual(len(layers), 3)  # embed, blk.0, output
             total = path.stat().st_size
             data_offset = gguf_tensor_summary(path)["data_offset"]
-            self.assertEqual(sum(layer.size for layer in layers), total - data_offset)
+            # TEST-01: слои покрывают файл целиком — первый слой включает
+            # заголовок GGUF (offset=0), иначе собранный из слоёв файл не
+            # сойдётся по хешу куска с оригиналом.
+            self.assertEqual(sum(layer.size for layer in layers), total)
             self.assertEqual(layers[0].piece_start, data_offset // 64)
+            self.assertEqual(layers[0].offset, 0)
+            self.assertGreater(layers[1].offset, 0)
             for layer in layers:
                 self.assertGreater(layer.size, 0)
                 self.assertLessEqual(layer.piece_start, layer.piece_end)

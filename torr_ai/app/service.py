@@ -789,7 +789,7 @@ class ApplicationService:
                 name
                 for name in summary["dtypes"]
                 if not str(name).startswith("unknown(")
-                and name not in ("F32", "F16", "BF16", "Q4_0", "Q8_0", "Q4_K", "Q5_K", "Q6_K")
+                and name not in ("F32", "F16", "BF16", "Q4_0", "Q4_1", "Q5_0", "Q5_1", "Q8_0", "Q4_K", "Q5_K", "Q6_K")
             )
             if unsupported_names:
                 raise RuntimeError(
@@ -2218,6 +2218,55 @@ class ApplicationService:
             and (index is None or index in node.layers)
         ]
 
+    def _layer_bytes_ok(self, entry: TorrentEntry, layer) -> bool:
+        """TEST-01: байты слоя в локальном кэше совпадают с хешем манифеста."""
+        if not layer.sha256:
+            return True
+        file = self._file_for_piece(entry, layer.piece_start)
+        if file is None or not entry.path:
+            return False
+        try:
+            target = safe_relative_path(entry.path, file.path)
+        except ValueError:
+            return False
+        if not target.exists():
+            return False
+        piece_size = max(1, entry.manifest.piece_size)
+        layer_offset = getattr(layer, "offset", 0) or layer.piece_start * piece_size
+        offset = layer_offset - file.piece_start * piece_size
+        if offset < 0:
+            return False
+        try:
+            with open(target, "rb") as fh:
+                fh.seek(offset)
+                data = fh.read(layer.size)
+        except OSError:
+            return False
+        if len(data) == layer.size and hashlib.sha256(data).hexdigest() == layer.sha256.lower():
+            return True
+        # Синтетический источник отдаёт укороченные байты (длина < layer.size):
+        # сверяем именно столько байт с начала региона слоя.
+        try:
+            from ..inference.node import synthetic_layer_bytes
+
+            synth_len = min(
+                len(synthetic_layer_bytes(entry.manifest.release_id, layer)),
+                layer.size,
+            )
+        except Exception:
+            synth_len = 0
+        return (
+            0 < synth_len < layer.size
+            and hashlib.sha256(data[:synth_len]).hexdigest() == layer.sha256.lower()
+        )
+
+    def _layer_piece_complete(self, entry: TorrentEntry, piece_index: int) -> bool:
+        """TEST-01: все слои, покрывающие кусок, присутствуют побайтно."""
+        for other in entry.manifest.layers:
+            if other.piece_start <= piece_index <= other.piece_end and not self._layer_bytes_ok(entry, other):
+                return False
+        return True
+
     def _store_layer(self, entry: TorrentEntry, layer, data: bytes) -> bool:
         """Записать проверенные байты слоя в кэш и отметить его куски (R1/R5)."""
         if not data:
@@ -2237,12 +2286,23 @@ class ApplicationService:
             return False
         target.parent.mkdir(parents=True, exist_ok=True)
         piece_size = max(1, entry.manifest.piece_size)
-        offset = (layer.piece_start - file.piece_start) * piece_size
+        # TEST-01: пишем по байтовому offset слоя (несколько слоёв в одном
+        # куске не должны перезаписывать друг друга с начала куска).
+        layer_offset = getattr(layer, "offset", 0) or layer.piece_start * piece_size
+        offset = max(0, layer_offset - file.piece_start * piece_size)
         with open(target, "r+b") as fh:
             fh.seek(offset)
             fh.write(body)
+        # TEST-01: кусок VERIFIED только когда все слои, покрывающие его,
+        # побайтно совпадают с манифестом. Раньше первый слой куска метил
+        # весь кусок готовым, и докачка остальных слоёв того же куска
+        # пропускалась по _layer_local — файл оставался с дырами.
         for i in piece_indices(layer.piece_start, layer.piece_end, len(entry.pieces)):
-            entry.pieces[i] = PieceStatus.VERIFIED
+            entry.pieces[i] = (
+                PieceStatus.VERIFIED
+                if self._layer_piece_complete(entry, i)
+                else PieceStatus.MISSING
+            )
         verified = sum(1 for piece in entry.pieces if piece == PieceStatus.VERIFIED)
         entry.downloaded = min(entry.manifest.total_size, verified * piece_size)
         entry.progress = entry.downloaded / max(entry.manifest.total_size, 1)
@@ -2297,6 +2357,12 @@ class ApplicationService:
                 break
             if self._layer_local(entry, layer):
                 continue
+            # TEST-01: слой уже на месте и все его куски полны — не качать повторно.
+            if self._layer_bytes_ok(entry, layer) and all(
+                self._layer_piece_complete(entry, piece_index)
+                for piece_index in piece_indices(layer.piece_start, layer.piece_end, len(entry.pieces))
+            ):
+                continue
             if reason := self._layer_hash_error(layer):
                 self.log(f"слой {layer.index}: {reason}")
                 continue
@@ -2335,6 +2401,12 @@ class ApplicationService:
                 break
             layer = entry.manifest.layers[index]
             if self._layer_local(entry, layer):
+                continue
+            # TEST-01: слой уже на месте и все его куски полны — не качать повторно.
+            if self._layer_bytes_ok(entry, layer) and all(
+                self._layer_piece_complete(entry, piece_index)
+                for piece_index in piece_indices(layer.piece_start, layer.piece_end, len(entry.pieces))
+            ):
                 continue
             if reason := self._layer_hash_error(layer):
                 self.log(f"слой {layer.index}: {reason}")
