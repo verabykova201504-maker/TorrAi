@@ -981,7 +981,11 @@ class LayerNodeServer:
                             "sha256": hashlib.sha256(canonical_json(result)).hexdigest(),
                             "kv": [] if omit_kv else updated_kv,
                             "kv_len": _kv_length(updated_kv),
-                            "kv_sha256": hashlib.sha256(canonical_json(updated_kv)).hexdigest(),
+                            # PERF-07: в omit-режиме клиент хеш не сверяет
+                            # (тело под HMAC) — не сериализуем KV ради хеша.
+                            "kv_sha256": ""
+                            if omit_kv
+                            else hashlib.sha256(canonical_json(updated_kv)).hexdigest(),
                             "window": window,
                             "session": session_id,
                         }

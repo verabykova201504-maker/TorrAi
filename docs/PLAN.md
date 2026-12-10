@@ -3,7 +3,7 @@
 > 🌐 **Язык / Language:** **Русский** · [English](PLAN.en.md) · [Правила](RULES.md) · [Архитектура](ARCHITECTURE.ru.md) · [Подробно](README.ru.md)
 
 **Статус:** живой документ. Обновляется в том же коммите, что и код (правило W7).
-**Версия плана:** 1.86 · 2026-12-10
+**Версия плана:** 1.87 · 2026-12-10
 **Цель:** довести TorrAi от сквозного демо-прототипа до полностью рабочего
 локального и распределённого прототипа с понятным, предсказуемым интерфейсом.
 
@@ -271,6 +271,7 @@
 | PERF-04 | P2 | ✅ Векторизация горячего пути ядра: numpy-RoPE (interleaved пары батчем), батчевое внимание по головам (einsum + GQA-индекс), numpy-округления вместо python `round` по элементам. Замер на SmolLM2 (16 токенов): 6.98 → 5.77 с (~17%), текст тот же; `compare_llama.py` PASS с тем же diff 0.00036; тесты ядра и эквивалентности RoPE зелёные | `inference/gguf.py`, `tests/` |
 | PERF-05 | P2 | ✅ Векторизация чистки KV/активаций и greedy-сэмплера: `_clean_activation`/`_kv_rows` через один numpy `asarray`+`isfinite` вместо Python-циклов по элементам (профиль: ~2.5 с кумулятивно на 16 токенов), greedy-`argmax` через numpy; мёртвый prefix-only `download_model_from_url` без вызовов удалён. Замер на SmolLM2 (32 токена): 8.70 → 7.55 с (~13%), текст тот же; тесты зелёные | `inference/node.py`, `inference/sampler.py`, `app/service.py`, `tests/` |
 | PERF-06 | P2 | ✅ KV не возвращается в ответе при сессионном режиме: клиент шлёт `kv_accept`, сервер отвечает `kv=[]` + `kv_len` (хеш KV по-прежнему в ответе, тело целиком под HMAC); старые клиенты/узлы не ломаются (флаг опционален, без него — прежний полный KV). Замер на SmolLM2 (15 блоков, 32 токена): 35.8 → 19.1 с (~46%), текст тот же; тесты payload/сессии зелёные | `inference/node.py`, `tests/` |
+| PERF-07 | P2 | ✅ Не хэшировать KV в omit-режиме: сервер при `kv_accept` ставит `kv_sha256=""` и пропускает `canonical_json(updated_kv)` (клиент в omit-ветке хеш не сверяет, тело покрыто HMAC). Замер на SmolLM2 (15 блоков, 32 токена): 18.6 → 13.5 с (~27%), текст тот же; тесты payload/сессии зелёные | `inference/node.py`, `tests/` |
 | TEST-01 | P2 | ✅ Два сервиса E2E одной машины: `tests/simulate_two_services.py` — сервис A импортирует GGUF, публикует релиз (хеши слоёв) и слои в DHT (FakeDhtSession), сервис B (отдельный data_dir, пин ключа A) докачивает все слои, файл сходится побайтно, куски сверены, чат отвечает; сценарий exit 0. Попутно исправлены: `SwarmService.add` затирал VERIFIED куски импорта, `LayerInfo.offset` (слои одного куска перезаписывали друг друга), пометка куска VERIFIED только при полной побайтной комплектности, устаревший список квантов DIST-09. Оговорка: одна машина/процесс, физические машины не проверялись | `tests/`, `swarm/service.py`, `app/service.py`, `inference/node.py`, `storage/cache.py`, `core/models.py` |
 | TEST-02 | P2 | ✅ Рефреш верификации после докачки: `download_from_dht`/`download_from_webseeds` после полной загрузки кусков пересчитывают `entry.verification` через `_refresh_verification_after_download` (иначе integrity=False с момента add_torrent блокирует R13-run при STATUS READY); критерий выполнен — в двухсервисном сценарии `Verified/integrity=True` после докачки + тест `test_verification_refreshed_after_full_dht_download` | `app/service.py`, `tests/` |
 | TEST-03 | P2 | ✅ Web-seed диапазон по offset слоя: `WebSeedClient.candidates()` запрашивает `[layer.offset, +size)` вместо диапазона кусков (слои одного куска больше не получают чужие байты); двухсервисный E2E `tests/simulate_webseed_services.py` (A отдаёт файл по HTTP Range, B докачивает все слои через web-seed, файл сходится побайтно, верификация рефрешится) + юнит-тест диапазона; сценарий добавлен в CI вместе с `simulate_two_services.py` | `swarm/webseed.py`, `tests/`, `.github/workflows/ci.yml` |
@@ -600,5 +601,6 @@
 | 1.84 | 2026-12-10 | PERF-05 ✅: numpy-чистка KV/активаций и greedy-argmax; SmolLM2 32 токена 8.70 → 7.55 с; мёртвый `download_model_from_url` удалён |
 | 1.85 | 2026-12-10 | PERF-06 ✅: KV не возвращается в сессионных RPC-ответах (`kv_accept`/`kv_len`, обратно совместимо); SmolLM2 distributed 35.8 → 19.1 с |
 | 1.86 | 2026-12-10 | Релиз 0.4.0: `tools/release.py minor` (sparse-импорт TEST-09, лимит для локальных файлов TEST-11, PERF-05/06), тег `v0.4.0`, установщик пересобран и проверен установкой |
+| 1.87 | 2026-12-10 | PERF-07 ✅: без хэша KV в omit-ответах RPC; SmolLM2 distributed 18.6 → 13.5 с |
 | 1.82 | 2026-12-10 | TEST-10 ✅: sparse-кусочек доказан для SmolLM2-360M и Qwen2.5-1.5B (кросс-процессно, текст совпал с локальным) |
 | 1.83 | 2026-12-10 | TEST-11 ✅: лимит места работает и для локального файла (sparse); wizard/URL-воркеры прокидывают `allow_partial` |

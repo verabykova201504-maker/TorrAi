@@ -8255,7 +8255,6 @@ class DistRpcRetryTests(unittest.TestCase):
 
         def fake_urlopen(request, timeout=None, context=None):
             captured.append(json.loads(request.data.decode("utf-8")))
-            real_kv = [[0.1, 0.2]]
             payload = {
                 "release": "test/model-q4",
                 "index": 0,
@@ -8263,7 +8262,7 @@ class DistRpcRetryTests(unittest.TestCase):
                 "sha256": hashlib.sha256(canonical_json([0.1, 0.2])).hexdigest(),
                 "kv": [],
                 "kv_len": 1,
-                "kv_sha256": hashlib.sha256(canonical_json(real_kv)).hexdigest(),
+                "kv_sha256": "",  # PERF-07: omit-режим хеш не требует
                 "window": 4,
                 "session": "s1",
             }

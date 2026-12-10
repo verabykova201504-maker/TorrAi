@@ -16,6 +16,13 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- No KV hashing in omit-mode RPC responses (PERF-07): when a client
+  advertises `kv_accept`, the server skips `canonical_json(updated_kv)`
+  entirely and sends an empty `kv_sha256` — the omit-mode client does not
+  verify it because the whole body is already HMAC-signed. The SmolLM2
+  distributed benchmark (15 remote blocks, 32 tokens) drops a further
+  18.6 s → 13.5 s with identical tokens. Older clients never send the flag
+  and keep the full-KV exchange with hash verification unchanged.
 - KV omitted from session-mode RPC responses (PERF-06): clients advertising
   `kv_accept` receive `kv=[]` plus `kv_len` instead of the full KV (the KV
   hash stays in the response and the body remains HMAC-signed), complementing
