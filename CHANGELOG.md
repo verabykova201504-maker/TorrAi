@@ -14,6 +14,9 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Two-node E2E in CI (OPS-08): the Windows CI job now runs
+  `tests/simulate_two_nodes.py` alongside the smoke and process-simulation
+  steps.
 - Two-node E2E scenario (DIST-10 ✅): `tests/simulate_two_nodes.py` runs layer
   nodes as separate processes — generation via RPC to the primary node, kill
   it, observe the error chunk and clone-down telemetry, reroute to the backup

@@ -3,7 +3,7 @@
 > 🌐 **Язык / Language:** **Русский** · [English](PLAN.en.md) · [Правила](RULES.md) · [Архитектура](ARCHITECTURE.ru.md) · [Подробно](README.ru.md)
 
 **Статус:** живой документ. Обновляется в том же коммите, что и код (правило W7).
-**Версия плана:** 1.56 · 2026-12-10
+**Версия плана:** 1.57 · 2026-12-10
 **Цель:** довести TorrAi от сквозного демо-прототипа до полностью рабочего
 локального и распределённого прототипа с понятным, предсказуемым интерфейсом.
 
@@ -257,6 +257,7 @@
 | OPS-06 | P2 | ✅ OpenAPI-схема локального API: `openapi_schema()` (OpenAPI 3.0.3, все маршруты /v1/*) + эндпоинт `GET /openapi.json` | `inference/api.py`, `tests/` |
 | OPS-07 | P2 | ✅ Установщик Windows: `tools/installer.iss` + `tools/build_installer.ps1` (Inno Setup 6, EN/RU, ярлыки), проверен реальной компиляцией в `dist/TorrAi-Setup.exe` (~46 МБ) | `tools/` |
 | DHT-01 | P2 | ✅ Append-only журнал каталога DHT (реализация рекомендации TRUST-04): записи `journal:<node>:<seq>` по монотонной ver, чтение union со свежайшей seq, без гонок записи общего индекса | `swarm/dht.py`, `tests/` |
+| OPS-08 | P2 | ✅ Двухпроцессный E2E в CI: шаг `Two-node E2E simulation` в Windows-job `.github/workflows/ci.yml` запускает `tests/simulate_two_nodes.py` (как существующие smoke/simulation) и падает при его exit≠0; локально сценарий exit 0, F821 чист, YAML валиден | `.github/workflows/ci.yml`, `tests/` |
 
 ---
 
@@ -546,3 +547,4 @@
 | 1.54 | 2026-12-10 | DIST-07 ✅: сверка с бинарём llama.cpp b12977 (token-for-token), ggml-layout/SwiGLU/RoPE/final-norm в ядре, `tools/compare_llama.py` |
 | 1.55 | 2026-12-10 | OPS-05 🧪: real-режим бенчмарка на SmolLM2-135M (совпал с llama.cpp); деквантовка Q4_1/Q5_0/Q5_1 и исправленный Q4_0, снят лимит 256 у локального ядра, `parse_gguf_layers` по offset-порядку |
 | 1.56 | 2026-12-10 | DIST-10 ✅: двухпроцессный E2E (`tests/simulate_two_nodes.py`) — потеря узла, clone-down, reroute на запасной клон; `DistributedRerouteTests` |
+| 1.57 | 2026-12-10 | OPS-08 ✅: `simulate_two_nodes.py` добавлен шагом в CI (Windows), сценарий зелён локально |

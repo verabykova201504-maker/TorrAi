@@ -78,3 +78,8 @@ jobs:
         env:
           PYTHONPATH: .
         run: python tests/simulate_process.py
+      - name: Two-node E2E simulation
+        if: runner.os == 'Windows'
+        env:
+          PYTHONPATH: .
+        run: python tests/simulate_two_nodes.py

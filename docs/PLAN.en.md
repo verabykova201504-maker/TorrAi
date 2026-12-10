@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.56 · 2026-12-10
+**Plan version:** 1.57 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -257,6 +257,7 @@ the updated KV. The demo imitation stays only in `demo` and is never disguised a
 | OPS-06 | P2 | ✅ OpenAPI schema for the local API: `openapi_schema()` (OpenAPI 3.0.3, all /v1/* routes) + `GET /openapi.json` endpoint | `inference/api.py`, `tests/` |
 | OPS-07 | P2 | ✅ Windows installer: `tools/installer.iss` + `tools/build_installer.ps1` (Inno Setup 6, EN/RU, shortcuts), verified by a real compile to `dist/TorrAi-Setup.exe` (~46 MB) | `tools/` |
 | DHT-01 | P2 | ✅ Append-only DHT catalog journal (implements the TRUST-04 recommendation): `journal:<node>:<seq>` records under monotonic version, union read by freshest seq, no shared-index write races | `swarm/dht.py`, `tests/` |
+| OPS-08 | P2 | ✅ Two-process E2E in CI: a `Two-node E2E simulation` step in the Windows CI job (`.github/workflows/ci.yml`) runs `tests/simulate_two_nodes.py` (like the existing smoke/simulation steps) and fails on a non-zero exit; verified locally (scenario exit 0, F821 clean, YAML valid) | `.github/workflows/ci.yml`, `tests/` |
 
 ---
 
@@ -546,3 +547,4 @@ file and a URL on a real model.
 | 1.54 | 2026-12-10 | DIST-07 ✅: llama.cpp b12977 comparison (token-for-token), ggml layout/SwiGLU/RoPE/final norm in the kernel, `tools/compare_llama.py` |
 | 1.55 | 2026-12-10 | OPS-05 🧪: real-mode benchmark on SmolLM2-135M (matched llama.cpp); Q4_1/Q5_0/Q5_1 dequant plus fixed Q4_0, local-kernel 256 cap lifted, `parse_gguf_layers` by file offset |
 | 1.56 | 2026-12-10 | DIST-10 ✅: two-process E2E (`tests/simulate_two_nodes.py`) — node loss, clone-down, reroute to the backup clone; `DistributedRerouteTests` |
+| 1.57 | 2026-12-10 | OPS-08 ✅: `simulate_two_nodes.py` wired into CI (Windows step), scenario green locally |
