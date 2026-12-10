@@ -12,6 +12,8 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-10
+
 ## [0.2.0] - 2026-12-10
 
 ### Added

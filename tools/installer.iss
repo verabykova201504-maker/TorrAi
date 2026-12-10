@@ -3,7 +3,7 @@
 ; Требует предварительно собранный dist\TorrAi\TorrAi.exe (OPS-03).
 
 #define MyAppName "TorrAi"
-#define MyAppVersion "0.2.0"
+#define MyAppVersion "0.2.1"
 #define MyAppExeName "TorrAi.exe"
 
 [Setup]

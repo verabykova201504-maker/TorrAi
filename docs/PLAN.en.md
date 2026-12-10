@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.67 · 2026-12-10
+**Plan version:** 1.68 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -566,3 +566,4 @@ file and a URL on a real model.
 | 1.65 | 2026-12-10 | DIST-12 ✅: distributed SmolLM2 generation with 15 consecutive RPC layers (blk.10–24, session KV) — text matched local |
 | 1.66 | 2026-12-10 | PERF-02 ✅: `benchmark.py --distributed` — RPC block range in one command; SmolLM2 15 blocks in 7.9 s, text matched |
 | 1.67 | 2026-12-10 | TEST-03 ✅: web-seed Range by `layer.offset`; two-service web-seed E2E in CI (together with two-services) |
+| 1.68 | 2026-12-10 | Release 0.2.1: `tools/release.py patch` (DIST-12/PERF-02/TEST-03), tag `v0.2.1`, installer rebuilt and install-verified |
