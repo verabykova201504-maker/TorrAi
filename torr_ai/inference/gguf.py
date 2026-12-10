@@ -492,7 +492,7 @@ class GGUFLayerKernel:
             raise ValueError(f"token_id {token_id} вне словаря ({vocab})")
         row = weight[:, int(token_id)]
         fitted = self._fit(row, int(dim) if dim else int(row.size))
-        return [round(float(value), 6) for value in fitted]
+        return np.round(fitted.astype(np.float64), 6).tolist()
 
     def logits(self, hidden: list[float]) -> list[float]:
         """DIST-02: логиты следующего токена через LM-head (или tied embedding)."""
@@ -507,7 +507,7 @@ class GGUFLayerKernel:
         if norm_name is not None:
             vector = self._rmsnorm(vector, self.file.tensor(norm_name))
         result = self._matvec(weight, vector)
-        return [round(float(value), 6) for value in result]
+        return np.round(result.astype(np.float64), 6).tolist()
 
     @staticmethod
     def _as_kv(kv, window: int) -> dict[str, list[list[float]]]:
@@ -533,7 +533,7 @@ class GGUFLayerKernel:
             if key is not None:
                 x = self._fit(self._matvec(self.file.tensor(key), x), dim)
         x = self._fit(x, dim)
-        result = [round(float(value), 6) for value in x]
+        result = np.round(x.astype(np.float64), 6).tolist()
         # DIST-07: прежнее смешивание 0.75/0.25 с последней K-строкой убрано —
         # оно не соответствует llama.cpp и ломало сверку с реальным бинарём.
         return result, state
@@ -607,21 +607,23 @@ class GGUFLayerKernel:
         if head_dim < 2 or position <= 0:
             return vector
         base = float(self.file.metadata.get("llama.rope.freq_base", 10000.0))
-        result = vector.copy()
+        result = np.array(vector, dtype=np.float32, copy=True)
         half = head_dim // 2
-        for head in range(heads):
-            offset = head * head_dim
-            for i in range(half):
-                frequency = 1.0 / (base ** (2 * i / head_dim))
-                angle = position * frequency
-                cosine, sine = math.cos(angle), math.sin(angle)
-                # DIST-07: interleaved-пары (2i, 2i+1) — так считает llama.cpp
-                # на GGUF-данных llama-архитектуры (конвертер переставляет
-                # Q/K-строки HF-модели под этот порядок); сверено с b12977.
-                first = result[offset + 2 * i]
-                second = result[offset + 2 * i + 1]
-                result[offset + 2 * i] = first * cosine - second * sine
-                result[offset + 2 * i + 1] = first * sine + second * cosine
+        # PERF-04: interleaved-пары (2i, 2i+1) считаются батчем по всем
+        # головам (DIST-07: так считает llama.cpp на GGUF-данных; сверено
+        # с b12977). Математика та же, что у прежнего цикла по головам;
+        # нечётный хвост head_dim не трогается.
+        view = result[: heads * head_dim].reshape(heads, head_dim)
+        pairs = view[:, : 2 * half].reshape(heads, half, 2).astype(np.float64)
+        angles = position * base ** (-2.0 * np.arange(half, dtype=np.float64) / head_dim)
+        cosine = np.cos(angles)[None, :]
+        sine = np.sin(angles)[None, :]
+        first = pairs[..., 0]
+        second = pairs[..., 1]
+        rotated = np.stack(
+            [first * cosine - second * sine, first * sine + second * cosine], axis=-1
+        )
+        view[:, : 2 * half] = rotated.astype(np.float32).reshape(heads, 2 * half)
         return result
 
     def _attention(
@@ -650,13 +652,17 @@ class GGUFLayerKernel:
         q_heads = q.reshape(n_head, head_dim)
         output = np.zeros(dim, dtype=np.float32)
         scale = math.sqrt(head_dim)
-        for head in range(n_head):
-            kv_head = (head * n_kv) // n_head
-            scores = (keys[:, kv_head, :] @ q_heads[head]) / scale
-            weights = np.exp(scores - np.max(scores))
-            weights /= np.sum(weights)
-            start = head * head_dim
-            output[start : start + head_dim] = weights @ values[:, kv_head, :]
+        # PERF-04: внимание по всем головам одним einsum; GQA-индекс головы
+        # тот же (head * n_kv) // n_head, что и у прежнего цикла.
+        kv_index = [(head * n_kv) // n_head for head in range(n_head)]
+        keys_h = keys[:, kv_index, :]
+        values_h = values[:, kv_index, :]
+        scores = np.einsum("hd,shd->hs", q_heads, keys_h) / scale
+        scores = scores - np.max(scores, axis=1, keepdims=True)
+        weights = np.exp(scores)
+        weights /= np.sum(weights, axis=1, keepdims=True)
+        filled = np.einsum("hs,shd->hd", weights, values_h).reshape(-1)
+        output[: filled.size] = filled
         updated = {
             "k": [row.reshape(-1).tolist() for row in keys],
             "v": [row.reshape(-1).tolist() for row in values],

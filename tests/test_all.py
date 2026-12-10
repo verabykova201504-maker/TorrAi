@@ -7232,6 +7232,35 @@ class GgufKernelFallbackTests(unittest.TestCase):
             self.assertIsNot(third.metadata, first.metadata)
             self.assertEqual(third.metadata.get("llama.attention.head_count"), 7)
 
+    def test_rope_matches_scalar_reference(self) -> None:
+        """PERF-04: векторизованный RoPE совпадает с попарной формулой."""
+        import numpy as np
+
+        from torr_ai.inference.gguf import GGUFLayerKernel
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "tiny.gguf"
+            write_tiny_gguf(path)
+            kernel = GGUFLayerKernel(path, [])
+            try:
+                vector = np.array(
+                    [0.3, -0.7, 1.1, 0.2, -0.4, 0.9, 0.05, -1.3], dtype=np.float32
+                )
+                self.assertIs(kernel._rope(vector, 2, 4, 0), vector)
+                got = kernel._rope(vector, heads=2, head_dim=4, position=3)
+                expected = vector.astype(np.float64).copy()
+                for head in range(2):
+                    for i in range(2):
+                        angle = 3 * (10000.0 ** (-2 * i / 4))
+                        first = expected[head * 4 + 2 * i]
+                        second = expected[head * 4 + 2 * i + 1]
+                        expected[head * 4 + 2 * i] = first * math.cos(angle) - second * math.sin(angle)
+                        expected[head * 4 + 2 * i + 1] = first * math.sin(angle) + second * math.cos(angle)
+                for got_value, want in zip(got.tolist(), expected.tolist()):
+                    self.assertAlmostEqual(got_value, float(want), places=6)
+            finally:
+                kernel.close()
+
     def test_unsupported_tensor_type_raises(self) -> None:
         from torr_ai.inference.gguf import GgufFile, UnsupportedTensorType
 

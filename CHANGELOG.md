@@ -18,6 +18,13 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Vectorized kernel hot path (PERF-04): RoPE rotates interleaved pairs in
+  batched numpy instead of per-pair Python loops, attention runs all heads
+  through one einsum (same GQA head mapping), and activation/logit rounding
+  uses `np.round` instead of per-element Python `round`. SmolLM2 16-token
+  generation: 6.98 s → 5.77 s with identical tokens; the llama.cpp
+  token-for-token comparison still passes with the same 0.00036 first-step
+  probability diff.
 - GGUF header parsed once per process (PERF-03): `GgufFile` caches parsed
   metadata/tensor index by (path, mtime_ns, size), and numeric metadata
   arrays are bulk-read. Tokenizer + kernel + benchmark previously re-parsed
