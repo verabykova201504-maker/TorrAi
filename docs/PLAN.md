@@ -3,7 +3,7 @@
 > 🌐 **Язык / Language:** **Русский** · [English](PLAN.en.md) · [Правила](RULES.md) · [Архитектура](ARCHITECTURE.ru.md) · [Подробно](README.ru.md)
 
 **Статус:** живой документ. Обновляется в том же коммите, что и код (правило W7).
-**Версия плана:** 1.69 · 2026-12-10
+**Версия плана:** 1.70 · 2026-12-10
 **Цель:** довести TorrAi от сквозного демо-прототипа до полностью рабочего
 локального и распределённого прототипа с понятным, предсказуемым интерфейсом.
 
@@ -262,7 +262,7 @@
 | DHT-01 | P2 | ✅ Append-only журнал каталога DHT (реализация рекомендации TRUST-04): записи `journal:<node>:<seq>` по монотонной ver, чтение union со свежайшей seq, без гонок записи общего индекса | `swarm/dht.py`, `tests/` |
 | OPS-08 | P2 | ✅ Двухпроцессный E2E в CI: шаг `Two-node E2E simulation` в Windows-job `.github/workflows/ci.yml` запускает `tests/simulate_two_nodes.py` (как существующие smoke/simulation) и падает при его exit≠0; локально сценарий exit 0, F821 чист, YAML валиден; облачный прогон `9f99d91` — success | `.github/workflows/ci.yml`, `tests/` |
 | OPS-09 | P2 | ✅ Шаг `Two-node E2E simulation` также на Linux-job (снять `if: Windows`): сценарий платформонезависим (subprocess, эфемерные порты, `PYTHONPATH` выставляет сам); критерий выполнен — прогон `ceba2b9`: шаг `completed/success` и на `ubuntu-latest`, и на `windows-latest` (jobs API) | `.github/workflows/ci.yml`, `tests/` |
-| OPS-10 | P2 | UI smoke также на Linux-job: снять `if: Windows` с шага `UI smoke test` (скрипт offscreen-only, CI уже ставит Qt-библиотеки и `QT_QPA_PLATFORM=offscreen`); критерий — шаг `completed/success` на `ubuntu-latest` по jobs API | `.github/workflows/ci.yml`, `tests/smoke_ui.py` |
+| OPS-10 | P2 | ✅ UI smoke также на Linux-job: снят `if: Windows` с шага `UI smoke test` (скрипт offscreen-only, CI уже ставит Qt-библиотеки и `QT_QPA_PLATFORM=offscreen`); критерий выполнен — прогон `dc8c539`: шаг `completed/success` на `ubuntu-latest` и `windows-latest` (jobs API) | `.github/workflows/ci.yml`, `tests/smoke_ui.py` |
 | PERF-01 | P2 | ✅ Кэш деквантованных тензоров в `GgufFile.tensor()`: LRU с лимитом 256M элементов float32 (≈1 ГБ худший случай; меньший лимит бесполезен — циклический доступ по слоям даёт нулевой hit-rate). Результат на SmolLM2-135M: 24.9 с → 4.3 с на префилл+4 токена (×5.8), токены те же («Paris. Paris is»); тесты ядра зелёные | `inference/gguf.py`, `tests/` |
 | PERF-02 | P2 | ✅ Distributed-режим бенчмарка: `tools/benchmark.py --model --distributed --remote-start/--remote-count` меряет генерацию с RPC-диапазоном блоков на настоящей модели (продуктовизация ручной проверки DIST-12: `benchmark_distributed_forward`). SmolLM2, 15 удалённых блоков: 7.9 с, текст «Paris. Paris is», ошибок 0; юнит-тест на фикстуре (`remote_layers=[1]`, текст совпал) зелёный | `tools/benchmark.py`, `tests/` |
 | TEST-01 | P2 | ✅ Два сервиса E2E одной машины: `tests/simulate_two_services.py` — сервис A импортирует GGUF, публикует релиз (хеши слоёв) и слои в DHT (FakeDhtSession), сервис B (отдельный data_dir, пин ключа A) докачивает все слои, файл сходится побайтно, куски сверены, чат отвечает; сценарий exit 0. Попутно исправлены: `SwarmService.add` затирал VERIFIED куски импорта, `LayerInfo.offset` (слои одного куска перезаписывали друг друга), пометка куска VERIFIED только при полной побайтной комплектности, устаревший список квантов DIST-09. Оговорка: одна машина/процесс, физические машины не проверялись | `tests/`, `swarm/service.py`, `app/service.py`, `inference/node.py`, `storage/cache.py`, `core/models.py` |
@@ -570,3 +570,4 @@
 | 1.67 | 2026-12-10 | TEST-03 ✅: web-seed Range по `layer.offset`; двухсервисный web-seed E2E в CI (вместе с two-services) |
 | 1.68 | 2026-12-10 | Релиз 0.2.1: `tools/release.py patch` (DIST-12/PERF-02/TEST-03), тег `v0.2.1`, установщик пересобран и проверен установкой |
 | 1.69 | 2026-12-10 | DIST-13 ✅: полная RPC-выгрузка SmolLM2 (все 30 блоков, сессионный KV) — текст совпал с локальным |
+| 1.70 | 2026-12-10 | OPS-10 ✅: UI smoke также на Linux-CI (прогон `dc8c539` success на обеих ОС) |

@@ -18,6 +18,9 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- UI smoke on Linux CI (OPS-10): the `UI smoke test` step no longer runs
+  only on Windows; verified green on `ubuntu-latest` (jobs API) as well as
+  `windows-latest`.
 - Full block offload verified (DIST-13): SmolLM2-135M generation with all
   30 blocks served over RPC (`benchmark.py --distributed --remote-start 0
   --remote-count 30`, owner-side session KV, 270 calls) reproduces the local

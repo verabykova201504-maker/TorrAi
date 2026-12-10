@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.69 · 2026-12-10
+**Plan version:** 1.70 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -262,7 +262,7 @@ the updated KV. The demo imitation stays only in `demo` and is never disguised a
 | DHT-01 | P2 | ✅ Append-only DHT catalog journal (implements the TRUST-04 recommendation): `journal:<node>:<seq>` records under monotonic version, union read by freshest seq, no shared-index write races | `swarm/dht.py`, `tests/` |
 | OPS-08 | P2 | ✅ Two-process E2E in CI: a `Two-node E2E simulation` step in the Windows CI job (`.github/workflows/ci.yml`) runs `tests/simulate_two_nodes.py` (like the existing smoke/simulation steps) and fails on a non-zero exit; verified locally (scenario exit 0, F821 clean, YAML valid); cloud run `9f99d91` — success | `.github/workflows/ci.yml`, `tests/` |
 | OPS-09 | P2 | ✅ The `Two-node E2E simulation` step also on the Linux job (drop the `if: Windows` guard): the scenario is platform-neutral (subprocesses, ephemeral ports, sets `PYTHONPATH` itself); criterion met — run `ceba2b9`: the step completed successfully on both `ubuntu-latest` and `windows-latest` (jobs API) | `.github/workflows/ci.yml`, `tests/` |
-| OPS-10 | P2 | UI smoke also on the Linux job: drop the `if: Windows` guard from the `UI smoke test` step (the script is offscreen-only and CI already installs Qt libraries with `QT_QPA_PLATFORM=offscreen`); criterion — the step is `completed/success` on `ubuntu-latest` via the jobs API | `.github/workflows/ci.yml`, `tests/smoke_ui.py` |
+| OPS-10 | P2 | ✅ UI smoke also on the Linux job: dropped the `if: Windows` guard from the `UI smoke test` step (the script is offscreen-only and CI already installs Qt libraries with `QT_QPA_PLATFORM=offscreen`); criterion met — run `dc8c539`: the step is `completed/success` on both `ubuntu-latest` and `windows-latest` (jobs API) | `.github/workflows/ci.yml`, `tests/smoke_ui.py` |
 | PERF-01 | P2 | ✅ Dequantized-tensor cache in `GgufFile.tensor()`: LRU capped at 256M float32 elements (≈1 GB worst case; a smaller cap is useless — cyclic per-layer access yields a zero LRU hit rate). Result on SmolLM2-135M: 24.9 s → 4.3 s for prefill+4 tokens (×5.8), identical tokens ("Paris. Paris is"); kernel tests green | `inference/gguf.py`, `tests/` |
 | PERF-02 | P2 | ✅ Distributed benchmark mode: `tools/benchmark.py --model --distributed --remote-start/--remote-count` measures generation with an RPC block range on a real model (productizing the DIST-12 manual check via `benchmark_distributed_forward`). SmolLM2, 15 remote blocks: 7.9 s, text "Paris. Paris is", zero errors; fixture unit test (`remote_layers=[1]`, identical text) green | `tools/benchmark.py`, `tests/` |
 | TEST-01 | P2 | ✅ Two-service E2E on one machine: `tests/simulate_two_services.py` — service A imports a GGUF, publishes the release (layer hashes) and layers to DHT (FakeDhtSession), service B (separate data dir, pins A's key) downloads all layers, the assembled file matches byte-for-byte, pieces verify, chat answers; scenario exits 0. Fixed along the way: `SwarmService.add` clobbering VERIFIED import pieces, `LayerInfo.offset` (layers sharing a piece overwrote each other), piece VERIFIED marking only on full byte completeness, and the stale DIST-09 quant list. Caveat: one machine/process, physical machines were not tested | `tests/`, `swarm/service.py`, `app/service.py`, `inference/node.py`, `storage/cache.py`, `core/models.py` |
@@ -570,3 +570,4 @@ file and a URL on a real model.
 | 1.67 | 2026-12-10 | TEST-03 ✅: web-seed Range by `layer.offset`; two-service web-seed E2E in CI (together with two-services) |
 | 1.68 | 2026-12-10 | Release 0.2.1: `tools/release.py patch` (DIST-12/PERF-02/TEST-03), tag `v0.2.1`, installer rebuilt and install-verified |
 | 1.69 | 2026-12-10 | DIST-13 ✅: full RPC offload of SmolLM2 (all 30 blocks, session KV) — text matched local |
+| 1.70 | 2026-12-10 | OPS-10 ✅: UI smoke also on Linux CI (run `dc8c539` success on both OSes) |
