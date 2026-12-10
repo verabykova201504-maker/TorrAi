@@ -50,6 +50,7 @@ explore the UI and API.
 | Архитектура / Architecture | [ARCHITECTURE.ru.md](ARCHITECTURE.ru.md) | [ARCHITECTURE.en.md](ARCHITECTURE.en.md) |
 | Правила / Rules R1–R33 | [RULES.md](RULES.md) | [RULES.en.md](RULES.en.md) |
 | План / Plan (features and UI) | [PLAN.md](PLAN.md) | [PLAN.en.md](PLAN.en.md) |
+| Модели / Models (direct links) | [MODELS.ru.md](MODELS.ru.md) | [MODELS.en.md](MODELS.en.md) |
 | Contributing | [CONTRIBUTING.md](../CONTRIBUTING.md) | [CONTRIBUTING.md](../CONTRIBUTING.md) |
 | Security | [SECURITY.md](../SECURITY.md) | [SECURITY.md](../SECURITY.md) |
 

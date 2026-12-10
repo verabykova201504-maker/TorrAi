@@ -12,6 +12,22 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ## [Unreleased]
 
+### Added
+
+- Model catalog (BETA-01): `docs/MODELS.ru.md` / `docs/MODELS.en.md` list
+  direct Hugging Face GGUF links (SmolLM2-135M/360M, Qwen2.5-0.5B/1.5B,
+  HEAD-verified) with an honest verification status per model and a
+  plain-language "download a piece" guide: import by URL with a small size
+  limit keeps the file prefix (header + embedding table) locally while
+  other nodes compute the missing layers (verified cross-process on
+  SmolLM2: 48 MB of 105 MB local, 23 blocks remote, identical text).
+- Qwen2 support (BETA-01): architecture-prefixed GGUF metadata
+  (`qwen2.attention.*`, rope freq base, RMSNorm epsilon), NeoX-style RoPE
+  pairs for qwen2 (llama keeps interleaved — both verified against
+  llama.cpp b12977), q/k/v bias application, and a raised 100k element cap
+  in metadata array reading that previously desynced headers of
+  large-vocabulary models (Qwen 151936 tokens).
+
 ### Fixed
 
 - Tokenizer failures in distributed real forward (TEST-04): a prompt token

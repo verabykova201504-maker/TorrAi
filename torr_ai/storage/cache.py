@@ -127,7 +127,9 @@ def _read_value(fh, value_type: int, depth: int = 0):
         return fh.read(size).decode("utf-8", "replace")
     if value_type == 9 and depth < 3:
         elem_type, count = struct.unpack("<IQ", fh.read(12))
-        take = min(count, 100_000)
+        # BETA: кап обязан покрывать словари больших моделей (Qwen 151936,
+        # Gemma 256k токенов) — при меньшем капе поток рассинхронизируется.
+        take = min(count, 1_000_000)
         # PERF-03: числовые массивы (scores, token_type) читаем одним блоком,
         # а не по элементу — на словарях в 50k+ токенов это ~0.5 c на заголовок.
         bulk_fmt = {4: "I", 5: "i", 6: "f"}.get(elem_type)

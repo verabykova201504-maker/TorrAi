@@ -573,25 +573,37 @@ class GGUFLayerKernel:
             return weight @ vector
         raise ValueError(f"форма весов {weight.shape} не подходит к активации {vector.size}")
 
+    def _arch_meta(self, suffix: str, default=None):
+        """Метаданные архитектуры: сначала `<arch>.<suffix>`, затем `llama.*`."""
+        arch = str(self.file.metadata.get("general.architecture") or "llama")
+        for prefix in (arch, "llama"):
+            key = f"{prefix}.{suffix}"
+            if key in self.file.metadata:
+                return self.file.metadata[key]
+        return default
+
     def _rmsnorm(self, vector, weight=None):
-        eps = float(self.file.metadata.get("llama.attention.layer_norm_rms_epsilon", 1e-5) or 1e-5)
+        eps = float(self._arch_meta("attention.layer_norm_rms_epsilon", 1e-5) or 1e-5)
         scale = 1.0 / math.sqrt(float(np.mean(vector * vector)) + eps)
         if weight is not None and weight.ndim == 1 and weight.size == vector.size:
             return vector * scale * weight
         return vector * scale
 
     @staticmethod
-    def _project(weight, vector, dim: int | None = None):
+    def _project(weight, vector, dim: int | None = None, bias=None):
         """Линейная проекция в естественной ширине выхода веса.
 
         Промежуточные значения (FFN gate/up) нельзя обрезать до ширины
         активации: при ff != hidden это ломало бы SwiGLU. Обрезку/паддинг
         до dim вызывающий код делает только при сложении остатков.
+        BETA: bias (qwen2 attn q/k/v) добавляется после matvec.
         """
         if weight is None:
             return GGUFLayerKernel._fit(vector, dim) if dim else vector
         source = GGUFLayerKernel._fit(vector, weight.shape[0])
         result = GGUFLayerKernel._matvec(weight, source)
+        if bias is not None:
+            result = result + GGUFLayerKernel._fit(np.asarray(bias, dtype=np.float32), result.size)
         return GGUFLayerKernel._fit(result, dim) if dim else result
 
     @staticmethod
@@ -606,7 +618,7 @@ class GGUFLayerKernel:
         """Rotary positional embedding, applied to Q and K only (never to V)."""
         if head_dim < 2 or position <= 0:
             return vector
-        base = float(self.file.metadata.get("llama.rope.freq_base", 10000.0))
+        base = float(self._arch_meta("rope.freq_base", 10000.0))
         result = np.array(vector, dtype=np.float32, copy=True)
         half = head_dim // 2
         # PERF-04: interleaved-пары (2i, 2i+1) считаются батчем по всем
@@ -614,15 +626,28 @@ class GGUFLayerKernel:
         # с b12977). Математика та же, что у прежнего цикла по головам;
         # нечётный хвост head_dim не трогается.
         view = result[: heads * head_dim].reshape(heads, head_dim)
-        pairs = view[:, : 2 * half].reshape(heads, half, 2).astype(np.float64)
         angles = position * base ** (-2.0 * np.arange(half, dtype=np.float64) / head_dim)
         cosine = np.cos(angles)[None, :]
         sine = np.sin(angles)[None, :]
-        first = pairs[..., 0]
-        second = pairs[..., 1]
-        rotated = np.stack(
-            [first * cosine - second * sine, first * sine + second * cosine], axis=-1
-        )
+        # BETA: стиль зависит от архитектуры GGUF. llama-конвертер переставляет
+        # Q/K под interleaved-пары (2i, 2i+1) — DIST-07; qwen2 конвертер не
+        # переставляет, и llama.cpp считает для неё NeoX-пары (i, i+half) —
+        # сверено с llama.cpp b12977 на Qwen2.5-0.5B (top-1 «Paris»).
+        arch = str(self.file.metadata.get("general.architecture") or "llama")
+        if arch == "qwen2":
+            pairs = view[:, : 2 * half].reshape(heads, 2, half).astype(np.float64)
+            first = pairs[:, 0, :]
+            second = pairs[:, 1, :]
+            rotated = np.stack(
+                [first * cosine - second * sine, first * sine + second * cosine], axis=1
+            )
+        else:
+            pairs = view[:, : 2 * half].reshape(heads, half, 2).astype(np.float64)
+            first = pairs[..., 0]
+            second = pairs[..., 1]
+            rotated = np.stack(
+                [first * cosine - second * sine, first * sine + second * cosine], axis=-1
+            )
         view[:, : 2 * half] = rotated.astype(np.float32).reshape(heads, 2 * half)
         return result
 
@@ -636,8 +661,8 @@ class GGUFLayerKernel:
     ) -> tuple[object, dict[str, list[list[float]]]]:
         """Multi-head attention with separate cached K/V, RoPE and GQA."""
         dim = query.size
-        n_head = max(1, min(int(self.file.metadata.get("llama.attention.head_count", 1)), dim))
-        n_kv = max(1, min(int(self.file.metadata.get("llama.attention.head_count_kv", n_head)), n_head))
+        n_head = max(1, min(int(self._arch_meta("attention.head_count", 1)), dim))
+        n_kv = max(1, min(int(self._arch_meta("attention.head_count_kv", n_head)), n_head))
         head_dim = max(1, dim // n_head)
         q_len = n_head * head_dim
         kv_len = n_kv * head_dim
@@ -677,10 +702,14 @@ class GGUFLayerKernel:
         vw = self._tensor(prefix, ("attn_v.weight", "attn.value.weight"))
         ow = self._tensor(prefix, ("attn_output.weight", "attn.o.weight"))
         h = self._rmsnorm(x, norm1)
-        query = self._project(qw, h)
-        key = self._project(kw, h)
+        # BETA: qwen2 несёт bias у q/k/v; у llama-архитектуры тензоров нет.
+        qb = self._tensor(prefix, ("attn_q.bias",))
+        kb = self._tensor(prefix, ("attn_k.bias",))
+        vb = self._tensor(prefix, ("attn_v.bias",))
+        query = self._project(qw, h, bias=qb)
+        key = self._project(kw, h, bias=kb)
         # Без явного V-тензора сохраняем прежнюю связанную K/V-поведение.
-        value = self._project(vw, h) if vw is not None else key.copy()
+        value = self._project(vw, h, bias=vb) if vw is not None else key.copy()
         attention, state = self._attention(query, key, value, state, window)
         x = x + self._fit(self._project(ow, attention), dim)
 

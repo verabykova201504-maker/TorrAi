@@ -5,7 +5,7 @@
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
-![Status](https://img.shields.io/badge/status-working%20prototype-orange)
+![Status](https://img.shields.io/badge/status-beta-yellowgreen)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 ![CI](https://github.com/verabykova201504-maker/TorrAi/actions/workflows/ci.yml/badge.svg)
 
@@ -21,6 +21,11 @@ TorrAi — настольное приложение на PySide6 и локал�
 хранят, проверяют, раздают и запускают ИИ-модели как торренты. Модель нарезается на слои,
 каждый слой можно держать локально или запрашивать у других узлов; интерфейс повторяет
 uTorrent — список релизов, пиры, карта слоёв, скорости, сидинг, чат с потоковым выводом.
+
+**Простыми словами:** скачивать всю модель не обязательно. Импортируй её по прямой
+ссылке с маленьким лимитом места — TorrAi сохранит начало файла («кусочек»), а
+недостающие слои посчитают другие участники сети или TorrAi докачает их позже.
+Готовые прямые ссылки на модели: [каталог моделей](docs/MODELS.ru.md).
 
 ### Возможности
 
@@ -94,6 +99,11 @@ TorrAi is a PySide6 desktop app plus a local OpenAI-compatible API that stores, 
 seeds and runs AI models like torrents. A model is split into layers; each layer can live
 locally or be requested from other nodes. The UI follows uTorrent: releases, peers, a layer
 map, speeds, seeding and a streaming chat.
+
+**In short:** you do not need to download the whole model. Import it by direct link
+with a small space limit — TorrAi keeps the beginning of the file (a "piece") and
+other network participants compute the missing layers, or TorrAi fetches the rest
+later. Ready-made direct model links: [model catalog](docs/MODELS.en.md).
 
 ### Highlights
 

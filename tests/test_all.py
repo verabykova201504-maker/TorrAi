@@ -7216,6 +7216,18 @@ class GgufKernelFallbackTests(unittest.TestCase):
                 gguf.close()
             self.assertEqual(gguf._tensor_cache_elems, 0)
 
+    def test_read_value_array_above_legacy_100k_cap(self) -> None:
+        """BETA: массивы >100k элементов (словари Qwen/Gemma) не режутся."""
+        import io as _io
+
+        from torr_ai.storage.cache import _read_value
+
+        count = 100_001
+        payload = struct.pack("<IQ", 4, count) + struct.pack(f"<{count}I", *range(count))
+        values = _read_value(_io.BytesIO(payload + b"tail"), 9)
+        self.assertEqual(len(values), count)
+        self.assertEqual(values[-1], count - 1)
+
     def test_metadata_cache_shared_and_invalidated_on_rewrite(self) -> None:
         """PERF-03: заголовок парсится один раз; перезапись файла инвалидирует кэш."""
         from torr_ai.inference.gguf import GgufFile
@@ -7257,6 +7269,20 @@ class GgufKernelFallbackTests(unittest.TestCase):
                         expected[head * 4 + 2 * i] = first * math.cos(angle) - second * math.sin(angle)
                         expected[head * 4 + 2 * i + 1] = first * math.sin(angle) + second * math.cos(angle)
                 for got_value, want in zip(got.tolist(), expected.tolist()):
+                    self.assertAlmostEqual(got_value, float(want), places=6)
+
+                # BETA: qwen2 — NeoX-пары (i, i+half) на тех же весах.
+                kernel.file.metadata["general.architecture"] = "qwen2"
+                got_qwen = kernel._rope(vector, heads=2, head_dim=4, position=3)
+                expected_qwen = vector.astype(np.float64).copy()
+                for head in range(2):
+                    for i in range(2):
+                        angle = 3 * (10000.0 ** (-2 * i / 4))
+                        first = expected_qwen[head * 4 + i]
+                        second = expected_qwen[head * 4 + 2 + i]
+                        expected_qwen[head * 4 + i] = first * math.cos(angle) - second * math.sin(angle)
+                        expected_qwen[head * 4 + 2 + i] = first * math.sin(angle) + second * math.cos(angle)
+                for got_value, want in zip(got_qwen.tolist(), expected_qwen.tolist()):
                     self.assertAlmostEqual(got_value, float(want), places=6)
             finally:
                 kernel.close()
