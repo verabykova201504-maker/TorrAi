@@ -122,3 +122,41 @@ jobs:
         with:
           name: TorrAi-linux-x64
           path: TorrAi-linux-x64.tar.gz
+
+  portable-macos:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      QT_QPA_PLATFORM: offscreen
+      PYTHONIOENCODING: utf-8
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt pyinstaller
+      - name: Build portable TorrAi (macOS)
+        run: python -m PyInstaller tools/build_portable.spec --noconfirm --clean
+      - name: Smoke launch
+        shell: bash
+        run: |
+          BIN=$(find dist -name TorrAi -type f | head -n 1)
+          echo "binary: $BIN"
+          test -n "$BIN"
+          "$BIN" & pid=$!
+          sleep 20
+          kill -0 $pid && echo alive
+          kill $pid || true
+      - name: Pack portable build
+        run: |
+          if [ -d dist/TorrAi.app ]; then tar -czf TorrAi-macos-arm64.tar.gz -C dist TorrAi.app; else tar -czf TorrAi-macos-arm64.tar.gz -C dist TorrAi; fi
+      - name: Upload portable build
+        uses: actions/upload-artifact@v4
+        with:
+          name: TorrAi-macos-arm64
+          path: TorrAi-macos-arm64.tar.gz
