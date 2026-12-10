@@ -3,7 +3,7 @@
 > 🌐 **Язык / Language:** **Русский** · [English](PLAN.en.md) · [Правила](RULES.md) · [Архитектура](ARCHITECTURE.ru.md) · [Подробно](README.ru.md)
 
 **Статус:** живой документ. Обновляется в том же коммите, что и код (правило W7).
-**Версия плана:** 1.73 · 2026-12-10
+**Версия плана:** 1.74 · 2026-12-10
 **Цель:** довести TorrAi от сквозного демо-прототипа до полностью рабочего
 локального и распределённого прототипа с понятным, предсказуемым интерфейсом.
 
@@ -271,6 +271,7 @@
 | TEST-01 | P2 | ✅ Два сервиса E2E одной машины: `tests/simulate_two_services.py` — сервис A импортирует GGUF, публикует релиз (хеши слоёв) и слои в DHT (FakeDhtSession), сервис B (отдельный data_dir, пин ключа A) докачивает все слои, файл сходится побайтно, куски сверены, чат отвечает; сценарий exit 0. Попутно исправлены: `SwarmService.add` затирал VERIFIED куски импорта, `LayerInfo.offset` (слои одного куска перезаписывали друг друга), пометка куска VERIFIED только при полной побайтной комплектности, устаревший список квантов DIST-09. Оговорка: одна машина/процесс, физические машины не проверялись | `tests/`, `swarm/service.py`, `app/service.py`, `inference/node.py`, `storage/cache.py`, `core/models.py` |
 | TEST-02 | P2 | ✅ Рефреш верификации после докачки: `download_from_dht`/`download_from_webseeds` после полной загрузки кусков пересчитывают `entry.verification` через `_refresh_verification_after_download` (иначе integrity=False с момента add_torrent блокирует R13-run при STATUS READY); критерий выполнен — в двухсервисном сценарии `Verified/integrity=True` после докачки + тест `test_verification_refreshed_after_full_dht_download` | `app/service.py`, `tests/` |
 | TEST-03 | P2 | ✅ Web-seed диапазон по offset слоя: `WebSeedClient.candidates()` запрашивает `[layer.offset, +size)` вместо диапазона кусков (слои одного куска больше не получают чужие байты); двухсервисный E2E `tests/simulate_webseed_services.py` (A отдаёт файл по HTTP Range, B докачивает все слои через web-seed, файл сходится побайтно, верификация рефрешится) + юнит-тест диапазона; сценарий добавлен в CI вместе с `simulate_two_services.py` | `swarm/webseed.py`, `tests/`, `.github/workflows/ci.yml` |
+| TEST-04 | P2 | ✅ Аудит переходов по режимам: поток №11 в `tests/simulate_process.py` гоняет demo/openai/llama-server/distributed туда-обратно на одном сервисе (готовый/неготовый релиз → `model_not_ready`, мёртвый сервер → чистый error-чанк, отсутствие бинаря → `runtime_unavailable`, fake-процесс llama, отмена стрима ровно один терминальный чанк, pause/resume/seed/publish/recheck/remove); попутный фикс — ошибка токенизатора в distributed-real forward становится чистым чанком `tokenizer_error` вместо общего крэша стрима (регрессия в `RealForwardTests`). Все 11 потоков зелёные в CI на обеих ОС | `tests/`, `inference/adapters.py` |
 
 ---
 
@@ -577,3 +578,4 @@
 | 1.71 | 2026-12-10 | OPS-11 ✅: process simulation также на Linux-CI (прогон `d1881f1` success на обеих ОС); Windows-only шагов в CI не осталось |
 | 1.72 | 2026-12-10 | PERF-03 ✅: кэш заголовка GGUF (mtime/size) и bulk-чтение числовых массивов; парсинг заголовка один на процесс вместо трёх |
 | 1.73 | 2026-12-10 | PERF-04 ✅: векторизация RoPE/attention/округлений в ядре; SmolLM2 16 токенов 6.98 → 5.77 с, сверка с llama.cpp PASS |
+| 1.74 | 2026-12-10 | TEST-04 ✅: аудит переходов по всем режимам (поток №11 в simulate_process) + чистый `tokenizer_error` в distributed-real forward |

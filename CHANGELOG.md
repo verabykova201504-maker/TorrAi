@@ -12,6 +12,17 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ## [Unreleased]
 
+### Fixed
+
+- Tokenizer failures in distributed real forward (TEST-04): a prompt token
+  missing from the GGUF vocabulary (e.g. the default Russian system prompt
+  against a tiny-vocabulary model) now ends the stream with a clean
+  `tokenizer_error` terminal chunk instead of crashing through the generic
+  gateway error path. Covered by a new all-mode transition audit flow in
+  `tests/simulate_process.py` (demo/openai/llama-server/distributed
+  switching, not-ready gating, dead-server and missing-binary errors,
+  stream cancel, torrent lifecycle) — all 11 simulation flows green.
+
 ## [0.2.1] - 2026-12-10
 
 ## [0.2.0] - 2026-12-10

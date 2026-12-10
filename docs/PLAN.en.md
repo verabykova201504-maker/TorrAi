@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.73 · 2026-12-10
+**Plan version:** 1.74 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -271,6 +271,7 @@ the updated KV. The demo imitation stays only in `demo` and is never disguised a
 | TEST-01 | P2 | ✅ Two-service E2E on one machine: `tests/simulate_two_services.py` — service A imports a GGUF, publishes the release (layer hashes) and layers to DHT (FakeDhtSession), service B (separate data dir, pins A's key) downloads all layers, the assembled file matches byte-for-byte, pieces verify, chat answers; scenario exits 0. Fixed along the way: `SwarmService.add` clobbering VERIFIED import pieces, `LayerInfo.offset` (layers sharing a piece overwrote each other), piece VERIFIED marking only on full byte completeness, and the stale DIST-09 quant list. Caveat: one machine/process, physical machines were not tested | `tests/`, `swarm/service.py`, `app/service.py`, `inference/node.py`, `storage/cache.py`, `core/models.py` |
 | TEST-02 | P2 | ✅ Verification refresh after download: `download_from_dht`/`download_from_webseeds` recompute `entry.verification` via `_refresh_verification_after_download` once all pieces are fetched (otherwise integrity stays False from add time and R13 blocks runs despite READY status); criterion met — `Verified/integrity=True` after download in the two-service scenario plus `test_verification_refreshed_after_full_dht_download` | `app/service.py`, `tests/` |
 | TEST-03 | P2 | ✅ Web-seed byte range by layer offset: `WebSeedClient.candidates()` requests `[layer.offset, +size)` instead of the whole piece span (layers sharing a piece no longer receive each other's bytes); two-service E2E `tests/simulate_webseed_services.py` (A serves the file over HTTP Range, B downloads all layers via web-seed, file matches byte-for-byte, verification refreshed) plus a range unit test; scenario wired into CI together with `simulate_two_services.py` | `swarm/webseed.py`, `tests/`, `.github/workflows/ci.yml` |
+| TEST-04 | P2 | ✅ Mode-transition audit: flow #11 in `tests/simulate_process.py` drives demo/openai/llama-server/distributed back and forth on one service (ready/not-ready release → `model_not_ready`, dead server → a clean error chunk, missing binary → `runtime_unavailable`, fake llama process, stream cancel finishing exactly once, pause/resume/seed/publish/recheck/remove); along the way, a tokenizer failure in distributed real forward becomes a clean `tokenizer_error` chunk instead of a generic stream crash (regression in `RealForwardTests`). All 11 flows green in CI on both OSes | `tests/`, `inference/adapters.py` |
 
 ---
 
@@ -577,3 +578,4 @@ file and a URL on a real model.
 | 1.71 | 2026-12-10 | OPS-11 ✅: process simulation also on Linux CI (run `d1881f1` success on both OSes); no Windows-only steps remain in CI |
 | 1.72 | 2026-12-10 | PERF-03 ✅: GGUF header cache (mtime/size) and bulk numeric-array reads; header parsed once per process instead of three times |
 | 1.73 | 2026-12-10 | PERF-04 ✅: vectorized RoPE/attention/rounding in the kernel; SmolLM2 16 tokens 6.98 → 5.77 s, llama.cpp comparison PASS |
+| 1.74 | 2026-12-10 | TEST-04 ✅: all-mode transition audit (flow #11 in simulate_process) + clean `tokenizer_error` in distributed real forward |

@@ -811,7 +811,18 @@ class DistributedAdapter(BaseAdapter):
             )
 
         text_in = (f"{params.system_prompt}\n" if params.system_prompt else "") + prompt
-        token_ids = tokenizer.encode(text_in)
+        try:
+            token_ids = tokenizer.encode(text_in)
+        except (ValueError, KeyError) as exc:
+            # TEST-04: токен вне словаря GGUF — чистый терминальный чанк,
+            # а не необработанное исключение через весь стрим.
+            yield GenerationChunk(
+                text=f"\n[ошибка токенизатора: {exc}]",
+                done=True,
+                error=True,
+                error_code="tokenizer_error",
+            )
+            return
         if not token_ids:
             token_ids = [int(tokenizer.bos_id or 0)]
         hidden = None

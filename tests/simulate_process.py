@@ -681,6 +681,230 @@ def main():
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    # 11) Mode transitions audit (TEST-04): demo/openai/llama-server/distributed
+    # на одном сервисе туда-обратно + жизненный цикл торрента и cancel.
+    def mode_transitions_flow():
+        from unittest import mock
+
+        from torr_ai.inference import adapters as adapters_module
+        from torr_ai.trust.signing import sign_manifest as _sign_manifest
+
+        class _LlamaFakeHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                body = b'{"status":"ok"}'
+                self.send_response(200 if self.path == "/health" else 404)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                _ = self.rfile.read(length)
+                chunks = [
+                    b'data: {"choices":[{"delta":{"content":"from fake llama"}}]}\n\n',
+                    b"data: [DONE]\n\n",
+                ]
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", str(sum(len(c) for c in chunks)))
+                self.end_headers()
+                for chunk in chunks:
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+
+        class _FakeProcess:
+            def __init__(self, *args, **kwargs):
+                self._alive = True
+
+            def poll(self):
+                return None if self._alive else 0
+
+            def terminate(self):
+                self._alive = False
+
+            def wait(self, timeout=None):
+                return 0
+
+            def kill(self):
+                self._alive = False
+
+        def collect2(service, entry_id, prompt, max_tokens=None, timeout=30, system_prompt=None):
+            entry = service.entry(entry_id) if entry_id else None
+            session = service.store.create_session("audit", release_id=entry_id)
+            if max_tokens is not None:
+                session.params.max_tokens = max_tokens
+            if system_prompt is not None:
+                session.params.system_prompt = system_prompt
+            chunks = []
+            done = threading.Event()
+
+            def on_chunk(chunk):
+                chunks.append(chunk)
+                if chunk.done or chunk.stats:
+                    done.set()
+
+            handle = service.gateway.stream(
+                session, prompt, entry,
+                service.inference_peers(entry) if entry else [],
+                on_chunk, task="chat",
+            )
+            finished = done.wait(timeout=timeout)
+            text = "".join(c.text for c in chunks)
+            return finished, text, chunks, handle
+
+        tmp = tempfile.mkdtemp(prefix="torrai-sim-modes-")
+        fake_openai = ThreadingHTTPServer(("127.0.0.1", 0), FakeOpenAIHandler)
+        threading.Thread(target=fake_openai.serve_forever, daemon=True).start()
+        llama_fake = ThreadingHTTPServer(("127.0.0.1", 0), _LlamaFakeHandler)
+        threading.Thread(target=llama_fake.serve_forever, daemon=True).start()
+        slow_server = None
+        service = make_service(tmp, inference_mode="demo")
+        try:
+            wait_until(lambda: service.entries, label="demo entry")
+            demo_entry = service.entries[0]
+            wait_until(lambda: demo_entry.progress >= 0.999, label="demo ready")
+            ok, text, chunks, _ = collect2(service, demo_entry.id, "hi", max_tokens=8)
+            assert ok and text.strip() and chunks[-1].stats and chunks[-1].stats.demo, text[:120]
+
+            manifest = Manifest(
+                release_id="local/audit-incomplete",
+                name="Audit Incomplete",
+                total_size=1024 * 1024,
+                piece_size=256 * 1024,
+                files=[{"path": "weights/model.gguf", "size": 1024 * 1024, "priority": 5, "piece_start": 0, "piece_end": 3}],
+                layers=build_synthetic_layer_map(1024 * 1024, 256 * 1024, 4),
+            )
+            manifest = Manifest.from_dict(manifest.to_dict())
+            manifest = _sign_manifest(manifest, service.signer)
+            bad_entry = service.add_torrent(manifest, initial_progress=0.0)
+            ok, _text, chunks, _ = collect2(service, bad_entry.id, "hi", max_tokens=4)
+            assert ok and "model_not_ready" in [getattr(c, "error_code", None) for c in chunks]
+
+            service.settings.inference_base_url = f"http://127.0.0.1:{fake_openai.server_address[1]}/v1"
+            service.gateway.set_mode("openai")
+            ok, text, _chunks, _ = collect2(service, demo_entry.id, "ping", max_tokens=8)
+            assert ok and "from fake runtime" in text, text[:120]
+            fake_openai.shutdown()
+            fake_openai.server_close()
+            ok, _text, chunks, _ = collect2(service, demo_entry.id, "ping", max_tokens=8, timeout=20)
+            assert ok and any(getattr(c, "error_code", None) for c in chunks)
+            service.gateway.set_mode("demo")
+            ok, text, chunks, _ = collect2(service, demo_entry.id, "hi", max_tokens=4)
+            assert ok and text.strip() and chunks[-1].stats.demo
+
+            from tests.test_all import RealForwardTests
+
+            gguf_path = Path(tmp) / "tiny.gguf"
+            RealForwardTests("test_real_forward_local_layers_stream_tokens")._write_real_gguf(gguf_path)
+            real_entry = service.import_model(str(gguf_path), name="Audit Tiny", piece_mb=1, layers=3)
+
+            service.gateway.set_mode("llama-server")
+            ok, _text, chunks, _ = collect2(service, real_entry.id, "hi", max_tokens=4)
+            assert ok and "runtime_unavailable" in [getattr(c, "error_code", None) for c in chunks]
+
+            service.settings.llama_port = llama_fake.server_address[1]
+            service.settings.llama_server_path = str(Path(tmp) / "fake-llama-server.exe")
+            service.settings.llama_health_timeout_s = 5.0
+            service.gateway.set_mode("llama-server")
+            with mock.patch.object(adapters_module.subprocess, "Popen", _FakeProcess):
+                ok, text, _chunks, _ = collect2(service, real_entry.id, "hi", max_tokens=4)
+                assert ok and "from fake llama" in text, text[:120]
+                service.gateway.runtime.stop()
+
+            service.gateway.set_mode("distributed")
+            ok, _text, chunks, _ = collect2(service, bad_entry.id, "hi", max_tokens=4)
+            assert ok and "model_not_ready" in [getattr(c, "error_code", None) for c in chunks]
+            ok, _text, chunks, _ = collect2(service, real_entry.id, "hi", max_tokens=3)
+            assert ok and "tokenizer_error" in [getattr(c, "error_code", None) for c in chunks]
+            ok, text, chunks, _ = collect2(service, real_entry.id, "hi", max_tokens=3, system_prompt="")
+            assert ok and text == "hihihi" and chunks[-1].stats and not chunks[-1].stats.demo, text[:120]
+
+            service.pause(real_entry.id)
+            assert service.entry(real_entry.id).status == ModelStatus.PAUSED
+            service.resume(real_entry.id)
+            wait_until(
+                lambda: service.entry(real_entry.id).progress >= 0.999
+                and service.entry(real_entry.id).status in (ModelStatus.READY, ModelStatus.SEEDING),
+                timeout=15, label="resume to ready",
+            )
+            assert Path(service.seed_from_cache(real_entry.id)).exists()
+            try:
+                service.seed_from_cache(bad_entry.id)
+                raise AssertionError("seed_from_cache incomplete must refuse")
+            except RuntimeError:
+                pass
+            try:
+                service.publish_release(real_entry.id, consent=False)
+                raise AssertionError("publish without consent must refuse")
+            except PermissionError:
+                pass
+            assert service.recheck_report(real_entry.id)
+
+            gguf2 = Path(tmp) / "tiny2.gguf"
+            RealForwardTests("test_real_forward_local_layers_stream_tokens")._write_real_gguf(gguf2)
+            entry2 = service.import_model(str(gguf2), name="Audit Tiny2", piece_mb=1, layers=3)
+            (Path(entry2.path) / entry2.manifest.files[0].path).unlink()
+            ok, _text, chunks, _ = collect2(service, entry2.id, "hi", max_tokens=3)
+            assert ok and chunks[-1].stats and chunks[-1].stats.demo
+
+            class _SlowHandler(BaseHTTPRequestHandler):
+                protocol_version = "HTTP/1.1"
+                def log_message(self, *args):
+                    pass
+                def do_GET(self):
+                    if self.path.rstrip("/").endswith("/models"):
+                        body = b'{"data":[{"id":"fake-model"}]}'
+                        self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+                    else:
+                        self.send_error(404)
+                def do_POST(self):
+                    length = int(self.headers.get("Content-Length", "0")); _ = self.rfile.read(length)
+                    self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
+                    try:
+                        for word in (b"slow ", b"stream ", b"here"):
+                            self.wfile.write(b'data: {"choices":[{"delta":{"content":"' + word + b'"}}]}\n\n'); self.wfile.flush(); time.sleep(1.5)
+                        self.wfile.write(b"data: [DONE]\n\n"); self.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass
+
+            slow_server = ThreadingHTTPServer(("127.0.0.1", 0), _SlowHandler)
+            threading.Thread(target=slow_server.serve_forever, daemon=True).start()
+            service.settings.inference_base_url = f"http://127.0.0.1:{slow_server.server_address[1]}/v1"
+            service.gateway.set_mode("openai")
+            cancel_chunks = []
+            cancel_done = threading.Event()
+            session = service.store.create_session("audit-cancel", release_id=demo_entry.id)
+            def _on_cancel(chunk):
+                cancel_chunks.append(chunk)
+                if chunk.done:
+                    cancel_done.set()
+            handle = service.gateway.stream(session, "hi", demo_entry, [], _on_cancel, task="chat")
+            time.sleep(2.0)
+            handle.cancel()
+            assert cancel_done.wait(timeout=15), "cancelled stream did not finish"
+            assert sum(1 for c in cancel_chunks if c.done) == 1
+            service.gateway.set_mode("demo")
+
+            result = service.remove_torrent(bad_entry.id, delete_files=True)
+            assert service.entry(bad_entry.id) is None and result.get("files_deleted"), result
+        finally:
+            if slow_server is not None:
+                slow_server.shutdown(); slow_server.server_close()
+            try:
+                fake_openai.server_close()
+            except Exception:
+                pass
+            llama_fake.shutdown(); llama_fake.server_close()
+            service.shutdown()
+            service.store.close()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    check("mode transitions flow", mode_transitions_flow)
     check("orchestrator route/replication flow", orchestrator_flow)
 
     if failures:

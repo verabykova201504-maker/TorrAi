@@ -7637,7 +7637,7 @@ class RealForwardTests(unittest.TestCase):
             LayerInfo(2, "output.weight", 80, 0, 0),
         ]
 
-    def _run(self, tmp: str, remote_layers: list[int], remote=None, temperature: float = 0.0, seed: int = 0, max_tokens: int = 3):
+    def _run(self, tmp: str, remote_layers: list[int], remote=None, temperature: float = 0.0, seed: int = 0, max_tokens: int = 3, system_prompt: str = ""):
         from types import SimpleNamespace
 
         from torr_ai.inference.adapters import DistributedAdapter
@@ -7656,7 +7656,7 @@ class RealForwardTests(unittest.TestCase):
             model_path_resolver=lambda release_id: (str(path), layers),
         )
         params = ChatParams(
-            max_tokens=max_tokens, temperature=temperature, seed=seed, system_prompt=""
+            max_tokens=max_tokens, temperature=temperature, seed=seed, system_prompt=system_prompt
         )
         chunks = list(
             adapter.stream(
@@ -7669,6 +7669,16 @@ class RealForwardTests(unittest.TestCase):
             )
         )
         return chunks
+
+    def test_tokenizer_error_is_clean_chunk(self) -> None:
+        """TEST-04: токен вне словаря фикстуры — терминальный tokenizer_error."""
+        with tempfile.TemporaryDirectory() as tmp:
+            chunks = self._run(tmp, remote_layers=[], system_prompt="Привет")
+        final = chunks[-1]
+        self.assertTrue(final.done)
+        self.assertTrue(final.error)
+        self.assertEqual(final.error_code, "tokenizer_error")
+        self.assertIn("токенизатора", final.text)
 
     def test_real_forward_local_layers_stream_tokens(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
