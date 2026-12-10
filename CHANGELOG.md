@@ -14,6 +14,10 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Catalog verification (TEST-07): Qwen2.5-1.5B-Instruct Q4_K_M from the model
+  catalog verified against llama.cpp b12977 — identical tokenization, same
+  top-1 ("Paris") and top-4; prefill takes ~2 minutes on the built-in CPU
+  kernel, which the catalog now states openly.
 - Catalog verification (TEST-06): SmolLM2-360M-Instruct Q8_0 from the model
   catalog verified against llama.cpp b12977 — identical prompt tokenization
   and first-step top-1 ("Paris") with the same top-5 set; catalog status

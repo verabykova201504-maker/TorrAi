@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.78 · 2026-12-10
+**Plan version:** 1.79 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -275,6 +275,7 @@ the updated KV. The demo imitation stays only in `demo` and is never disguised a
 | TEST-04 | P2 | ✅ Mode-transition audit: flow #11 in `tests/simulate_process.py` drives demo/openai/llama-server/distributed back and forth on one service (ready/not-ready release → `model_not_ready`, dead server → a clean error chunk, missing binary → `runtime_unavailable`, fake llama process, stream cancel finishing exactly once, pause/resume/seed/publish/recheck/remove); along the way, a tokenizer failure in distributed real forward becomes a clean `tokenizer_error` chunk instead of a generic stream crash (regression in `RealForwardTests`). All 11 flows green in CI on both OSes | `tests/`, `inference/adapters.py` |
 | TEST-05 | P2 | ✅ Cross-process wide RPC: `tests/simulate_two_nodes.py --wide` — the same two-process scheme (primary kill → clone-down → reroute) on a hidden=64/ff=128/2-block fixture, where RPC activations exceed the old 256 limit; criterion met — exit 0 locally and in CI on both OSes (run `ed1fabe`, E2E step `completed/success` ×2) | `tests/`, `.github/workflows/ci.yml` |
 | TEST-06 | P2 | ✅ SmolLM2-360M catalog verification: local first step against llama.cpp b12977 — tokenization matched, top-1 "Paris" and the top-5 set matched (prefill ~18 s); catalog status raised from "link live" to "verified locally" | `docs/MODELS.*.md` |
+| TEST-07 | P2 | ✅ Qwen2.5-1.5B catalog verification: file downloaded (1.04 GiB), tokenization matched, top-1 "Paris" and top-4 matched llama.cpp b12977 (prefill ~116 s on the CPU kernel); catalog status raised to "verified locally" | `docs/MODELS.*.md` |
 | BETA-01 | P2 | ✅ Beta 0.3.0: model catalog with direct links (`docs/MODELS.ru.md`/`MODELS.en.md`, links HEAD-verified), a plain-language "download a piece, not the whole model" pitch in README/index and proof on SmolLM2 (48 MB prefix locally + 23 blocks on a separate node process = identical text), qwen2 support (arch-prefixed metadata, NeoX RoPE, q/k/v bias; `_read_value` 100k-cap fix for >100k vocabularies), the 0.3.0 minor release cut (tag `v0.3.0`) + installer rebuild with install-launch verification (window title "TorrAi 0.3.0"; the very first launch right after install once hit an AV-scan DLL race — a relaunch of the same copy is clean) | `docs/`, `inference/gguf.py`, `storage/cache.py`, `README.md`, `tools/release.py` |
 
 ---
@@ -587,3 +588,4 @@ file and a URL on a real model.
 | 1.76 | 2026-12-10 | TEST-05 ✅: cross-process wide RPC (hidden=64) in CI on both OSes |
 | 1.77 | 2026-12-10 | BETA-01 ✅: beta 0.3.0 — direct-link model catalog, "piece" mode proven cross-process, qwen2 support, tag `v0.3.0`, installer install-verified |
 | 1.78 | 2026-12-10 | TEST-06 ✅: SmolLM2-360M from the catalog compared against llama.cpp (top-1 "Paris"), catalog status updated |
+| 1.79 | 2026-12-10 | TEST-07 ✅: Qwen2.5-1.5B from the catalog compared against llama.cpp (top-1 "Paris") |
