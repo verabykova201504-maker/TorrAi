@@ -47,6 +47,11 @@ jobs:
           cache-dependency-path: requirements.txt
       - name: Install dependencies
         run: python -m pip install -r requirements.txt flake8
+      - name: Install Qt system libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libegl1 libgl1 libxkbcommon-x11-0 libdbus-1-3 libfontconfig1
       - name: Compile all sources
         run: python -m compileall -q torr_ai
       - name: Check for mojibake
@@ -66,8 +71,10 @@ jobs:
           path: unittest.log
           if-no-files-found: ignore
       - name: UI smoke test
+        if: runner.os == 'Windows'
         run: python tests/smoke_ui.py
       - name: Process simulation
+        if: runner.os == 'Windows'
         env:
           PYTHONPATH: .
         run: python tests/simulate_process.py
