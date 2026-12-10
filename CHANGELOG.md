@@ -16,6 +16,10 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Multi-layer RPC ranges verified on a real model (DIST-12): SmolLM2-135M
+  generation with 15 consecutive blocks (blk.10–blk.24) served over RPC with
+  owner-side session KV produces exactly the local tokens ("Paris. Paris
+  is", 8.2 s on the dev machine).
 - RPC activations at real hidden sizes (DIST-11): `MAX_ACTIVATION_DIM`
   256 → 16384 (matching the local kernel) and `MAX_FORWARD_BODY` 2 → 16 MB.
   Distributed generation on real models (e.g. SmolLM2 hidden=576) previously

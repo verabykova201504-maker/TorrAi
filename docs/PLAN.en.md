@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.64 · 2026-12-10
+**Plan version:** 1.65 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -217,6 +217,7 @@ the updated KV. The demo imitation stays only in `demo` and is never disguised a
 | DIST-09 | P2 | ✅ Clear refusal for unsupported quants: the shared import tail checks GGUF tensor types and rejects Q2_K/Q3_K/IQ etc. with a clear message (supported: F32/F16/BF16/Q4_0/Q4_1/Q5_0/Q5_1/Q8_0/Q4_K/Q5_K/Q6_K); unknown dtype codes stay a warning | `app/service.py`, `storage/cache.py`, `tests/` |
 | DIST-10 | P2 | ✅ Distributed-path benchmark: `tools/benchmark.py` measures forward tokens/s and RPC RTT; a dedicated two-process run `tests/simulate_two_nodes.py` — generation via RPC to the primary node, process kill, stream error, clone-down telemetry → reroute to the backup clone → identical text; unit test `DistributedRerouteTests`. Caveat: two processes on one machine, two physical machines were not tested | `tools/benchmark.py`, `tests/`, `ui/statistics_view.py` |
 | DIST-11 | P2 | ✅ RPC activations at real hidden sizes: `MAX_ACTIVATION_DIM` 256 → 16384 (matching `GGUFLayerKernel.MAX_DIM`), `MAX_FORWARD_BODY` 2 → 16 MB. Before the fix distributed SmolLM2 generation died with "activation must contain 1..256 numbers"; after — the same text " Paris." as local in 4.0 s; validation and wide-RPC tests green. Stateless KV at huge hidden sizes is still bounded by the request body — session KV (DIST-05) is the intended path | `inference/node.py`, `tests/` |
+| DIST-12 | P2 | ✅ Multi-layer RPC range on a real model: SmolLM2-135M with 15 consecutive remote blocks (blk.10–blk.24, owner-side session KV over 135 RPC calls) — text "Paris. Paris is" matched local generation in 8.2 s; manual verification on the downloaded model (no weights in CI, mechanics covered by `DistributedRerouteTests`/DIST-05) | `inference/node.py`, `inference/adapters.py`, `tests/` |
 
 ### M4. Interface and UX (P1)
 
@@ -560,3 +561,4 @@ file and a URL on a real model.
 | 1.62 | 2026-12-10 | TEST-02 ✅: verification refresh after DHT/web-seed download (stale integrity no longer blocks R13) |
 | 1.63 | 2026-12-10 | DIST-11 ✅: RPC activations up to 16384 and forward body up to 16 MB; distributed SmolLM2-135M works (hidden=576) |
 | 1.64 | 2026-12-10 | Release 0.2.0: `tools/release.py minor` cut, versions synced (`__version__` + installer), changelog `[0.2.0] - 2026-12-10`, tag `v0.2.0` |
+| 1.65 | 2026-12-10 | DIST-12 ✅: distributed SmolLM2 generation with 15 consecutive RPC layers (blk.10–24, session KV) — text matched local |
