@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.42 · 2026-12-10
+**Plan version:** 1.43 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -234,7 +234,7 @@ the updated KV. The demo imitation stays only in `demo` and is never disguised a
 | UI-11 | P1 | ✅ Toasts (`ui/toasts.py`: ToastHost overlay with auto-dismiss) and error centre (100-entry ErrorLog, list/copy/clear dialog, "⚠ Errors (N)" status-bar badge); wired into import/background import, bundle, seeding, publishing, reverify and log errors | `ui/toasts.py` (new), `ui/main_window.py`, `ui/torrents_view.py`, `tests/` |
 | UI-12 | P2 | ✅ Statistics: per-release CSV export (UTF-8 BOM for Excel); speed bars live in the details Speed tab, no separate trend charts | `ui/statistics_view.py`, `tests/` |
 | UI-13 | P2 | ✅ Log: level filter (all/errors/warnings) plus text search, copy to clipboard, save to file; lines are buffered for re-filtering | `ui/main_window.py`, `tests/` |
-| UI-14 | P2 | Narrow window and high DPI without clipping | `ui/` |
+| UI-14 | P2 | ✅ Narrow window and high DPI: main window minimum lowered to 520×340 (minimum size/fit/details panel), verified by launching at 520×340 without clipping | `ui/main_window.py`, `ui/theme.py`, `ui/torrents_view.py`, `tests/` |
 
 ### M5. Trust and credits (P2)
 
@@ -530,3 +530,4 @@ file and a URL on a real model.
 | 1.40 | 2026-12-10 | MODEL-09 ✅: piece/layer recommendations by model size in the import wizard; `ImportRecommendationTests` |
 | 1.41 | 2026-12-10 | DIST-09 ✅: clear import refusal for unsupported quants (Q2_K/Q3_K/IQ…); test in `GgufTokenizerTests` |
 | 1.42 | 2026-12-10 | UI-12/13 ✅: statistics CSV export, log filter/copy/save; `LogFilterAndCsvTests` |
+| 1.43 | 2026-12-10 | UI-14 ✅: 520×340 minimum window for narrow/high-DPI screens; CI fully green (run #20) |

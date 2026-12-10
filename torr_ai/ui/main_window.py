@@ -68,7 +68,7 @@ class MainWindow(QMainWindow):
         self.service = service
         self.setWindowTitle(i18n.t("window.title", version=__version__))
         fit_to_screen(self, 1360, 860)
-        self.setMinimumSize(560, 360)
+        self.setMinimumSize(520, 340)
         apply_theme(
             getattr(service.settings, "ui_theme", "dark"),
             float(getattr(service.settings, "ui_font_scale", 1.0) or 1.0),

@@ -266,7 +266,7 @@ class TorrentsView(QWidget):
         splitter.setChildrenCollapsible(False)
         splitter.setStretchFactor(0, 3)
         splitter.setStretchFactor(1, 2)
-        self.details.setMinimumHeight(160)
+        self.details.setMinimumHeight(120)
 
         self.toolbar = QToolBar(i18n.t("tab.torrents"))
         # UI-01: тексты действий — через словарь i18n, смена языка без перезапуска.

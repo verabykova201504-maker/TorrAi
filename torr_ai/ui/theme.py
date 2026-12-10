@@ -145,8 +145,8 @@ def fit_to_screen(widget: QWidget, width: int, height: int, *, margin: int = 20)
         widget.resize(width, height)
         return
     geo = screen.availableGeometry()
-    target_w = min(width, max(560, geo.width() - margin * 2))
-    target_h = min(height, max(360, geo.height() - margin * 2))
+    target_w = min(width, max(520, geo.width() - margin * 2))
+    target_h = min(height, max(340, geo.height() - margin * 2))
     widget.resize(target_w, target_h)
 
 

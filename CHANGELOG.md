@@ -14,6 +14,7 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Narrow-window support (UI-14): main window minimum lowered to 520×340.
 - Log tools and stats export (UI-12/13): level/text log filtering with copy
   and save-to-file, plus per-release statistics CSV export.
 - Unsupported-quant refusal (DIST-09): GGUF imports with Q2_K/Q3_K/IQ tensors
