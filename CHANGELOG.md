@@ -12,6 +12,21 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ## [Unreleased]
 
+### Fixed
+
+- Failed background URL imports no longer leave ghost releases (ERR-02):
+  the placeholder manifest of `start_url_import_background` was persisted
+  to the state DB before downloading, so a worker failure (e.g. quota)
+  left an empty entry (total_size=0, no files) that survived every restart.
+  Placeholders now live only in-session, and startup purges any such rows.
+- Already-downloaded releases load at startup regardless of quota (ERR-02):
+  `StorageManager.reserve` double-counted its own files (full size required
+  plus full size already on disk) and `add_torrent` quota-checked the full
+  manifest size when restoring entries, so a model set larger than the
+  quota failed to load at every startup with R5 errors. Quota checks now
+  run on missing bytes excluding the release itself, and DB restoration
+  skips the quota gate entirely.
+
 ## [0.4.0] - 2026-12-10
 
 ### Added

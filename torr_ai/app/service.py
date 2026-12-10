@@ -295,6 +295,17 @@ class ApplicationService:
             self._gossip_thread.start()
         manifests = self.store.load_torrents()
         priorities = self.store.load_torrent_priorities()
+        # ERR-02: placeholder'ы фонового URL-импорта (без файлов и размера)
+        # раньше персистились в БД и после ошибки воркера оставались
+        # «призрачными» релизами; валидный манифест всегда имеет файлы.
+        valid_manifests = []
+        for manifest in manifests:
+            if not manifest.files or int(manifest.total_size or 0) <= 0:
+                self.store.delete_torrent(manifest.release_id)
+                self.log(f"Удалена пустая запись релиза (placeholder импорта): {manifest.release_id}")
+                continue
+            valid_manifests.append(manifest)
+        manifests = valid_manifests
         if not manifests:
             demo = self.catalog.sample_manifest()
             self.catalog.save([demo])
@@ -307,6 +318,10 @@ class ApplicationService:
                         initial_progress=self._initial_progress(manifest),
                         priority=priorities.get(manifest.release_id, 5),
                         defer_verify=True,
+                        # ERR-02: восстановление уже скачанных релизов квотой
+                        # не гейтится — иначе сумма моделей больше лимита
+                        # блокировала загрузку всех записей при старте.
+                        check_quota=False,
                     )
                 except Exception as exc:
                     self.log(f"Не удалось загрузить торрент {manifest.release_id}: {exc}")
@@ -564,6 +579,7 @@ class ApplicationService:
         torrent_bytes: bytes | None = None,
         priority: int = 5,
         defer_verify: bool = False,
+        check_quota: bool = True,
     ) -> TorrentEntry:
         summary = None
         if torrent_bytes is not None:
@@ -574,14 +590,19 @@ class ApplicationService:
                 raise RuntimeError("размер куска торрента не совпадает с манифестом")
             if manifest.infohash and manifest.infohash != summary.infohash:
                 raise RuntimeError("infohash торрента не совпадает с манифестом")
-        ok, reason = self.storage.quota_ok(
-            manifest.total_size, release_id=manifest.release_id
-        )
-        if not ok:
-            raise RuntimeError(reason)
+        # ERR-02: квота — про новые байты. Полностью лежащая копия не должна
+        # блокироваться проверкой полного размера (стартовая загрузка из БД
+        # передаёт check_quota=False), а недостающие байты считаются без
+        # учёта своих файлов.
+        if check_quota:
+            ok, reason = self.storage.quota_ok(
+                self.storage.missing_bytes(manifest), release_id=manifest.release_id
+            )
+            if not ok:
+                raise RuntimeError(reason)
         if torrent_bytes is not None:
             self.storage.save_torrent_bytes(manifest.release_id, torrent_bytes)
-        path = self.storage.reserve(manifest)
+        path = self.storage.reserve(manifest, check_quota=check_quota)
         partial_local = self._has_partial_local_files(manifest, path)
         if defer_verify:
             if partial_local:
@@ -1295,7 +1316,9 @@ class ApplicationService:
         entry = TorrentEntry(manifest=placeholder, path="", status=ModelStatus.DOWNLOADING, progress=0.0)
         entry.last_error = "Идёт загрузка..."
         self._pending_entries[release_id] = entry
-        self.store.save_torrent(entry)
+        # ERR-02: placeholder намеренно НЕ пишется в БД — при ошибке воркера
+        # пустой манифест оставался «призрачным» релизом после перезапуска.
+        # Настоящий релиз сохранит себя сам по завершении импорта.
         self.bus.publish("torrents", self.entries)
         self.log(f"Запущена загрузка модели: {title}")
 
@@ -1340,7 +1363,8 @@ class ApplicationService:
             except Exception as exc:
                 entry.status = ModelStatus.ERROR
                 entry.last_error = str(exc)
-                self.store.save_torrent(entry)
+                # ERR-02: не персистим placeholder и в ветке ошибки —
+                # запись видна в UI только в текущей сессии (_pending_entries).
                 self.bus.publish("torrents", self.entries)
                 self.log(f"Ошибка загрузки модели: {exc}")
 

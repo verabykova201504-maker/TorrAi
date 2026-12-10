@@ -414,10 +414,38 @@ class StorageManager:
         safe = re.sub(r"[^A-Za-z0-9_.\-]", "_", release_id)
         return self.model_cache / f"models--{safe}" / version
 
-    def reserve(self, manifest: Manifest) -> str:
-        ok, reason = self.quota_ok(manifest.total_size)
-        if not ok:
-            raise RuntimeError(reason)
+    def missing_bytes(self, manifest: Manifest) -> int:
+        """Недостающие байты файлов манифеста на диске (ERR-02).
+
+        Уже лежащие файлы (в т.ч. sparse после перезапуска) не участвуют в
+        квотной проверке повторно: для полной копии — 0, для свежего импорта —
+        полный ``total_size``.
+        """
+        total = 0
+        base = self.release_dir(manifest.release_id)
+        for info in manifest.files:
+            try:
+                target = safe_relative_path(base, info.path)
+            except ValueError:
+                total += max(0, int(info.size))
+                continue
+            try:
+                present = target.stat().st_size if target.exists() else 0
+            except OSError:
+                present = 0
+            total += max(0, int(info.size) - present)
+        return total
+
+    def reserve(self, manifest: Manifest, *, check_quota: bool = True) -> str:
+        # ERR-02: квота проверяется по недостающим байтам без учёта своих
+        # файлов релиза — иначе повторный reserve полной копии считал её
+        # размер дважды и падал по R5 при загрузке уже скачанных релизов.
+        if check_quota:
+            ok, reason = self.quota_ok(
+                self.missing_bytes(manifest), release_id=manifest.release_id
+            )
+            if not ok:
+                raise RuntimeError(reason)
         target_dir = self.release_dir(manifest.release_id)
         target_dir.mkdir(parents=True, exist_ok=True)
         for info in manifest.files:

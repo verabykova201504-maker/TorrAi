@@ -4938,6 +4938,85 @@ class UrlImportTests(unittest.TestCase):
                 restarted.shutdown()
                 restarted.store.close()
 
+    def test_failed_background_url_import_not_persisted(self) -> None:
+        """ERR-02: placeholder фонового импорта не пишется в БД при ошибке."""
+        with tempfile.TemporaryDirectory() as tmp:
+            service = self._service(tmp)
+            try:
+                rid = service.start_url_import_background(
+                    "http://127.0.0.1:1/model.gguf", name="GhostFail"
+                )
+                deadline = time.time() + 15
+                while time.time() < deadline:
+                    pending = service.entry(rid)
+                    if pending is not None and pending.status == ModelStatus.ERROR:
+                        break
+                    time.sleep(0.1)
+                else:
+                    self.fail("background import did not reach ERROR state")
+                ids = [m.release_id for m in service.store.load_torrents()]
+                self.assertNotIn(rid, ids)
+            finally:
+                service.store.close()
+
+    def test_startup_purges_ghost_placeholder_and_loads_over_quota(self) -> None:
+        """ERR-02: старт вычищает пустые placeholder-записи и грузит релизы без квотного гейта."""
+        from tests.simulate_process import wait_until
+
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "tiny.gguf"
+            write_tiny_gguf(source)
+            service = self._service(tmp)
+            try:
+                entry = service.import_model(str(source), name="Tiny", piece_mb=1, layers=3)
+                real_id = entry.id
+                ghost = TorrentEntry(
+                    manifest=Manifest(
+                        release_id="local/url/ghost",
+                        name="ghost",
+                        total_size=0,
+                        files=[],
+                        layers=[],
+                    ),
+                    path="",
+                    status=ModelStatus.DOWNLOADING,
+                )
+                service.store.save_torrent(ghost)
+            finally:
+                service.store.close()
+            restarted = self._service(tmp, quota_gb=0.0000001)
+            try:
+                restarted.start()
+                wait_until(
+                    lambda: restarted.entry(real_id) is not None,
+                    timeout=20,
+                    label="entry loaded over quota",
+                )
+                self.assertIsNone(restarted.entry("local/url/ghost"))
+                ids = [m.release_id for m in restarted.store.load_torrents()]
+                self.assertNotIn("local/url/ghost", ids)
+                self.assertIn(real_id, ids)
+            finally:
+                restarted.shutdown()
+                restarted.store.close()
+
+    def test_reserve_repeated_does_not_double_count(self) -> None:
+        """ERR-02: повторный reserve полной копии не считает свои байты дважды."""
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Settings(data_dir=tmp, quota_gb=(15 * 1024 * 1024) / 1024**3)
+            storage = StorageManager(settings)
+            manifest = Manifest(
+                release_id="test/reserve-model",
+                name="Reserve",
+                total_size=10 * 1024 * 1024,
+                piece_size=1024 * 1024,
+                files=[FileInfo("model/model.gguf", 10 * 1024 * 1024)],
+                layers=[],
+            )
+            storage.reserve(manifest)
+            self.assertEqual(storage.missing_bytes(manifest), 0)
+            storage.reserve(manifest)  # раньше: required(10МиБ)+used(10МиБ) > квоты 15МиБ
+
     def test_url_import_builds_signed_multi_file_torrent(self) -> None:
         from torr_ai.swarm.bep19 import torrent_summary
 

@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.91 · 2026-12-10
+**Plan version:** 1.92 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -287,6 +287,7 @@ the updated KV. The demo imitation stays only in `demo` and is never disguised a
 | TEST-11 | P2 | ✅ Space limit for local files too: `import_local_model_file` accepts `max_size_gb`/`allow_partial` and makes the same sparse piece as the URL path; wizard and URL-dialog workers pass the limit and `allow_partial=True` (the foreground URL worker previously rejected over-limit files instead of going partial); regression test for local sparse import | `app/service.py`, `ui/dialogs.py`, `tests/` |
 | TEST-12 | P2 | ✅ Live UI mode switching in smoke: `tests/smoke_ui.py` cycles demo → openai → llama-server → distributed → demo on a live window (gateway adapter type, mode hint text, input availability without a llama-server binary, real/fallback hint for distributed) in CI on both OSes | `tests/smoke_ui.py` |
 | ERR-01 | P2 | ✅ Operational errors from a real `~/.torrai`: (1) a cancelled/failed URL import leaves a multi-GB `.part` in downloads — cleanup in `finally` (the 4.52 GB `.part` found in user data was not auto-deleted — owner's call); (2) a sparse partial entry came back UNVERIFIED instead of PARTIAL after restart (file size looks complete, so the size-based partial check missed it) — the background verification now recounts pieces by hash and restores PARTIAL on partial completeness; regression tests (cancel cleanup, restart partial) | `app/service.py`, `tests/` |
+| ERR-02 | P2 | ✅ Operational errors from a real `~/.torrai`: (1) a background URL import persisted a placeholder manifest (total_size=0, no files) to the DB before downloading — after a worker failure the row stayed forever (a ghost `local/url/qwen4…` release in the DB with an empty cache): placeholders are no longer persisted, and startup purges such rows; (2) the startup load of already-downloaded releases failed on the R5 quota (17+17 repeated "Не удалось загрузить торрент… квота исчерпана" events): `reserve()` double-counted its own files (no release_id exclusion) and `add_torrent` quota-checked the full size instead of missing bytes when restoring from DB — restoring existing entries is no longer quota-gated, and `reserve` counts only missing bytes excluding its own release; regression tests (failed background import not persisted, ghost purge at startup, repeated reserve without double-count, startup under a tiny quota) — all green, full suite 293 tests | `app/service.py`, `storage/cache.py`, `tests/` |
 | BETA-01 | P2 | ✅ Beta 0.3.0: model catalog with direct links (`docs/MODELS.ru.md`/`MODELS.en.md`, links HEAD-verified), a plain-language "download a piece, not the whole model" pitch in README/index and proof on SmolLM2 (48 MB prefix locally + 23 blocks on a separate node process = identical text), qwen2 support (arch-prefixed metadata, NeoX RoPE, q/k/v bias; `_read_value` 100k-cap fix for >100k vocabularies), the 0.3.0 minor release cut (tag `v0.3.0`) + installer rebuild with install-launch verification (window title "TorrAi 0.3.0"; the very first launch right after install once hit an AV-scan DLL race — a relaunch of the same copy is clean) | `docs/`, `inference/gguf.py`, `storage/cache.py`, `README.md`, `tools/release.py` |
 
 ---
@@ -610,5 +611,6 @@ file and a URL on a real model.
 | 1.89 | 2026-12-10 | OPS-12 ✅: Linux portable build as a dedicated CI job (artifact + smoke launch), platform-conditional spec |
 | 1.90 | 2026-12-10 | OPS-13 ✅: macOS portable build as a dedicated CI job (artifact + smoke launch) |
 | 1.91 | 2026-12-10 | ERR-01 ✅: `.part` cleanup after cancelled URL imports; sparse partials are PARTIAL again after restart, not UNVERIFIED |
+| 1.92 | 2026-12-10 | ERR-02 ✅: background URL-import placeholders are no longer persisted (ghost rows purged at startup); downloaded releases load without the quota gate, reserve counts only missing bytes |
 | 1.82 | 2026-12-10 | TEST-10 ✅: sparse piece proven for SmolLM2-360M and Qwen2.5-1.5B (cross-process, text matched local) |
 | 1.83 | 2026-12-10 | TEST-11 ✅: space limit works for local files too (sparse); wizard/URL workers pass `allow_partial` |
