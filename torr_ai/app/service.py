@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import shutil
 import uuid
 import threading
@@ -20,7 +21,7 @@ from ..inference.gateway import ChatGateway
 from ..inference.node import LayerNodeServer, LayerSource, RemoteLayerClient, ensure_layer_kernel
 from ..inference.orchestrator import LayerOrchestrator
 from ..inference.planner import local_ready_layers
-from ..storage.cache import StorageManager, hash_layer_bytes
+from ..storage.cache import StorageManager, hash_layer_bytes, partial_keep_ranges
 from ..swarm.bep19 import parse_magnet_infohash, torrent_summary
 from ..swarm.dht import DhtLayerDiscovery, select_dht_host
 from ..swarm.discovery import LayerDiscovery
@@ -721,6 +722,43 @@ class ApplicationService:
             self.log(f"Модель скачана по ссылке: {target} ({downloaded / 1024**3:.2f} ГБ)")
         return target, downloaded, (total or downloaded), partial
 
+    @staticmethod
+    def _sparse_extend(path, total: int) -> None:
+        """TEST-09: расширить файл до total разрежённо (дыры без места)."""
+        try:
+            if os.name == "nt":
+                from ..storage.cache import _extend_sparse_windows
+
+                _extend_sparse_windows(Path(path), int(total))
+            else:
+                with open(path, "r+b") as fh:
+                    fh.truncate(int(total))
+        except OSError:
+            with open(path, "r+b") as fh:
+                fh.truncate(int(total))
+
+    @staticmethod
+    def _copy_ranges_sparse(source, target, ranges, total: int) -> None:
+        """TEST-09: скопировать только сохранённые диапазоны в sparse-файл."""
+        target = Path(target)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with open(target, "wb"):
+            pass
+        ApplicationService._sparse_extend(target, total)
+        with open(source, "rb") as src, open(target, "r+b") as dst:
+            for start, end in ranges:
+                src.seek(start)
+                dst.seek(start)
+                remaining = int(end) - int(start)
+                while remaining > 0:
+                    block = src.read(min(1024 * 1024, remaining))
+                    if not block:
+                        break
+                    dst.write(block)
+                    remaining -= len(block)
+        with open(target, "r+b") as fh:
+            fh.truncate(int(total))
+
     def _finish_gguf_import(
         self,
         source_final,
@@ -741,6 +779,7 @@ class ApplicationService:
         source_label: str,
         auto_publish: bool = False,
         status_cb=None,
+        keep_ranges=None,
     ) -> TorrentEntry:
         """Общий хвост импорта GGUF: манифест/торрент/запись (URL и локальный файл, MODEL-01)."""
 
@@ -752,15 +791,19 @@ class ApplicationService:
         model_rel = model_relative_path(safe_name)
         model_target = safe_relative_path(root, model_rel)
         model_target.parent.mkdir(parents=True, exist_ok=True)
-        # copy only kept prefix to release dir
-        with open(source_final, "rb") as src, open(model_target, "wb") as dst:
-            remaining = kept if partial else total
-            while remaining > 0:
-                block = src.read(min(1024 * 1024, remaining))
-                if not block:
-                    break
-                dst.write(block)
-                remaining -= len(block)
+        if partial and keep_ranges:
+            # TEST-09: разрежённый кусочек по тензорным диапазонам.
+            self._copy_ranges_sparse(source_final, model_target, keep_ranges, total)
+        else:
+            # copy only kept prefix to release dir
+            with open(source_final, "rb") as src, open(model_target, "wb") as dst:
+                remaining = kept if partial else total
+                while remaining > 0:
+                    block = src.read(min(1024 * 1024, remaining))
+                    if not block:
+                        break
+                    dst.write(block)
+                    remaining -= len(block)
 
         # build full manifest (describes full model size/hash/pieces)
         from ..storage.cache import build_synthetic_layer_map, gguf_tensor_summary, parse_gguf_layers
@@ -987,6 +1030,24 @@ class ApplicationService:
             ok, reason = self.storage.quota_ok(reserve)
             if not ok:
                 raise RuntimeError(reason)
+            ranges = None
+            sparse_pending = bool(keep_limit and keep_limit < total)
+            probe_buffer = bytearray()
+            probe_path = download_dir / (safe_name + ".probe")
+            stream_offset = 0
+
+            def _write_ranges(fh, data: bytes, base: int) -> None:
+                end_global = base + len(data)
+                for start, end in ranges or []:
+                    if end <= base:
+                        continue
+                    if start >= end_global:
+                        break
+                    seg_start = max(start, base)
+                    seg_end = min(end, end_global)
+                    fh.seek(seg_start)
+                    fh.write(data[seg_start - base : seg_end - base])
+
             with open(source_part, "wb") as fh:
                 while True:
                     while pause_cb and pause_cb():
@@ -1015,8 +1076,34 @@ class ApplicationService:
                             piece_hasher = hashlib.sha256()
                             sha1_hasher = hashlib.sha1()
                             piece_bytes = 0
-                    # keep only allocated prefix on disk
-                    if keep_limit <= 0 or kept < keep_limit:
+                    # TEST-09: при частичном импорте сохраняем тензорные
+                    # диапазоны в разреженный файл вместо префикса.
+                    chunk_start = stream_offset
+                    stream_offset += len(chunk)
+                    if sparse_pending and ranges is None:
+                        probe_buffer += chunk
+                        if len(probe_buffer) >= 1024 * 1024:
+                            probe_path.write_bytes(bytes(probe_buffer))
+                            try:
+                                ranges = partial_keep_ranges(probe_path, keep_limit, total_size=total)
+                            except Exception:
+                                ranges = None
+                            if ranges:
+                                self._sparse_extend(source_part, total)
+                                _write_ranges(fh, bytes(probe_buffer), 0)
+                                kept = sum(end - start for start, end in ranges)
+                                probe_buffer.clear()
+                                probe_path.unlink(missing_ok=True)
+                            elif len(probe_buffer) > 64 * 1024 * 1024:
+                                sparse_pending = False
+                                fh.seek(0)
+                                fh.write(bytes(probe_buffer[:keep_limit]))
+                                kept = min(len(probe_buffer), keep_limit)
+                                probe_buffer.clear()
+                                probe_path.unlink(missing_ok=True)
+                    elif ranges:
+                        _write_ranges(fh, chunk, chunk_start)
+                    elif not sparse_pending and (keep_limit <= 0 or kept < keep_limit):
                         can_write = len(chunk) if keep_limit <= 0 else min(len(chunk), keep_limit - kept)
                         if can_write > 0:
                             fh.write(chunk[:can_write])
@@ -1030,6 +1117,12 @@ class ApplicationService:
                             "path": str(source_part),
                             "partial": bool(keep_limit and keep_limit < total),
                         })
+                if sparse_pending and ranges is None and probe_buffer:
+                    fh.seek(0)
+                    fh.write(bytes(probe_buffer[:keep_limit]))
+                    fh.truncate(min(len(probe_buffer), keep_limit))
+                    kept = min(len(probe_buffer), keep_limit)
+            probe_path.unlink(missing_ok=True)
         if downloaded <= 0:
             source_part.unlink(missing_ok=True)
             raise RuntimeError("Пустой ответ при загрузке модели")
@@ -1063,6 +1156,7 @@ class ApplicationService:
             source_label=f"Импортировано по ссылке: {url}",
             auto_publish=auto_publish,
             status_cb=status_cb,
+            keep_ranges=ranges if ranges else None,
         )
 
     def import_local_model_file(

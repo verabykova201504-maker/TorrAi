@@ -187,6 +187,79 @@ def hash_layer_bytes(path: str | Path, layer: LayerInfo, piece_size: int) -> str
     return hash_file_region(path, offset, layer.size)
 
 
+def partial_keep_ranges(
+    model_path: str | Path, budget_bytes: int, total_size: int | None = None
+) -> list[tuple[int, int]]:
+    """TEST-09: диапазоны файла для разрежённого «кусочка» модели.
+
+    Всегда сохраняются заголовок и обязательные тензоры (embedding, output,
+    output_norm — без них локальный forward невозможен), затем группы
+    блоков ``blk.N`` целиком по возрастанию offset, пока влезают в бюджет.
+    Возвращает отсортированные непересекающиеся ``[start, end)`` диапазоны;
+    ``ValueError``/ошибки парсинга пробрасываются вызывающему (fallback —
+    прежнее поведение префиксом).
+    """
+    import re as _re
+
+    from ..inference.gguf import BLOCK_BYTES, ITEMSIZE, K_BLOCK_BYTES, GgufFile
+
+    info = GgufFile(model_path)
+    # TEST-09: при стриминговом импорте probe-файл — только префикс будущего
+    # файла; клиппим по полному размеру, а не по размеру probe.
+    file_size = int(total_size) if total_size else Path(model_path).stat().st_size
+
+    def tensor_bytes(tensor) -> int:
+        count = 1
+        for dim in tensor.dims:
+            count *= int(dim)
+        if tensor.dtype in ITEMSIZE:
+            return count * ITEMSIZE[tensor.dtype]
+        if tensor.dtype in BLOCK_BYTES:
+            return -(-count // 32) * BLOCK_BYTES[tensor.dtype]
+        if tensor.dtype in K_BLOCK_BYTES:
+            return -(-count // 256) * K_BLOCK_BYTES[tensor.dtype]
+        return 0
+
+    mandatory = {
+        "token_embd.weight",
+        "tok_embeddings.weight",
+        "embeddings.weight",
+        "output.weight",
+        "lm_head.weight",
+        "output_norm.weight",
+    }
+    ranges: list[tuple[int, int]] = [(0, int(info.data_offset))]
+    total = int(info.data_offset)
+    groups: dict[int, list[tuple[int, int]]] = {}
+    for name, tensor in info.tensors.items():
+        start = int(info.data_offset) + int(tensor.offset)
+        end = min(start + tensor_bytes(tensor), file_size)
+        if end <= start:
+            continue
+        if name in mandatory:
+            ranges.append((start, end))
+            total += end - start
+            continue
+        match = _re.match(r"blk\.(\d+)\.", name)
+        if match:
+            groups.setdefault(int(match.group(1)), []).append((start, end))
+    spans: list[tuple[int, int]] = []
+    for group_ranges in groups.values():
+        spans.append((min(s for s, _e in group_ranges), max(e for _s, e in group_ranges)))
+    for start, end in sorted(spans):
+        if total + (end - start) > budget_bytes:
+            continue
+        ranges.append((start, end))
+        total += end - start
+    merged: list[tuple[int, int]] = []
+    for start, end in sorted(ranges):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return [(s, e) for s, e in merged if e > s]
+
+
 def _read_gguf_tensor_index(
     path: str | Path,
 ) -> tuple[list[tuple[str, int, int]], int, dict[str, object]]:

@@ -4818,6 +4818,36 @@ class UrlImportTests(unittest.TestCase):
             finally:
                 service.store.close()
 
+    def test_url_partial_import_keeps_tensor_ranges_sparse(self) -> None:
+        """TEST-09: частичный импорт — sparse-файл с диапазонами тензоров."""
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "tiny.gguf"
+            write_tiny_gguf(source)
+            original = source.read_bytes()
+            payload = original + b"\xab" * (3 * 1024 * 1024)
+            server, thread = _serve_payload(payload, path="/tiny.gguf")
+            url = f"http://127.0.0.1:{server.server_address[1]}/tiny.gguf"
+            service = self._service(tmp)
+            try:
+                entry = service.import_model_from_url(
+                    url,
+                    name="Sparse",
+                    release_id="local/url/sparse",
+                    piece_mb=1,
+                    layers=3,
+                    max_size_gb=0.002,
+                    allow_partial=True,
+                )
+                self.assertEqual(entry.status, ModelStatus.PARTIAL)
+                target = Path(entry.path) / entry.manifest.files[0].path
+                data = target.read_bytes()
+                self.assertEqual(len(data), len(payload))
+                self.assertEqual(data[: len(original)], original)
+                self.assertEqual(set(data[len(original) + 1000 : len(original) + 1010]), {0})
+            finally:
+                _stop_payload_server(server, thread)
+                service.store.close()
+
     def test_url_import_builds_signed_multi_file_torrent(self) -> None:
         from torr_ai.swarm.bep19 import torrent_summary
 
@@ -7286,6 +7316,27 @@ class GgufKernelFallbackTests(unittest.TestCase):
                     self.assertAlmostEqual(got_value, float(want), places=6)
             finally:
                 kernel.close()
+
+    def test_partial_keep_ranges_mandatory_and_budget(self) -> None:
+        """TEST-09: обязательные тензоры в диапазонах всегда, блоки — по бюджету."""
+        from torr_ai.inference.gguf import GgufFile
+        from torr_ai.storage.cache import partial_keep_ranges
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "tiny.gguf"
+            write_tiny_gguf(path)
+            info = GgufFile(path)
+            emb_start = info.data_offset + info.tensors["tok_embeddings.weight"].offset
+            blk_start = info.data_offset + info.tensors["blk.0.attn_q.weight"].offset
+            budget = info.data_offset + 64 + 64  # заголовок + emb + output
+            ranges = partial_keep_ranges(path, budget)
+
+            def covered(point: int) -> bool:
+                return any(start <= point < end for start, end in ranges)
+
+            self.assertTrue(covered(0))
+            self.assertTrue(covered(emb_start))
+            self.assertFalse(covered(blk_start))
 
     def test_unsupported_tensor_type_raises(self) -> None:
         from torr_ai.inference.gguf import GgufFile, UnsupportedTensorType

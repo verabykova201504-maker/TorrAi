@@ -14,6 +14,13 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Sparse partial import by tensor ranges (TEST-09): a size-limited URL
+  import now keeps header + embedding/output/output_norm + whole block
+  groups within the limit as a sparse file (holes where the rest will be
+  healed from nodes), instead of a plain file prefix. This makes piece
+  mode work for converters that scatter mandatory tensors across the file
+  (Qwen2.5: 264 MiB kept of 469 MiB, distributed generation identical to
+  the full local run). Supersedes the TEST-08 prefix limitation below.
 - Partial-prefix limitation documented (TEST-08): a downloaded file prefix
   only works as a "piece" when header + embedding table + `output_norm`
   are inside it (SmolLM2 verified). The Qwen2.5 converter places

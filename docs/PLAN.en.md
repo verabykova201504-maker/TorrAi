@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.80 · 2026-12-10
+**Plan version:** 1.81 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -277,6 +277,7 @@ the updated KV. The demo imitation stays only in `demo` and is never disguised a
 | TEST-06 | P2 | ✅ SmolLM2-360M catalog verification: local first step against llama.cpp b12977 — tokenization matched, top-1 "Paris" and the top-5 set matched (prefill ~18 s); catalog status raised from "link live" to "verified locally" | `docs/MODELS.*.md` |
 | TEST-07 | P2 | ✅ Qwen2.5-1.5B catalog verification: file downloaded (1.04 GiB), tokenization matched, top-1 "Paris" and top-4 matched llama.cpp b12977 (prefill ~116 s on the CPU kernel); catalog status raised to "verified locally" | `docs/MODELS.*.md` |
 | TEST-08 | P2 | ✅ "Piece" mode for Qwen2.5-0.5B — negative result: a file prefix cannot work because the converter puts `output.weight` (5.9 MB) and `token_embd` (150.6 MB) at the start but `output_norm` at the very end of the file (491.396 MB); with a 256 MB prefix blocks 0–1 are local yet generation dies on the truncated `output_norm`. The limitation is documented honestly in the catalog (a sparse by-tensor mode is a possible follow-up task) | `docs/MODELS.*.md` |
+| TEST-09 | P2 | ✅ Sparse piece by tensor ranges: partial URL import keeps header + embedding/output/output_norm + blocks within the limit as a sparse file (`partial_keep_ranges`, streaming with probe header parsing); on Qwen2.5-0.5B: 0.26 GB limit → 264 MiB of ranges, embedding matched byte-for-byte, distributed generation against a separate node process gave the same "Paris."; catalog updated | `storage/cache.py`, `app/service.py`, `tests/` |
 | BETA-01 | P2 | ✅ Beta 0.3.0: model catalog with direct links (`docs/MODELS.ru.md`/`MODELS.en.md`, links HEAD-verified), a plain-language "download a piece, not the whole model" pitch in README/index and proof on SmolLM2 (48 MB prefix locally + 23 blocks on a separate node process = identical text), qwen2 support (arch-prefixed metadata, NeoX RoPE, q/k/v bias; `_read_value` 100k-cap fix for >100k vocabularies), the 0.3.0 minor release cut (tag `v0.3.0`) + installer rebuild with install-launch verification (window title "TorrAi 0.3.0"; the very first launch right after install once hit an AV-scan DLL race — a relaunch of the same copy is clean) | `docs/`, `inference/gguf.py`, `storage/cache.py`, `README.md`, `tools/release.py` |
 
 ---
@@ -591,3 +592,4 @@ file and a URL on a real model.
 | 1.78 | 2026-12-10 | TEST-06 ✅: SmolLM2-360M from the catalog compared against llama.cpp (top-1 "Paris"), catalog status updated |
 | 1.79 | 2026-12-10 | TEST-07 ✅: Qwen2.5-1.5B from the catalog compared against llama.cpp (top-1 "Paris") |
 | 1.80 | 2026-12-10 | TEST-08 ✅: Qwen2.5 "piece" mode via prefix does not work (output_norm at end of file) — limitation documented in the catalog |
+| 1.81 | 2026-12-10 | TEST-09 ✅: sparse piece by tensor ranges (partial URL import); Qwen2.5-0.5B 264 MiB local + blocks on a node = identical text |
