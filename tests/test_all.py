@@ -652,7 +652,7 @@ class LayerNodeTests(unittest.TestCase):
             tensor = GgufFile(path).tensor("blk.0.attn_q.weight")
             self.assertEqual(tensor.shape, (8, 8))
             self.assertEqual(tensor[0, 0], 0.0)
-            self.assertEqual(tensor[4, 0], 1.0)  # старший полубайт 32-го веса
+            self.assertEqual(tensor[0, 4], 1.0)  # старший полубайт 32-го веса (ggml ne0=8)
 
     def test_gguf_k_quant_kernel_and_rpc(self) -> None:
         from torr_ai.inference.gguf import DT_Q4_K, DT_Q5_K, DT_Q6_K, GGUFLayerKernel, GgufFile
@@ -7251,7 +7251,8 @@ class GgufEmbeddingTests(unittest.TestCase):
             kernel = GGUFLayerKernel(path, [])
             try:
                 flat = self._matrix(1)
-                expected_col1 = [flat[row * 4 + 1] for row in range(4)]
+                # GGUF-layout: строка токена 1 лежит подряд (ne0 = hidden).
+                expected_col1 = [flat[1 * 4 + col] for col in range(4)]
                 self.assertEqual(kernel.embedding_vector(1), expected_col1)
                 with self.assertRaises(ValueError):
                     kernel.embedding_vector(4)
@@ -7401,12 +7402,14 @@ class RealForwardTests(unittest.TestCase):
         def identity(n: int = 4) -> list[float]:
             return [1.0 if r == c else 0.0 for r in range(n) for c in range(n)]
 
-        embedding = [0.0] * 20
-        for h in range(4):
-            embedding[h * 5 + 3] = 1.0 if h == 0 else 0.03
-        output = [0.0] * 20
-        for h in range(4):
-            output[h * 5 + 3] = 1.0 if h == 0 else 0.0
+        # GGUF-layout (ggml ne0-contiguous): строка токена идёт подряд,
+        # flat[t * hidden + h] — как пишет конвертер llama.cpp.
+        embedding_rows = [[0.0] * 4 for _ in range(5)]
+        embedding_rows[3] = [1.0, 0.03, 0.03, 0.03]
+        embedding = [value for row in embedding_rows for value in row]
+        output_rows = [[0.0] * 4 for _ in range(5)]
+        output_rows[3] = [1.0, 0.0, 0.0, 0.0]
+        output = [value for row in output_rows for value in row]
         specs: list[tuple[str, tuple[int, ...], list[float]]] = [
             ("tok_embeddings.weight", (4, 5), embedding),
             ("blk.0.attn_norm.weight", (4,), [1.0] * 4),
@@ -7539,15 +7542,15 @@ class RealForwardTests(unittest.TestCase):
 
             x = np.asarray(activation, dtype=np.float32)
             h = rmsnorm(x, tensors["attn_norm"])
-            q = tensors["attn_q"] @ h
-            k = tensors["attn_k"] @ h
+            # tensor() отдаёт ggml-матрицы (in, out); линейное применение — транспонирование.
+            q = tensors["attn_q"].T @ h
+            k = tensors["attn_k"].T @ h
             v = k  # в фикстуре нет attn_v.weight — ядро связано K/V
             # Одна позиция: softmax([1]) = [1], RoPE(0) = identity, out = V.
-            after_attn = x + tensors["attn_output"] @ v
+            after_attn = x + tensors["attn_output"].T @ v
             h2 = rmsnorm(after_attn, tensors["ffn_norm"])
-            block_out = after_attn + tensors["ffn_down"] @ (tensors["ffn_up"] @ h2)
-            # forward() затем смешивает результат с последней K-строкой состояния.
-            expected = 0.75 * block_out + 0.25 * k
+            block_out = after_attn + tensors["ffn_down"].T @ (tensors["ffn_up"].T @ h2)
+            expected = block_out
 
             layers = [
                 LayerInfo(0, "tok_embeddings.weight", 64, 0, 0),

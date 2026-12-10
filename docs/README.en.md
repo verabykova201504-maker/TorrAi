@@ -366,8 +366,11 @@ This is a working end-to-end prototype, not a production P2P network. In particu
 - the GGUF kernel decodes F32/F16/BF16/Q4_0/Q8_0 and K-quants Q4_K/Q5_K/Q6_K (including
   Q4_K_M/Q5_K_M/Q6_K files); Q2_K/Q3_K, IQ and TQ types are not supported yet — they keep using
   `layer_transform_with_kv`;
-- attention supports RoPE, GQA and separate K/V (if `attn_v.weight` exists in GGUF), but it is a
-  simplified block on flat activations, not byte-for-byte compatibility with llama.cpp;
+- attention supports RoPE (interleaved, as llama.cpp computes it on GGUF data), GQA and separate
+  K/V (if `attn_v.weight` exists in GGUF); FFN is true SwiGLU and the final RMSNorm precedes the
+  LM head. The llama-architecture math is verified token-for-token against a llama.cpp b12977
+  binary (`tools/compare_llama.py`), but the block is still simplified: flat activations without
+  llama.cpp graph batching;
 - discovery works simultaneously over LAN (multicast) and public DHT (BEP44 mutable items): the
   node catalog lives under the salt `torr-ai-dir-v1:<release>`, per-node records under keys
   derived from the network secret and `node_id`, and one shared per-release record remains for old

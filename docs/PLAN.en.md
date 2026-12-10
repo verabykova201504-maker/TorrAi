@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.53 · 2026-12-10
+**Plan version:** 1.54 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -212,7 +212,7 @@ the updated KV. The demo imitation stays only in `demo` and is never disguised a
 | DIST-04 | P1 | ✅ Real forward: with a GGUF tokenizer+kernel the coordinator runs encode → embedding lookup → planned layers (local kernel / remote RPC) → LM-head → sampler → streamed decoded tokens with stop handling; embed/output layers are not applied twice; without a real GGUF the previous stub path remains (`demo=True`) | `inference/adapters.py`, `inference/node.py`, `inference/gateway.py`, `tests/` |
 | DIST-05 | P1 | ✅ KV cache on the range owner: server-side LRU session store (`session` in RPC, KV no longer carried in the body), sliding window on load/store, client `kv_sha256` verification; stateless mode retained without a session | `inference/node.py`, `inference/adapters.py`, `tests/` |
 | DIST-06 | P1 | ✅ RPC hardening: TLS+HMAC (existing), timeouts (existing), transient-failure retries with per-attempt re-signing, HTTP errors with response body, cancel parameter (checked before each attempt), R10/R16 hop limits in planner/gateway (existing) | `inference/node.py`, `inference/adapters.py`, `tests/` |
-| DIST-07 | P1 | 🧪 Correctness test: fixed-seed determinism (two identical runs) and an independent block reference at position 0; llama.cpp binary comparison is a manual step (no binary in env/CI) | `tests/` |
+| DIST-07 | P1 | ✅ Correctness test: fixed-seed determinism (two identical runs), an independent block reference at position 0, and comparison against a real llama.cpp b12977 binary (`tools/compare_llama.py`): greedy token ids matched for 6 steps, first-step probabilities within 4e-4. Fixed along the way: ggml tensor layout, SwiGLU, interleaved RoPE and the final norm; no binary in CI, comparison stays a manual step | `tests/`, `inference/gguf.py`, `tools/compare_llama.py` |
 | DIST-08 | P1 | ✅ UI shows the mode before sending: `ChatGateway.real_forward_probe` (cached by path/mtime) → chat label ("real forward" / "demo protocol (fallback): reason") and a line in the release details "Инференс" tab | `inference/gateway.py`, `ui/chat_view.py`, `ui/details_panel.py`, `tests/` |
 | DIST-09 | P2 | ✅ Clear refusal for unsupported quants: the shared import tail checks GGUF tensor types and rejects Q2_K/Q3_K/IQ etc. with a clear message (supported: F32/F16/BF16/Q4_0/Q8_0/Q4_K/Q5_K/Q6_K); unknown dtype codes stay a warning | `app/service.py`, `storage/cache.py`, `tests/` |
 | DIST-10 | P2 | 🧪 Distributed benchmark: `tools/benchmark.py` measures forward tokens/s and RPC RTT against a local node; loss/route rebuilds live in orchestrator telemetry | `tools/benchmark.py`, `tests/`, `ui/statistics_view.py` |
@@ -543,3 +543,4 @@ file and a URL on a real model.
 | 1.51 | 2026-12-10 | TRUST-04 ✅: CAS/catalog-consensus research in ARCHITECTURE RU/EN (append-only journal recommended) |
 | 1.52 | 2026-12-10 | OPS-07 ✅: Windows installer (Inno Setup), verified by compilation |
 | 1.53 | 2026-12-10 | DHT-01 ✅: append-only DHT catalog journal with union reads by seq |
+| 1.54 | 2026-12-10 | DIST-07 ✅: llama.cpp b12977 comparison (token-for-token), ggml layout/SwiGLU/RoPE/final norm in the kernel, `tools/compare_llama.py` |

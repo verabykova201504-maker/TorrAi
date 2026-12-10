@@ -77,9 +77,13 @@ Behavior, API and architecture details live in the bilingual documentation:
 - Honest real/demo mode indicator (DIST-08): `ChatGateway.real_forward_probe`
   reports whether distributed mode will run the real forward or fall back to the
   demo protocol (with reason), shown in chat and release details before sending.
-- Forward correctness reference (DIST-07 🧪): independent position-0 block math
-  verified against the kernel on the tiny fixture, plus fixed-seed determinism.
-  Comparison against a real llama.cpp binary remains a manual step (none in env/CI).
+- Forward correctness vs llama.cpp (DIST-07 ✅): independent position-0 block
+  math plus fixed-seed determinism, and a token-for-token comparison against a
+  real llama.cpp b12977 binary via `tools/compare_llama.py` (greedy ids matched
+  for 6 steps, first-step probabilities within 4e-4). To get there the kernel
+  now reads tensors in ggml layout, applies true SwiGLU and interleaved RoPE,
+  reads the RMSNorm epsilon from metadata and applies the final output norm;
+  the old 0.75/0.25 KV mixing in the real kernel was removed.
 - RPC hardening (DIST-06): forward RPC retries transient failures with a freshly
   signed request per attempt, surfaces HTTP error bodies, and honours a cancel
   event between attempts.

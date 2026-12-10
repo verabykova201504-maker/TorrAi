@@ -217,7 +217,11 @@ class GgufFile:
         else:
             words = np.frombuffer(raw, dtype="<u2").astype(np.uint32) << 16
             values = words.view(np.float32)
-        return np.array(values, dtype=np.float32, copy=True).reshape(info.dims)
+        # GGUF хранит dims как ggml ne (ne0 — самый быстрый индекс), а данные
+        # идут в порядке ne0-контигуации: reshape обязан быть FORTRAN-order,
+        # иначе неквадратные тензоры (embedding/output, FFN) читаются неверно
+        # (DIST-07: сверено с llama.cpp b12977 на настоящем GGUF-layout).
+        return np.array(values, dtype=np.float32, copy=True).reshape(info.dims, order="F")
 
     @staticmethod
     def _dequant_blocks(raw: bytes, dtype: int, count: int):
@@ -385,6 +389,11 @@ class GGUFLayerKernel:
             raise ValueError("в GGUF нет ни output/LM-head, ни embedding-тензора")
         weight = self.file.tensor(name)
         vector = np.asarray(hidden, dtype=np.float32)
+        # DIST-07: llama.cpp перед LM-head применяет финальный RMSNorm
+        # (output_norm.weight), если он есть в файле.
+        norm_name = self._pick(("output_norm.weight",))
+        if norm_name is not None:
+            vector = self._rmsnorm(vector, self.file.tensor(norm_name))
         result = self._matvec(weight, vector)
         return [round(float(value), 6) for value in result]
 
@@ -413,13 +422,8 @@ class GGUFLayerKernel:
                 x = self._fit(self._matvec(self.file.tensor(key), x), dim)
         x = self._fit(x, dim)
         result = [round(float(value), 6) for value in x]
-        if state["k"]:
-            previous = np.asarray(state["k"][-1][:dim], dtype=np.float32)
-            if previous.size == dim:
-                result = [
-                    round(float(0.75 * current + 0.25 * past), 6)
-                    for current, past in zip(result, previous)
-                ]
+        # DIST-07: прежнее смешивание 0.75/0.25 с последней K-строкой убрано —
+        # оно не соответствует llama.cpp и ломало сверку с реальным бинарём.
         return result, state
 
     def _pick(self, names: tuple[str, ...], prefix: str = ""):
@@ -443,28 +447,40 @@ class GGUFLayerKernel:
 
     @staticmethod
     def _matvec(weight, vector):
+        """Линейное применение ggml-весов с dims (in, out): y = W^T @ x.
+
+        tensor() теперь возвращает массив в ggml-порядке (ne0 = вход), поэтому
+        транспонирование нужно всегда; ветка без транспонирования остаётся
+        только для плоских активаций с размером out при in != out.
+        """
         if weight.ndim != 2:
             raise ValueError("ожидалась двумерная матрица весов")
-        if weight.shape[1] == vector.size:
-            return weight @ vector
         if weight.shape[0] == vector.size:
             return weight.T @ vector
+        if weight.shape[1] == vector.size:
+            return weight @ vector
         raise ValueError(f"форма весов {weight.shape} не подходит к активации {vector.size}")
 
-    @staticmethod
-    def _rmsnorm(vector, weight=None):
-        scale = 1.0 / math.sqrt(float(np.mean(vector * vector)) + 1e-5)
+    def _rmsnorm(self, vector, weight=None):
+        eps = float(self.file.metadata.get("llama.attention.layer_norm_rms_epsilon", 1e-5) or 1e-5)
+        scale = 1.0 / math.sqrt(float(np.mean(vector * vector)) + eps)
         if weight is not None and weight.ndim == 1 and weight.size == vector.size:
             return vector * scale * weight
         return vector * scale
 
     @staticmethod
-    def _project(weight, vector, dim: int):
-        """Apply a linear weight even if the flat activation has another size."""
+    def _project(weight, vector, dim: int | None = None):
+        """Линейная проекция в естественной ширине выхода веса.
+
+        Промежуточные значения (FFN gate/up) нельзя обрезать до ширины
+        активации: при ff != hidden это ломало бы SwiGLU. Обрезку/паддинг
+        до dim вызывающий код делает только при сложении остатков.
+        """
         if weight is None:
-            return GGUFLayerKernel._fit(vector, dim)
-        source = GGUFLayerKernel._fit(vector, weight.shape[1])
-        return GGUFLayerKernel._fit(GGUFLayerKernel._matvec(weight, source), dim)
+            return GGUFLayerKernel._fit(vector, dim) if dim else vector
+        source = GGUFLayerKernel._fit(vector, weight.shape[0])
+        result = GGUFLayerKernel._matvec(weight, source)
+        return GGUFLayerKernel._fit(result, dim) if dim else result
 
     @staticmethod
     def _rows_to_heads(rows: list[list[float]], n_kv: int, head_dim: int, kv_len: int):
@@ -487,10 +503,13 @@ class GGUFLayerKernel:
                 frequency = 1.0 / (base ** (2 * i / head_dim))
                 angle = position * frequency
                 cosine, sine = math.cos(angle), math.sin(angle)
-                first = result[offset + i]
-                second = result[offset + half + i]
-                result[offset + i] = first * cosine - second * sine
-                result[offset + half + i] = first * sine + second * cosine
+                # DIST-07: interleaved-пары (2i, 2i+1) — так считает llama.cpp
+                # на GGUF-данных llama-архитектуры (конвертер переставляет
+                # Q/K-строки HF-модели под этот порядок); сверено с b12977.
+                first = result[offset + 2 * i]
+                second = result[offset + 2 * i + 1]
+                result[offset + 2 * i] = first * cosine - second * sine
+                result[offset + 2 * i + 1] = first * sine + second * cosine
         return result
 
     def _attention(
@@ -540,23 +559,24 @@ class GGUFLayerKernel:
         vw = self._tensor(prefix, ("attn_v.weight", "attn.value.weight"))
         ow = self._tensor(prefix, ("attn_output.weight", "attn.o.weight"))
         h = self._rmsnorm(x, norm1)
-        query = self._project(qw, h, dim)
-        key = self._project(kw, h, dim)
+        query = self._project(qw, h)
+        key = self._project(kw, h)
         # Без явного V-тензора сохраняем прежнюю связанную K/V-поведение.
-        value = self._project(vw, h, dim) if vw is not None else key.copy()
+        value = self._project(vw, h) if vw is not None else key.copy()
         attention, state = self._attention(query, key, value, state, window)
-        x = x + self._project(ow, attention, dim)
+        x = x + self._fit(self._project(ow, attention), dim)
 
         norm2 = self._tensor(prefix, ("ffn_norm.weight", "ffn.norm.weight"))
         up = self._tensor(prefix, ("ffn_up.weight", "feed_forward.up.weight"))
         gate = self._tensor(prefix, ("ffn_gate.weight", "feed_forward.gate.weight"))
         down = self._tensor(prefix, ("ffn_down.weight", "feed_forward.down.weight"))
         h2 = self._rmsnorm(x, norm2)
-        feed = self._project(up, h2, dim)
+        feed = self._project(up, h2)
         if gate is not None:
-            gate_value = self._project(gate, h2, dim)
+            # llama-архитектура: SwiGLU — silu(gate) * up, silu(z) = z * sigmoid(z).
+            gate_value = self._project(gate, h2)
             # Устойчивый сигмоид: exp только от отрицательных абсолютных значений.
             decay = np.exp(-np.abs(gate_value))
             sigmoid = np.where(gate_value >= 0, 1.0 / (1.0 + decay), decay / (1.0 + decay))
-            feed = feed * sigmoid
-        return x + self._project(down, feed, dim), state
+            feed = gate_value * sigmoid * feed
+        return x + self._fit(self._project(down, feed), dim), state
