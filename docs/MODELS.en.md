@@ -21,6 +21,12 @@ table (about 32 MB and up for SmolLM2-135M). Honest limitations:
 
 - with no nodes holding the missing layers and no download source, chat
   cannot run — TorrAi shows the reason instead of faking an answer;
+- a piece is a file prefix, so it must contain the header, the embedding
+  table and `output_norm` whole. SmolLM2-135M keeps them at the start of the
+  file (verified: 48 MB of 105 MB). The Qwen2.5 converter puts
+  `output_norm` at the very end of the file, so a prefix cannot save it —
+  for Qwen download the file whole (a proper sparse-by-tensor mode is a
+  possible follow-up, not implemented yet);
 - the built-in Python kernel is slow (tokens per second, not llama.cpp
   speed) — enough to try things and on weak machines; for speed plug in
   llama-server/Ollama in settings;
