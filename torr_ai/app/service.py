@@ -2347,6 +2347,22 @@ class ApplicationService:
                 self.log(f"узел {node.address} не отдал слой {index}: {exc}")
         raise RuntimeError("нет доступных узлов с этим слоем")
 
+    def _refresh_verification_after_download(self, entry: TorrentEntry) -> None:
+        """TEST-02: после полной докачки кусков вердикт устаревает в момент add.
+
+        Без рефреша integrity=False (файла ещё не было) блокирует R13-run,
+        хотя статус уже READY и куски сверены по хешам манифеста.
+        """
+        if any(piece != PieceStatus.VERIFIED for piece in entry.pieces):
+            return
+        if self._has_partial_local_files(entry.manifest, entry.path):
+            return
+        entry.verification = self.verify(entry.manifest)
+        if entry.verification.ok:
+            self._sync_local_pieces(entry)
+            entry.status = ModelStatus.READY
+            entry.last_error = ""
+
     def download_from_webseeds(self, entry: TorrentEntry, max_layers: int = 4) -> list[int]:
         """Холодный старт: догрузить отсутствующие слои через web-seeds (R1/R6)."""
         if not self.settings.webseeds_enabled:
@@ -2372,6 +2388,7 @@ class ApplicationService:
             fetched.append(layer.index)
             self.log(f"web-seed: слой {layer.index} записан в кэш")
         if fetched:
+            self._refresh_verification_after_download(entry)
             self.store.save_torrent(entry)
             self.bus.publish("torrents", self.entries)
         return fetched
@@ -2442,6 +2459,7 @@ class ApplicationService:
                     self.log(f"DHT: слой {index} загружен от {node.address}")
                     break
         if fetched:
+            self._refresh_verification_after_download(entry)
             self.store.save_torrent(entry)
             self.bus.publish("torrents", self.entries)
         return fetched

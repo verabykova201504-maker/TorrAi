@@ -3895,6 +3895,19 @@ class DhtLayerLoadTests(unittest.TestCase):
         entry = service.add_torrent(manifest)
         return service, manifest, entry
 
+    def test_verification_refreshed_after_full_dht_download(self) -> None:
+        """TEST-02: после полной докачки verification.ok, а не stale Invalid."""
+        service, _manifest, entry = self._setup()
+        fetched = service.download_from_dht(entry, max_layers=99, refresh=True)
+        self.assertEqual(sorted(fetched), [0, 1, 2, 3])
+        self.assertTrue(
+            all(piece == PieceStatus.VERIFIED for piece in entry.pieces),
+            entry.pieces,
+        )
+        self.assertIsNotNone(entry.verification)
+        self.assertTrue(entry.verification.ok, entry.verification)
+        self.assertEqual(entry.status, ModelStatus.READY)
+
     def test_critical_layers_loaded_first_from_dht(self) -> None:
         from torr_ai.inference.node import synthetic_layer_bytes
 

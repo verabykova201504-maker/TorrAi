@@ -142,6 +142,15 @@ def main() -> int:
 
         ok, errors = service_b.verify_pieces(entry_b.id)
         check("B verified pieces", ok, str(errors))
+        print(
+            f"B entry after download: status={entry_b.status} "
+            f"verification={entry_b.verification}"
+        )
+        check(
+            "B verification refreshed after download (TEST-02)",
+            entry_b.verification is not None and entry_b.verification.ok,
+            str(entry_b.verification),
+        )
 
         chat_ok, text, _chunks, _session = collect_chat(service_b, entry_b.id, "hi")
         check("B answered in chat", chat_ok and bool(text.strip()) and "ошибка" not in text.lower(), text[:160])

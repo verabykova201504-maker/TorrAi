@@ -14,6 +14,11 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Verification refresh after layer download (TEST-02): `download_from_dht`
+  and `download_from_webseeds` recompute `entry.verification` once every
+  piece is present. Previously the verdict computed at `add_torrent` time
+  (file absent → integrity=False) stayed stale after a complete download,
+  so R13 blocked runs on a READY entry whose pieces all verified.
 - Two-service E2E scenario (TEST-01): `tests/simulate_two_services.py` — one
   service imports and publishes a GGUF, a second service (separate data dir)
   downloads all layers via DHT, the assembled file matches the original

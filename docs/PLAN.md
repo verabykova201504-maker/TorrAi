@@ -3,7 +3,7 @@
 > 🌐 **Язык / Language:** **Русский** · [English](PLAN.en.md) · [Правила](RULES.md) · [Архитектура](ARCHITECTURE.ru.md) · [Подробно](README.ru.md)
 
 **Статус:** живой документ. Обновляется в том же коммите, что и код (правило W7).
-**Версия плана:** 1.61 · 2026-12-10
+**Версия плана:** 1.62 · 2026-12-10
 **Цель:** довести TorrAi от сквозного демо-прототипа до полностью рабочего
 локального и распределённого прототипа с понятным, предсказуемым интерфейсом.
 
@@ -261,6 +261,7 @@
 | OPS-09 | P2 | ✅ Шаг `Two-node E2E simulation` также на Linux-job (снять `if: Windows`): сценарий платформонезависим (subprocess, эфемерные порты, `PYTHONPATH` выставляет сам); критерий выполнен — прогон `ceba2b9`: шаг `completed/success` и на `ubuntu-latest`, и на `windows-latest` (jobs API) | `.github/workflows/ci.yml`, `tests/` |
 | PERF-01 | P2 | ✅ Кэш деквантованных тензоров в `GgufFile.tensor()`: LRU с лимитом 256M элементов float32 (≈1 ГБ худший случай; меньший лимит бесполезен — циклический доступ по слоям даёт нулевой hit-rate). Результат на SmolLM2-135M: 24.9 с → 4.3 с на префилл+4 токена (×5.8), токены те же («Paris. Paris is»); тесты ядра зелёные | `inference/gguf.py`, `tests/` |
 | TEST-01 | P2 | ✅ Два сервиса E2E одной машины: `tests/simulate_two_services.py` — сервис A импортирует GGUF, публикует релиз (хеши слоёв) и слои в DHT (FakeDhtSession), сервис B (отдельный data_dir, пин ключа A) докачивает все слои, файл сходится побайтно, куски сверены, чат отвечает; сценарий exit 0. Попутно исправлены: `SwarmService.add` затирал VERIFIED куски импорта, `LayerInfo.offset` (слои одного куска перезаписывали друг друга), пометка куска VERIFIED только при полной побайтной комплектности, устаревший список квантов DIST-09. Оговорка: одна машина/процесс, физические машины не проверялись | `tests/`, `swarm/service.py`, `app/service.py`, `inference/node.py`, `storage/cache.py`, `core/models.py` |
+| TEST-02 | P2 | ✅ Рефреш верификации после докачки: `download_from_dht`/`download_from_webseeds` после полной загрузки кусков пересчитывают `entry.verification` через `_refresh_verification_after_download` (иначе integrity=False с момента add_torrent блокирует R13-run при STATUS READY); критерий выполнен — в двухсервисном сценарии `Verified/integrity=True` после докачки + тест `test_verification_refreshed_after_full_dht_download` | `app/service.py`, `tests/` |
 
 ---
 
@@ -555,3 +556,4 @@
 | 1.59 | 2026-12-10 | PERF-01 ✅: LRU-кэш деквантованных тензоров (256M элементов); SmolLM2-135M 24.9 с → 4.3 с на префилл+4 токена |
 | 1.60 | 2026-12-10 | OPS-04 ✅: `tools/release.py` (bump/cut, синхронизация версии), changelog нарезан как `[0.1.0] - 2026-12-10`; `ReleaseScriptTests` |
 | 1.61 | 2026-12-10 | TEST-01 ✅: два сервиса E2E (`simulate_two_services.py`); фиксы `SwarmService.add`, `LayerInfo.offset`, полноты куска при докачке слоёв, списка квантов DIST-09 |
+| 1.62 | 2026-12-10 | TEST-02 ✅: рефреш верификации после DHT/web-seed докачки (stale integrity больше не блокирует R13) |
