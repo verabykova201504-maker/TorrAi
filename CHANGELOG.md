@@ -12,6 +12,8 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-10
+
 ### Added
 
 - RPC activations at real hidden sizes (DIST-11): `MAX_ACTIVATION_DIM`

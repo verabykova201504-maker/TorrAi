@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.63 · 2026-12-10
+**Plan version:** 1.64 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -559,3 +559,4 @@ file and a URL on a real model.
 | 1.61 | 2026-12-10 | TEST-01 ✅: two-service E2E (`simulate_two_services.py`); fixes for `SwarmService.add`, `LayerInfo.offset`, piece completeness on layer download, DIST-09 quant list |
 | 1.62 | 2026-12-10 | TEST-02 ✅: verification refresh after DHT/web-seed download (stale integrity no longer blocks R13) |
 | 1.63 | 2026-12-10 | DIST-11 ✅: RPC activations up to 16384 and forward body up to 16 MB; distributed SmolLM2-135M works (hidden=576) |
+| 1.64 | 2026-12-10 | Release 0.2.0: `tools/release.py minor` cut, versions synced (`__version__` + installer), changelog `[0.2.0] - 2026-12-10`, tag `v0.2.0` |
