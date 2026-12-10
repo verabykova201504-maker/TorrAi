@@ -12,6 +12,8 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-10
+
 ### Added
 
 - KV omitted from session-mode RPC responses (PERF-06): clients advertising
@@ -88,6 +90,11 @@ Behavior, API and architecture details live in the bilingual documentation:
   `tests/simulate_process.py` (demo/openai/llama-server/distributed
   switching, not-ready gating, dead-server and missing-binary errors,
   stream cancel, torrent lifecycle) — all 11 simulation flows green.
+- Frozen startup race after install: the entry point now waits (≤15 s) for
+  the Qt/shiboken directories to become readable before importing PySide6.
+  The very first launch right after a silent install could otherwise die
+  with "shiboken6/libshiboken does not exist" while antivirus scans the
+  freshly unpacked DLLs; a relaunch always worked.
 
 ## [0.2.1] - 2026-12-10
 
