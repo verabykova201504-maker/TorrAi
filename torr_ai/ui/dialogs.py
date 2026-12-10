@@ -155,6 +155,7 @@ class _ImportUrlWorker(QThread):
                 piece_mb=int(self.options.get("piece_mb", 16) or 16),
                 layers=int(self.options.get("layers", 24) or 24),
                 auto_publish=bool(self.options.get("auto_publish", False)),
+                allow_partial=True,
                 progress_cb=lambda data: self.progress.emit(data),
                 cancel_cb=lambda: self._cancelled,
                 pause_cb=lambda: self._paused,
@@ -417,6 +418,8 @@ class _LocalImportWorker(QThread):
                 auto_publish=bool(self.options.get("auto_publish", False)),
                 progress_cb=lambda data: self.progress.emit(data),
                 cancel_cb=lambda: self._cancelled,
+                max_size_gb=float(self.options.get("max_size_gb", 0.0) or 0.0),
+                allow_partial=True,
             )
             self.finished_ok.emit(entry)
         except Exception as exc:  # pragma: no cover - UI thread boundary

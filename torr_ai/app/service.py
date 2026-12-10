@@ -1172,6 +1172,8 @@ class ApplicationService:
         progress_cb=None,
         cancel_cb=None,
         status_cb=None,
+        max_size_gb: float = 0.0,
+        allow_partial: bool = False,
     ) -> TorrentEntry:
         """Импорт локального .gguf с диска (MODEL-01): хеши → общий манифест/торрент."""
         _detected, value = validate_import_source(str(path), "file")
@@ -1179,7 +1181,22 @@ class ApplicationService:
         total = source.stat().st_size
         if total <= 0:
             raise RuntimeError("Файл модели пуст")
-        ok, reason = self.storage.quota_ok(total)
+        # TEST-11: лимит места работает и для локального файла (sparse-кусочек
+        # по тензорным диапазонам, как в URL-импорте TEST-09).
+        keep_limit = int(max(0.0, float(max_size_gb)) * 1024**3)
+        partial = bool(allow_partial and keep_limit and keep_limit < total)
+        keep_ranges = None
+        if partial:
+            try:
+                keep_ranges = partial_keep_ranges(source, keep_limit)
+            except Exception:
+                keep_ranges = None
+        reserve = (
+            sum(end - start for start, end in keep_ranges)
+            if keep_ranges
+            else (keep_limit if partial else total)
+        )
+        ok, reason = self.storage.quota_ok(reserve)
         if not ok:
             raise RuntimeError(reason)
         safe_name = safe_file_name(source.name)
@@ -1230,7 +1247,7 @@ class ApplicationService:
                             "total": total,
                             "speed": downloaded / elapsed,
                             "path": str(source),
-                            "partial": False,
+                            "partial": partial,
                         }
                     )
         if piece_bytes > 0:
@@ -1246,14 +1263,15 @@ class ApplicationService:
             piece_size=piece_size,
             layer_count=max(1, int(layers)),
             total=total,
-            kept=total,
-            partial=False,
+            kept=sum(end - start for start, end in keep_ranges) if keep_ranges else (keep_limit if partial else total),
+            partial=partial,
             file_sha256=file_hasher.hexdigest(),
             piece_hashes=piece_hashes,
             sha1_piece_hashes=sha1_piece_hashes,
             source_label=f"Импортировано из файла: {source}",
             auto_publish=auto_publish,
             status_cb=status_cb,
+            keep_ranges=keep_ranges,
         )
 
     def import_model(
@@ -1303,6 +1321,8 @@ class ApplicationService:
                 progress_cb=progress_cb,
                 cancel_cb=cancel_cb,
                 status_cb=status_cb,
+                max_size_gb=max_size_gb,
+                allow_partial=allow_partial,
             )
         if detected == "torrent":
             data = Path(value).expanduser().read_bytes()

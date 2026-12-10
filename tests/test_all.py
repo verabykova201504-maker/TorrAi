@@ -4848,6 +4848,28 @@ class UrlImportTests(unittest.TestCase):
                 _stop_payload_server(server, thread)
                 service.store.close()
 
+    def test_local_partial_import_keeps_tensor_ranges_sparse(self) -> None:
+        """TEST-11: лимит для локального файла даёт sparse-кусочек, не полный файл."""
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "tiny.gguf"
+            write_tiny_gguf(source)
+            original = source.read_bytes()
+            source.write_bytes(original + b"\xab" * (3 * 1024 * 1024))
+            total = source.stat().st_size
+            service = self._service(tmp)
+            try:
+                entry = service.import_model(
+                    str(source), name="SparseLocal", piece_mb=1, layers=3, max_size_gb=0.002
+                )
+                self.assertEqual(entry.status, ModelStatus.PARTIAL)
+                target = Path(entry.path) / entry.manifest.files[0].path
+                data = target.read_bytes()
+                self.assertEqual(len(data), total)
+                self.assertEqual(data[: len(original)], original)
+                self.assertEqual(set(data[len(original) + 1000 : len(original) + 1010]), {0})
+            finally:
+                service.store.close()
+
     def test_url_import_builds_signed_multi_file_torrent(self) -> None:
         from torr_ai.swarm.bep19 import torrent_summary
 

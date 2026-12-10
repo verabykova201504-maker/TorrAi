@@ -14,6 +14,12 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Space limit for local file imports (TEST-11): `import_local_model_file`
+  honors `max_size_gb`/`allow_partial` with the same sparse tensor-range
+  copy as URL import, and both UI workers (wizard file import and the
+  foreground URL dialog) now pass the limit through. Previously the local
+  branch silently ignored the limit and the foreground URL worker rejected
+  over-limit files instead of going partial.
 - Sparse piece mode proven for the rest of the catalog (TEST-10):
   SmolLM2-360M (89 MiB kept of 369 MiB) and Qwen2.5-1.5B (449 MiB kept of
   1066 MiB) both generate identically to their full local runs with the
