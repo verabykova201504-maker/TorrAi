@@ -3,7 +3,7 @@
 > 🌐 **Язык / Language:** **Русский** · [English](PLAN.en.md) · [Правила](RULES.md) · [Архитектура](ARCHITECTURE.ru.md) · [Подробно](README.ru.md)
 
 **Статус:** живой документ. Обновляется в том же коммите, что и код (правило W7).
-**Версия плана:** 1.55 · 2026-12-10
+**Версия плана:** 1.56 · 2026-12-10
 **Цель:** довести TorrAi от сквозного демо-прототипа до полностью рабочего
 локального и распределённого прототипа с понятным, предсказуемым интерфейсом.
 
@@ -215,7 +215,7 @@
 | DIST-07 | P1 | ✅ Тест корректности: фиксированный seed (детерминизм двух прогонов), независимый референс блока на позиции 0 и сверка с настоящим бинарём llama.cpp b12977 (`tools/compare_llama.py`): токены жадной генерации совпали по id на 6 шагов, вероятности первого шага — с diff ≤4e-4. По ходу исправлены ggml-layout тензоров, SwiGLU, interleaved RoPE и финальный norm; в CI бинаря нет, сверка остаётся ручным шагом | `tests/`, `inference/gguf.py`, `tools/compare_llama.py` |
 | DIST-08 | P1 | ✅ UI честно показывает режим до отправки: `ChatGateway.real_forward_probe` (кэш по пути/mtime) → подпись в чате («реальный forward» / «демо-протокол (fallback): причина») и строка в табе «Инференс» деталей релиза | `inference/gateway.py`, `ui/chat_view.py`, `ui/details_panel.py`, `tests/` |
 | DIST-09 | P2 | ✅ Явный отказ для неподдерживаемых квантов: общий хвост импорта проверяет типы тензоров GGUF и отклоняет Q2_K/Q3_K/IQ и т.п. с понятным сообщением (поддерживаются F32/F16/BF16/Q4_0/Q4_1/Q5_0/Q5_1/Q8_0/Q4_K/Q5_K/Q6_K); неизвестные коды dtype остаются предупреждением | `app/service.py`, `storage/cache.py`, `tests/` |
-| DIST-10 | P2 | 🧪 Бенчмарк распределённого тракта: `tools/benchmark.py` меряет forward (токены/с) и RPC RTT на локальном узле; потери/перестроение маршрута — в телеметрии оркестратора, отдельного прогона нет | `tools/benchmark.py`, `tests/`, `ui/statistics_view.py` |
+| DIST-10 | P2 | ✅ Бенчмарк распределённого тракта: `tools/benchmark.py` меряет forward (токены/с) и RPC RTT; отдельный двухпроцессный прогон `tests/simulate_two_nodes.py` — генерация через RPC к основному узлу, убийство процесса, ошибка в стриме, телеметрия clone-down → reroute на запасной клон → тот же текст; юнит-тест `DistributedRerouteTests`. Оговорка: два процесса на одной машине, физические две машины не проверялись | `tools/benchmark.py`, `tests/`, `ui/statistics_view.py` |
 
 ### M4. Интерфейс и UX (P1)
 
@@ -416,7 +416,7 @@
 | Simulation | сквозные сценарии процесса | `$env:PYTHONPATH='.'; python tests/simulate_process.py` |
 | Docs | ссылки, fences, обязательные файлы, RU/EN | `python tools/check_docs.py` |
 | Static | `compileall`, неопределённые имена, mojibake | CI |
-| E2E (P2) | два узла: импорт → сидинг → скачивание → чат | отдельный сценарий |
+| E2E (P2) | два узла: импорт → сидинг → скачивание → чат | `python tests/simulate_two_nodes.py` (distributed RPC + потеря узла + reroute; полный торрент-путь между машинами не покрыт) |
 
 ### 6.2. Обязательные регрессии
 
@@ -545,3 +545,4 @@
 | 1.53 | 2026-12-10 | DHT-01 ✅: append-only журнал каталога DHT с чтением union по seq |
 | 1.54 | 2026-12-10 | DIST-07 ✅: сверка с бинарём llama.cpp b12977 (token-for-token), ggml-layout/SwiGLU/RoPE/final-norm в ядре, `tools/compare_llama.py` |
 | 1.55 | 2026-12-10 | OPS-05 🧪: real-режим бенчмарка на SmolLM2-135M (совпал с llama.cpp); деквантовка Q4_1/Q5_0/Q5_1 и исправленный Q4_0, снят лимит 256 у локального ядра, `parse_gguf_layers` по offset-порядку |
+| 1.56 | 2026-12-10 | DIST-10 ✅: двухпроцессный E2E (`tests/simulate_two_nodes.py`) — потеря узла, clone-down, reroute на запасной клон; `DistributedRerouteTests` |

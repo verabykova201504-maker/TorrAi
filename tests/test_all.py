@@ -7600,6 +7600,155 @@ class RealForwardTests(unittest.TestCase):
         self.assertEqual(first[-1].stats.tokens, second[-1].stats.tokens)
 
 
+class DistributedRerouteTests(unittest.TestCase):
+    """DIST-10: потеря RPC-узла → телеметрия сбоя → reroute на запасной клон."""
+
+    def setUp(self) -> None:
+        from torr_ai.inference.node import clear_layer_kernels
+
+        clear_layer_kernels()
+
+    def tearDown(self) -> None:
+        from torr_ai.inference.node import clear_layer_kernels
+
+        clear_layer_kernels()
+
+    def test_node_loss_reroutes_to_backup_clone(self) -> None:
+        from types import SimpleNamespace
+
+        from torr_ai.inference.adapters import DistributedAdapter
+        from torr_ai.inference.node import (
+            LayerNodeServer,
+            LayerSource,
+            RemoteLayerClient,
+        )
+        from torr_ai.inference.orchestrator import LayerOrchestrator
+
+        helper = RealForwardTests("test_real_forward_local_layers_stream_tokens")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "real.gguf"
+            layers = helper._write_real_gguf(path)
+            size = path.stat().st_size
+            signer = Signer(Path(tmp) / "key.key")
+            manifest = sign_manifest(
+                Manifest(
+                    release_id="test/reroute",
+                    name="reroute",
+                    total_size=size,
+                    piece_size=1024 * 1024,
+                    files=[FileInfo("model.gguf", size)],
+                    layers=layers,
+                ),
+                signer,
+            )
+            settings = Settings(mesh_secret="reroute-secret", layer_node_tls=False)
+
+            def make_node(name: str):
+                node = LayerNodeServer(settings, name, {})
+                node.add_source(LayerSource(manifest, str(path)))
+                return node, node.start(port=0)
+
+            node_a, addr_a = make_node("node-a")
+            node_b, addr_b = make_node("node-b")
+            orch = LayerOrchestrator(settings)
+            adapter = DistributedAdapter(
+                RemoteLayerClient(settings),
+                orchestrator=orch,
+                model_path_resolver=lambda release_id: (str(path), layers),
+            )
+
+            def generate(plan):
+                params = ChatParams(
+                    max_tokens=3, temperature=0.0, seed=0, system_prompt=""
+                )
+                chunks = list(
+                    adapter.stream(
+                        "hi",
+                        params,
+                        Settings(demo_tokens_per_sec=1000.0),
+                        threading.Event(),
+                        [],
+                        plan=plan,
+                    )
+                )
+                text = "".join(
+                    chunk.text
+                    for chunk in chunks
+                    if not getattr(chunk, "error", False)
+                )
+                return text, chunks
+
+            def plan_to(address: str):
+                return SimpleNamespace(
+                    entry_id=manifest.release_id,
+                    local_layers=[0, 2],
+                    remote_layers=[1],
+                    estimated_rtt_ms=0.0,
+                    remote_node=lambda index, addr=address: addr,
+                )
+
+            try:
+                local_plan = SimpleNamespace(
+                    entry_id=manifest.release_id,
+                    local_layers=[0, 1, 2],
+                    remote_layers=[],
+                    estimated_rtt_ms=0.0,
+                    remote_node=lambda index: "",
+                )
+                baseline, _ = generate(local_plan)
+                self.assertEqual(baseline, "hihihi")
+
+                text_a, chunks_a = generate(plan_to(addr_a))
+                self.assertEqual(text_a, baseline)
+                self.assertFalse(chunks_a[-1].stats.demo)
+
+                node_a.stop()
+                _text_dead, chunks_dead = generate(plan_to(addr_a))
+                self.assertTrue(
+                    any(getattr(chunk, "error", False) for chunk in chunks_dead),
+                    chunks_dead,
+                )
+                snapshot = orch.snapshot()
+                self.assertGreaterEqual(snapshot["stats"]["probe_failures"], 1)
+                self.assertTrue(
+                    any("clone-down" in str(event) for event in snapshot["events"]),
+                    snapshot["events"],
+                )
+
+                entry = TorrentEntry(
+                    manifest=manifest,
+                    pieces=[PieceStatus.MISSING],
+                    progress=0.0,
+                    status=ModelStatus.READY,
+                    verification=VerificationVerdict(
+                        "Verified", signer.public_hex[:12], True, True
+                    ),
+                )
+                peers = [
+                    PeerInfo(addr_a, layers=[0, 1, 2], latency_ms=1.0),
+                    PeerInfo(addr_b, layers=[0, 1, 2], latency_ms=5.0),
+                ]
+                initial = orch.plan_route(entry, peers)
+                rebuilt = orch.reroute(
+                    entry, peers, initial, failed_nodes={addr_a}
+                )
+                self.assertTrue(rebuilt.ready, rebuilt.reason)
+                self.assertEqual(rebuilt.remote_node(1), addr_b)
+
+                text_b, chunks_b = generate(rebuilt)
+                self.assertEqual(text_b, baseline)
+                self.assertFalse(chunks_b[-1].stats.demo)
+
+                snapshot = orch.snapshot(entry, peers)
+                self.assertGreaterEqual(snapshot["stats"]["reroutes"], 1)
+                self.assertTrue(
+                    any("reroute" in str(event) for event in snapshot["events"]),
+                    snapshot["events"],
+                )
+            finally:
+                node_b.stop()
+
+
 class BenchmarkRealForwardTests(unittest.TestCase):
     """OPS-05: real-режим tools/benchmark.py идёт настоящим forward (не demo)."""
 

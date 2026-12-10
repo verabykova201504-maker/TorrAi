@@ -14,6 +14,11 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Two-node E2E scenario (DIST-10 ✅): `tests/simulate_two_nodes.py` runs layer
+  nodes as separate processes — generation via RPC to the primary node, kill
+  it, observe the error chunk and clone-down telemetry, reroute to the backup
+  clone and regenerate identical text. Covered in-process by
+  `DistributedRerouteTests`. Caveat: localhost processes, not two machines.
 - Real-model benchmarks and legacy quants (OPS-05 🧪): `tools/benchmark.py
   --model PATH.gguf` runs greedy generation on a real GGUF through the
   DistributedAdapter (verified on SmolLM2-135M-Instruct Q4_K_M: token-for-token
