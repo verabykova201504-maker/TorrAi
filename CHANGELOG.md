@@ -12,6 +12,8 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-10
+
 ### Added
 
 - Model catalog (BETA-01): `docs/MODELS.ru.md` / `docs/MODELS.en.md` list

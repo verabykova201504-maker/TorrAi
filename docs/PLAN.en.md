@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.76 · 2026-12-10
+**Plan version:** 1.77 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -274,7 +274,7 @@ the updated KV. The demo imitation stays only in `demo` and is never disguised a
 | TEST-03 | P2 | ✅ Web-seed byte range by layer offset: `WebSeedClient.candidates()` requests `[layer.offset, +size)` instead of the whole piece span (layers sharing a piece no longer receive each other's bytes); two-service E2E `tests/simulate_webseed_services.py` (A serves the file over HTTP Range, B downloads all layers via web-seed, file matches byte-for-byte, verification refreshed) plus a range unit test; scenario wired into CI together with `simulate_two_services.py` | `swarm/webseed.py`, `tests/`, `.github/workflows/ci.yml` |
 | TEST-04 | P2 | ✅ Mode-transition audit: flow #11 in `tests/simulate_process.py` drives demo/openai/llama-server/distributed back and forth on one service (ready/not-ready release → `model_not_ready`, dead server → a clean error chunk, missing binary → `runtime_unavailable`, fake llama process, stream cancel finishing exactly once, pause/resume/seed/publish/recheck/remove); along the way, a tokenizer failure in distributed real forward becomes a clean `tokenizer_error` chunk instead of a generic stream crash (regression in `RealForwardTests`). All 11 flows green in CI on both OSes | `tests/`, `inference/adapters.py` |
 | TEST-05 | P2 | ✅ Cross-process wide RPC: `tests/simulate_two_nodes.py --wide` — the same two-process scheme (primary kill → clone-down → reroute) on a hidden=64/ff=128/2-block fixture, where RPC activations exceed the old 256 limit; criterion met — exit 0 locally and in CI on both OSes (run `ed1fabe`, E2E step `completed/success` ×2) | `tests/`, `.github/workflows/ci.yml` |
-| BETA-01 | P2 | Beta 0.3.0: model catalog with direct links (`docs/MODELS.ru.md`/`MODELS.en.md`, links HEAD-verified), a plain-language "download a piece, not the whole model" pitch in README/index and proof on SmolLM2 (48 MB prefix locally + 23 blocks on a separate node process = identical text), qwen2 support (arch-prefixed metadata, NeoX RoPE, q/k/v bias; `_read_value` 100k-cap fix for >100k vocabularies), the 0.3.0 minor release cut + tag + installer rebuild with install-launch verification | `docs/`, `inference/gguf.py`, `storage/cache.py`, `README.md`, `tools/release.py` |
+| BETA-01 | P2 | ✅ Beta 0.3.0: model catalog with direct links (`docs/MODELS.ru.md`/`MODELS.en.md`, links HEAD-verified), a plain-language "download a piece, not the whole model" pitch in README/index and proof on SmolLM2 (48 MB prefix locally + 23 blocks on a separate node process = identical text), qwen2 support (arch-prefixed metadata, NeoX RoPE, q/k/v bias; `_read_value` 100k-cap fix for >100k vocabularies), the 0.3.0 minor release cut (tag `v0.3.0`) + installer rebuild with install-launch verification (window title "TorrAi 0.3.0"; the very first launch right after install once hit an AV-scan DLL race — a relaunch of the same copy is clean) | `docs/`, `inference/gguf.py`, `storage/cache.py`, `README.md`, `tools/release.py` |
 
 ---
 
@@ -584,3 +584,4 @@ file and a URL on a real model.
 | 1.74 | 2026-12-10 | TEST-04 ✅: all-mode transition audit (flow #11 in simulate_process) + clean `tokenizer_error` in distributed real forward |
 | 1.75 | 2026-12-10 | DIST-14 ✅: KV no longer duplicated in RPC request bodies in session mode; SmolLM2 distributed 44.9 → 36.9 s |
 | 1.76 | 2026-12-10 | TEST-05 ✅: cross-process wide RPC (hidden=64) in CI on both OSes |
+| 1.77 | 2026-12-10 | BETA-01 ✅: beta 0.3.0 — direct-link model catalog, "piece" mode proven cross-process, qwen2 support, tag `v0.3.0`, installer install-verified |
