@@ -66,6 +66,31 @@ def main() -> int:
     _theme.apply_theme("dark")
     app.processEvents()
     assert window.torrents.table.accessibleName() == "Release table", window.torrents.table.accessibleName()
+    # TEST-12: переключение режимов вживую — адаптер, подсказка, доступность.
+    from torr_ai.inference.adapters import DemoAdapter, DistributedAdapter, OpenAICompatAdapter
+
+    def _switch_mode(mode):
+        service.settings.inference_mode = mode
+        service.gateway.set_mode(mode)
+        window.chat._update_availability()
+        app.processEvents()
+
+    _switch_mode("openai")
+    assert isinstance(service.gateway.adapter, OpenAICompatAdapter)
+    assert window.chat.lbl_mode_hint.text() == _i18n.t("chat.mode_openai")
+    _switch_mode("llama-server")
+    assert isinstance(service.gateway.adapter, OpenAICompatAdapter)
+    assert window.chat.lbl_mode_hint.text() == _i18n.t("chat.mode_llama")
+    assert not window.chat.input.isEnabled()  # путь к бинарю не задан
+    _switch_mode("distributed")
+    assert isinstance(service.gateway.adapter, DistributedAdapter)
+    _is_real, _why = service.gateway.real_forward_probe(window.chat.current_entry())
+    _expected_hint = _i18n.t("chat.mode_real") if _is_real else _i18n.t("chat.mode_fallback", why=_why)
+    assert window.chat.lbl_mode_hint.text() == _expected_hint
+    _switch_mode("demo")
+    assert isinstance(service.gateway.adapter, DemoAdapter)
+    assert window.chat.lbl_mode_hint.text() == _i18n.t("chat.mode_demo")
+    assert window.chat.input.isEnabled()
     # UI-06: поиск по настройкам прячет неподходящие строки.
     window.settings.chk_auto.setChecked(False)
     app.processEvents()

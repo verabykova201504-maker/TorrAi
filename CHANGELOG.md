@@ -16,6 +16,12 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Live mode-switch coverage in UI smoke (TEST-12): `tests/smoke_ui.py` now
+  cycles demo → openai → llama-server → distributed → demo on a live
+  window, asserting the gateway adapter type, the mode hint text, the
+  real/fallback probe hint for distributed, and input availability
+  (disabled without a llama-server binary) — in CI on both operating
+  systems.
 - No KV hashing in omit-mode RPC responses (PERF-07): when a client
   advertises `kv_accept`, the server skips `canonical_json(updated_kv)`
   entirely and sends an empty `kv_sha256` — the omit-mode client does not

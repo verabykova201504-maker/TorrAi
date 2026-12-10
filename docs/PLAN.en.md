@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.87 · 2026-12-10
+**Plan version:** 1.88 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -283,6 +283,7 @@ the updated KV. The demo imitation stays only in `demo` and is never disguised a
 | TEST-09 | P2 | ✅ Sparse piece by tensor ranges: partial URL import keeps header + embedding/output/output_norm + blocks within the limit as a sparse file (`partial_keep_ranges`, streaming with probe header parsing); on Qwen2.5-0.5B: 0.26 GB limit → 264 MiB of ranges, embedding matched byte-for-byte, distributed generation against a separate node process gave the same "Paris."; catalog updated | `storage/cache.py`, `app/service.py`, `tests/` |
 | TEST-10 | P2 | ✅ Sparse piece for the remaining catalog models: SmolLM2-360M (0.09 GB limit → 89 MiB of ranges, text matched local "Paris,") and Qwen2.5-1.5B (0.45 GB limit → 449 MiB of ranges, "Paris." matched) — partial URL import + distributed generation against a separate node process; catalog updated | `docs/MODELS.*.md` |
 | TEST-11 | P2 | ✅ Space limit for local files too: `import_local_model_file` accepts `max_size_gb`/`allow_partial` and makes the same sparse piece as the URL path; wizard and URL-dialog workers pass the limit and `allow_partial=True` (the foreground URL worker previously rejected over-limit files instead of going partial); regression test for local sparse import | `app/service.py`, `ui/dialogs.py`, `tests/` |
+| TEST-12 | P2 | ✅ Live UI mode switching in smoke: `tests/smoke_ui.py` cycles demo → openai → llama-server → distributed → demo on a live window (gateway adapter type, mode hint text, input availability without a llama-server binary, real/fallback hint for distributed) in CI on both OSes | `tests/smoke_ui.py` |
 | BETA-01 | P2 | ✅ Beta 0.3.0: model catalog with direct links (`docs/MODELS.ru.md`/`MODELS.en.md`, links HEAD-verified), a plain-language "download a piece, not the whole model" pitch in README/index and proof on SmolLM2 (48 MB prefix locally + 23 blocks on a separate node process = identical text), qwen2 support (arch-prefixed metadata, NeoX RoPE, q/k/v bias; `_read_value` 100k-cap fix for >100k vocabularies), the 0.3.0 minor release cut (tag `v0.3.0`) + installer rebuild with install-launch verification (window title "TorrAi 0.3.0"; the very first launch right after install once hit an AV-scan DLL race — a relaunch of the same copy is clean) | `docs/`, `inference/gguf.py`, `storage/cache.py`, `README.md`, `tools/release.py` |
 
 ---
@@ -602,5 +603,6 @@ file and a URL on a real model.
 | 1.85 | 2026-12-10 | PERF-06 ✅: KV no longer returned in session-mode RPC responses (`kv_accept`/`kv_len`, backward compatible); SmolLM2 distributed 35.8 → 19.1 s |
 | 1.86 | 2026-12-10 | Release 0.4.0: `tools/release.py minor` (sparse import TEST-09, local-file limits TEST-11, PERF-05/06), tag `v0.4.0`, installer rebuilt and install-verified |
 | 1.87 | 2026-12-10 | PERF-07 ✅: no KV hashing in omit-mode RPC responses; SmolLM2 distributed 18.6 → 13.5 s |
+| 1.88 | 2026-12-10 | TEST-12 ✅: UI smoke cycles all four modes live (adapter/hint/availability) on both OSes |
 | 1.82 | 2026-12-10 | TEST-10 ✅: sparse piece proven for SmolLM2-360M and Qwen2.5-1.5B (cross-process, text matched local) |
 | 1.83 | 2026-12-10 | TEST-11 ✅: space limit works for local files too (sparse); wizard/URL workers pass `allow_partial` |
