@@ -49,6 +49,28 @@ These rules define trust policy for observers, nodes and credits. They are imple
 | R32 | The last voucher number is published as a DHT checkpoint; the provider checks it before serving layers. |
 | R33 | The provider signs a receipt for every accepted voucher; a conflict between two receipts for one number is recorded and blocks further spending. |
 
+## Trust boundaries (TRUST-01)
+
+R12–R33 are **bounded-weight reputation gossip, not Byzantine consensus**
+and not a global PKI with a root of trust:
+
+- foreign scores do not count by default until an observer is pinned (R12),
+  and legacy attestations from `mesh_secret` have influence capped at ±3;
+- challenge (R20), release-bound votes (R21), catalog source checks (R22),
+  confirmed serving (R23/R29) and PoW (R24) raise the cost of Sybil attacks,
+  but **do not guarantee identity uniqueness**: many independent keys can
+  still be created;
+- credits are local bookkeeping: vouchers (R31), DHT checkpoints (R32) and
+  receipts (R33) detect conflicts only after both sides become visible to one
+  node, and without CAS in BEP44 there is no cross-machine atomic guarantee;
+- the DHT catalog is updated read-modify-write: simultaneous publishes can
+  briefly drop a node from the index (R28 only reduces losses);
+- takedown (TRUST-03) is a local `blocked_releases` settings list: it blocks
+  publishing/seeding on this machine, not content globally.
+
+Full cryptographic node uniqueness and atomic catalog consensus remain open
+problems (TRUST-04); the prototype does not promise them.
+
 Full statements and implementation: `torr_ai/core/rules.py` (R1–R19),
 `torr_ai/trust/reputation.py` (R12, R20–R30), `torr_ai/trust/credits.py` (R31–R33),
 `torr_ai/swarm/dht.py` (R27/R28/R32), `torr_ai/inference/node.py` (R20/R24/R29/R31–R33).
