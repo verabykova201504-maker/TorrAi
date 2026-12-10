@@ -155,7 +155,9 @@ class _ImportUrlWorker(QThread):
                 piece_mb=int(self.options.get("piece_mb", 16) or 16),
                 layers=int(self.options.get("layers", 24) or 24),
                 auto_publish=bool(self.options.get("auto_publish", False)),
-                allow_partial=True,
+                # ERR-06: значение из мастера/пресета, не хардкод (standalone
+                # диалог без опции — прежнее TEST-11 поведение True).
+                allow_partial=bool(self.options.get("allow_partial", True)),
                 progress_cb=lambda data: self.progress.emit(data),
                 cancel_cb=lambda: self._cancelled,
                 pause_cb=lambda: self._paused,
@@ -277,6 +279,9 @@ class ImportModelUrlDialog(QDialog):
             "piece_mb": int(self.piece_mb.value()),
             "layers": int(self.layers.value()),
             "auto_publish": self.auto_publish.isChecked(),
+            # ERR-06: проброс чекбокса мастера через preset (URL-диалог
+            # самостоятельный — default True, поведение TEST-11).
+            "allow_partial": bool(self._preset.get("allow_partial", True)),
         }
 
     def start(self) -> None:
@@ -309,7 +314,7 @@ class ImportModelUrlDialog(QDialog):
             piece_mb=int(options.get("piece_mb", 16) or 16),
             layers=int(options.get("layers", 24) or 24),
             auto_publish=bool(options.get("auto_publish", False)),
-            allow_partial=True,
+            allow_partial=bool(options.get("allow_partial", True)),
         )
         self.result_entry = None
         QMessageBox.information(
@@ -419,7 +424,7 @@ class _LocalImportWorker(QThread):
                 progress_cb=lambda data: self.progress.emit(data),
                 cancel_cb=lambda: self._cancelled,
                 max_size_gb=float(self.options.get("max_size_gb", 0.0) or 0.0),
-                allow_partial=True,
+                allow_partial=bool(self.options.get("allow_partial", True)),
             )
             self.finished_ok.emit(entry)
         except Exception as exc:  # pragma: no cover - UI thread boundary

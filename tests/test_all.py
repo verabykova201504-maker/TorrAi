@@ -9144,6 +9144,81 @@ class LogFilterAndCsvTests(unittest.TestCase):
         self.assertEqual(rows[1][3], "0.50")
 
 
+class ImportWizardPartialTests(unittest.TestCase):
+    """ERR-06: чекбокс allow_partial мастера доходит до воркеров импорта."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+
+        cls._app = QApplication.instance() or QApplication([])
+
+    def test_url_worker_honors_allow_partial_option(self) -> None:
+        from types import SimpleNamespace
+
+        from torr_ai.ui.dialogs import _ImportUrlWorker
+
+        captured: dict = {}
+
+        class Stub:
+            def import_model_from_url(self, url, **kwargs):
+                captured.update(kwargs)
+                captured["url"] = url
+                return SimpleNamespace(id="entry")
+
+        worker = _ImportUrlWorker(
+            Stub(), {"url": "http://127.0.0.1/model.gguf", "allow_partial": False}
+        )
+        worker.run()
+        self.assertFalse(captured["allow_partial"])
+
+        captured.clear()
+        worker_default = _ImportUrlWorker(Stub(), {"url": "http://127.0.0.1/model.gguf"})
+        worker_default.run()
+        # Самостоятельный диалог без опции — прежнее поведение TEST-11.
+        self.assertTrue(captured["allow_partial"])
+
+    def test_local_worker_honors_allow_partial_option(self) -> None:
+        from types import SimpleNamespace
+
+        from torr_ai.ui.dialogs import _LocalImportWorker
+
+        captured: dict = {}
+
+        class Stub:
+            def import_local_model_file(self, source, **kwargs):
+                captured.update(kwargs)
+                captured["source"] = source
+                return SimpleNamespace(id="entry")
+
+        worker = _LocalImportWorker(
+            Stub(), {"source": "model.gguf", "allow_partial": False}
+        )
+        worker.run()
+        self.assertFalse(captured["allow_partial"])
+
+        captured.clear()
+        worker_default = _LocalImportWorker(Stub(), {"source": "model.gguf"})
+        worker_default.run()
+        self.assertTrue(captured["allow_partial"])
+
+    def test_url_dialog_options_carry_preset_allow_partial(self) -> None:
+        from types import SimpleNamespace
+
+        from torr_ai.ui.dialogs import ImportModelUrlDialog
+
+        dialog = ImportModelUrlDialog(
+            SimpleNamespace(), preset={"allow_partial": False, "source": "http://127.0.0.1/m.gguf"}
+        )
+        try:
+            options = dialog._options()
+            self.assertIsNotNone(options)
+            self.assertFalse(options["allow_partial"])
+        finally:
+            dialog.close()
+
+
 class TrustExportImportTests(unittest.TestCase):
     """TRUST-02: подписанный экспорт/импорт кредитов и репутации."""
 

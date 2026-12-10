@@ -12,6 +12,16 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ## [Unreleased]
 
+### Fixed
+
+- The import wizard's "allow partial model" checkbox now takes effect
+  (ERR-06): `_ImportUrlWorker`, `_LocalImportWorker` and the URL dialog's
+  background path hardcoded `allow_partial=True`, and the wizard preset
+  was not carried into the URL dialog's options — unchecking the box was
+  silently ignored. Workers now read the option (default True for the
+  standalone URL dialog, preserving TEST-11 behaviour), and the URL
+  dialog propagates the preset value.
+
 ## [0.4.1] - 2026-12-11
 
 ### Fixed
