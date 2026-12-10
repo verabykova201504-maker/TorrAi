@@ -1,0 +1,96 @@
+# -*- mode: python ; coding: utf-8 -*-
+"""OPS-03: портативная onedir-сборка TorrAi (Windows).
+
+Сборка:  python -m PyInstaller tools/build_portable.spec --noconfirm
+Артефакт: dist/TorrAi/TorrAi.exe (+ соседние DLL/_internal).
+
+SPEC_FILE/SPECPATH внутри spec указывают на каталог tools/, поэтому
+корень проекта вычисляется относительно него — сборку можно запускать
+из любого рабочего каталога.
+"""
+from pathlib import Path
+
+ROOT = Path(SPECPATH).resolve().parent  # tools/ -> корень репозитория
+
+a = Analysis(
+    [str(ROOT / "run.py")],
+    pathex=[str(ROOT)],
+    binaries=[],
+    datas=[],
+    hiddenimports=[
+        "torr_ai.ui.app",
+        "torr_ai.ui.main_window",
+        "torr_ai.ui.chat_view",
+        "torr_ai.ui.torrents_view",
+        "torr_ai.ui.settings_view",
+        "torr_ai.ui.statistics_view",
+        "torr_ai.ui.orchestrator_view",
+        "torr_ai.ui.details_panel",
+        "torr_ai.ui.dialogs",
+        "torr_ai.ui.toasts",
+        "torr_ai.ui.i18n",
+        "torr_ai.ui.theme",
+        "torr_ai.app.service",
+        "torr_ai.app.catalog",
+        "torr_ai.app.state",
+        "torr_ai.core.models",
+        "torr_ai.core.rules",
+        "torr_ai.inference.api",
+        "torr_ai.inference.gateway",
+        "torr_ai.inference.node",
+        "torr_ai.inference.gguf",
+        "torr_ai.inference.tokenizer",
+        "torr_ai.inference.sampler",
+        "torr_ai.trust.signing",
+        "torr_ai.trust.reputation",
+        "torr_ai.trust.credits",
+        "torr_ai.trust.export_import",
+        "torr_ai.trust.observer_key",
+        "torr_ai.swarm.dht",
+        "torr_ai.swarm.backend",
+        "torr_ai.swarm.bep19",
+        "torr_ai.swarm.discovery",
+        "torr_ai.pack.bundle",
+        "torr_ai.pack.fetch",
+        "torr_ai.storage.cache",
+        "libtorrent",
+        "nacl.signing",
+        "cryptography",
+    ],
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=[],
+    noarchive=False,
+    optimize=0,
+)
+pyz = PYZ(a.pure)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    [],
+    exclude_binaries=True,
+    name="TorrAi",
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=False,
+    upx=True,
+    console=False,
+    disable_windowed_traceback=False,
+    argv_emulation=False,
+    target_arch=None,
+    codesign_identity=None,
+    entitlements_file=None,
+    icon=str(ROOT / "tools" / "torrai.ico"),
+)
+
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=True,
+    upx_exclude=[],
+    name="TorrAi",
+)

@@ -14,6 +14,8 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Portable Windows build (OPS-03): PyInstaller onedir spec/script
+  (`tools/build_portable.ps1`) producing `dist/TorrAi/TorrAi.exe` with icon.
 - OpenAPI schema (OPS-06): `GET /openapi.json` serves an OpenAPI 3.0 document
   describing all local API routes.
 - Takedown and license decisions (TRUST-03): a settings takedown list

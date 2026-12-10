@@ -3,7 +3,7 @@
 > 🌐 **Язык / Language:** **Русский** · [English](PLAN.en.md) · [Правила](RULES.md) · [Архитектура](ARCHITECTURE.ru.md) · [Подробно](README.ru.md)
 
 **Статус:** живой документ. Обновляется в том же коммите, что и код (правило W7).
-**Версия плана:** 1.47 · 2026-12-10
+**Версия плана:** 1.48 · 2026-12-10
 **Цель:** довести TorrAi от сквозного демо-прототипа до полностью рабочего
 локального и распределённого прототипа с понятным, предсказуемым интерфейсом.
 
@@ -251,7 +251,7 @@
 |---|---|---|---|
 | OPS-01 | P1 | ✅ GitHub Actions (`.github/workflows/ci.yml`, заменил docs-only): jobs docs + test на Windows и Ubuntu — install, compileall, mojibake, F821, unit, UI smoke, simulation | `.github/workflows/` |
 | OPS-02 | P1 | ✅ Обязательные `compileall` и `python tools/check_mojibake.py` (+ flake8 F821 на неопределённые имена) в CI и локально | CI/`tools/check_mojibake.py` |
-| OPS-03 | P2 | Портативная сборка (PyInstaller) и установщик Windows | `tools/`, `docs/` |
+| OPS-03 | P2 | ✅ Портативная сборка: `tools/build_portable.spec` + `tools/build_portable.ps1` (PyInstaller onedir, windowed, иконка `tools/torrai.ico`), проверена реальным запуском `dist/TorrAi/TorrAi.exe`; установщик Inno — отдельная задача при необходимости | `tools/`, `docs/` |
 | OPS-04 | P2 | Версионирование и релизные заметки | `CHANGELOG.md`, `docs/` |
 | OPS-05 | P2 | Бенчмарки импорта, скачивания и инференса | `tests/`, `docs/` |
 | OPS-06 | P2 | ✅ OpenAPI-схема локального API: `openapi_schema()` (OpenAPI 3.0.3, все маршруты /v1/*) + эндпоинт `GET /openapi.json` | `inference/api.py`, `tests/` |
@@ -535,3 +535,4 @@
 | 1.45 | 2026-12-10 | TRUST-03 ✅: takedown-список, журнал лицензионных решений в деталях; тесты `TakedownTests` |
 | 1.46 | 2026-12-10 | OPS-06 ✅: OpenAPI-схема и эндпоинт `/openapi.json`; тесты `OpenApiSchemaTests` |
 | 1.47 | 2026-12-10 | TRUST-01 ✅: раздел границ доверия R12–R33 в RULES RU/EN |
+| 1.48 | 2026-12-10 | OPS-03 ✅: портативная сборка PyInstaller (onedir), проверена запуском бинаря |
