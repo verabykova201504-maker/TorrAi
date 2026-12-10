@@ -12,6 +12,14 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ## [Unreleased]
 
+### Added
+
+- LAN-IP node RPC coverage (TEST-13): `LayerNodeTests` now probes and
+  fetches a layer over the host's non-loopback IPv4 address — the closest
+  single-host approximation of two physical machines. The pinned-certificate
+  TLS (`check_hostname=False`) and the 0.0.0.0 bind make the LAN path work;
+  the test skips only when no non-loopback interface exists.
+
 ### Fixed
 
 - The import wizard's "allow partial model" checkbox now takes effect

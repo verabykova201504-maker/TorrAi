@@ -411,6 +411,46 @@ class LayerNodeTests(unittest.TestCase):
             finally:
                 node.stop()
 
+    def test_layer_rpc_via_lan_ip(self) -> None:
+        """TEST-13: probe/fetch по не-loopback LAN-IP (путь двух физических машин)."""
+        import socket
+
+        from torr_ai.inference.node import LayerNodeServer, LayerSource, RemoteLayerClient, layer_sha256
+
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.connect(("8.8.8.8", 80))
+            lan_ip = sock.getsockname()[0]
+            sock.close()
+        except OSError:
+            try:
+                lan_ip = socket.gethostbyname(socket.gethostname())
+            except OSError:
+                lan_ip = ""
+        if not lan_ip or lan_ip.startswith("127."):
+            self.skipTest("no non-loopback IPv4 interface")
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Settings(mesh_secret="lan-secret", data_dir=tmp)
+            signer = Signer(Path(tmp) / "key.key")
+            manifest = small_manifest(signer)
+            for layer in manifest.layers:
+                layer.sha256 = layer_sha256(manifest.release_id, layer)
+            node = LayerNodeServer(
+                settings, "node-lan", {manifest.release_id: LayerSource(manifest)}
+            )
+            node.start(port=0)
+            client = RemoteLayerClient(settings)
+            try:
+                lan_address = f"https://{lan_ip}:{node.server.server_address[1]}"
+                info = client.probe(lan_address)
+                self.assertEqual(info["node_id"], "node-lan")
+                data = client.fetch_layer(
+                    lan_address, manifest.release_id, 0, manifest.layers[0].sha256
+                )
+                self.assertTrue(data.startswith(b"TORRAI-LAYER-v1"))
+            finally:
+                node.stop()
+
     def test_forward_tokens_and_bandwidth_units(self) -> None:
         from torr_ai.inference.node import LayerNodeServer, LayerSource, RemoteLayerClient, layer_sha256
 
