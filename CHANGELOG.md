@@ -16,6 +16,11 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Linux portable build in CI (OPS-12): a dedicated `portable-linux` job
+  builds the PyInstaller onedir on Ubuntu, smoke-launches the binary
+  offscreen (must still be alive after 25 s) and publishes
+  `TorrAi-linux-x64.tar.gz` as a workflow artifact. The spec now applies
+  the Windows icon only on Windows and UPX only when the binary exists.
 - Live mode-switch coverage in UI smoke (TEST-12): `tests/smoke_ui.py` now
   cycles demo → openai → llama-server → distributed → demo on a live
   window, asserting the gateway adapter type, the mode hint text, the
