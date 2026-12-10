@@ -14,6 +14,13 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- RPC activations at real hidden sizes (DIST-11): `MAX_ACTIVATION_DIM`
+  256 → 16384 (matching the local kernel) and `MAX_FORWARD_BODY` 2 → 16 MB.
+  Distributed generation on real models (e.g. SmolLM2 hidden=576) previously
+  failed on the first RPC layer with "activation must contain 1..256
+  numbers"; it now produces identical tokens to the local path. Stateless
+  KV at very large hidden sizes remains bounded by the request body —
+  session KV (DIST-05) is the intended mode.
 - Verification refresh after layer download (TEST-02): `download_from_dht`
   and `download_from_webseeds` recompute `entry.verification` once every
   piece is present. Previously the verdict computed at `add_torrent` time

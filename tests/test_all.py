@@ -781,6 +781,44 @@ class LayerNodeTests(unittest.TestCase):
             self.assertEqual(len(next_kv["k"]), 2)
             self.assertNotEqual(next_kv["k"][0][:2], next_kv["v"][0][:2])
 
+    def test_activation_limit_accepts_real_hidden_sizes(self) -> None:
+        """DIST-11: валидация активации принимает hidden реальных моделей."""
+        from torr_ai.inference.node import MAX_ACTIVATION_DIM, _clean_activation
+
+        self.assertEqual(MAX_ACTIVATION_DIM, 16384)
+        self.assertEqual(len(_clean_activation([0.1] * 576)), 576)
+        self.assertEqual(
+            len(_clean_activation([0.1] * MAX_ACTIVATION_DIM)), MAX_ACTIVATION_DIM
+        )
+        with self.assertRaises(ValueError):
+            _clean_activation([0.1] * (MAX_ACTIVATION_DIM + 1))
+        with self.assertRaises(ValueError):
+            _clean_activation([])
+
+    def test_rpc_forward_with_wide_activation(self) -> None:
+        """DIST-11: RPC forward возвращает активацию той же широкой размерности."""
+        from torr_ai.inference.node import (
+            LayerNodeServer,
+            LayerSource,
+            RemoteLayerClient,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Settings(mesh_secret="wide-secret", layer_node_tls=False)
+            manifest = small_manifest(Signer(Path(tmp) / "key.key"))
+            node = LayerNodeServer(
+                settings, "node-wide", {manifest.release_id: LayerSource(manifest)}
+            )
+            address = node.start(port=0)
+            client = RemoteLayerClient(settings)
+            try:
+                result, _kv = client.forward_state(
+                    address, manifest.release_id, 0, [0.1] * 300, window=4
+                )
+                self.assertEqual(len(result), 300)
+            finally:
+                node.stop()
+
     def test_node_rpc_uses_real_kernel(self) -> None:
         from torr_ai.inference.gguf import GGUFLayerKernel
         from torr_ai.inference.node import LayerNodeServer, LayerSource, RemoteLayerClient, register_layer_kernel

@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.62 · 2026-12-10
+**Plan version:** 1.63 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -216,6 +216,7 @@ the updated KV. The demo imitation stays only in `demo` and is never disguised a
 | DIST-08 | P1 | ✅ UI shows the mode before sending: `ChatGateway.real_forward_probe` (cached by path/mtime) → chat label ("real forward" / "demo protocol (fallback): reason") and a line in the release details "Инференс" tab | `inference/gateway.py`, `ui/chat_view.py`, `ui/details_panel.py`, `tests/` |
 | DIST-09 | P2 | ✅ Clear refusal for unsupported quants: the shared import tail checks GGUF tensor types and rejects Q2_K/Q3_K/IQ etc. with a clear message (supported: F32/F16/BF16/Q4_0/Q4_1/Q5_0/Q5_1/Q8_0/Q4_K/Q5_K/Q6_K); unknown dtype codes stay a warning | `app/service.py`, `storage/cache.py`, `tests/` |
 | DIST-10 | P2 | ✅ Distributed-path benchmark: `tools/benchmark.py` measures forward tokens/s and RPC RTT; a dedicated two-process run `tests/simulate_two_nodes.py` — generation via RPC to the primary node, process kill, stream error, clone-down telemetry → reroute to the backup clone → identical text; unit test `DistributedRerouteTests`. Caveat: two processes on one machine, two physical machines were not tested | `tools/benchmark.py`, `tests/`, `ui/statistics_view.py` |
+| DIST-11 | P2 | ✅ RPC activations at real hidden sizes: `MAX_ACTIVATION_DIM` 256 → 16384 (matching `GGUFLayerKernel.MAX_DIM`), `MAX_FORWARD_BODY` 2 → 16 MB. Before the fix distributed SmolLM2 generation died with "activation must contain 1..256 numbers"; after — the same text " Paris." as local in 4.0 s; validation and wide-RPC tests green. Stateless KV at huge hidden sizes is still bounded by the request body — session KV (DIST-05) is the intended path | `inference/node.py`, `tests/` |
 
 ### M4. Interface and UX (P1)
 
@@ -557,3 +558,4 @@ file and a URL on a real model.
 | 1.60 | 2026-12-10 | OPS-04 ✅: `tools/release.py` (bump/cut, version sync), changelog cut as `[0.1.0] - 2026-12-10`; `ReleaseScriptTests` |
 | 1.61 | 2026-12-10 | TEST-01 ✅: two-service E2E (`simulate_two_services.py`); fixes for `SwarmService.add`, `LayerInfo.offset`, piece completeness on layer download, DIST-09 quant list |
 | 1.62 | 2026-12-10 | TEST-02 ✅: verification refresh after DHT/web-seed download (stale integrity no longer blocks R13) |
+| 1.63 | 2026-12-10 | DIST-11 ✅: RPC activations up to 16384 and forward body up to 16 MB; distributed SmolLM2-135M works (hidden=576) |

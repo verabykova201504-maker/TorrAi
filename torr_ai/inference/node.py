@@ -40,8 +40,14 @@ _LOG = logging.getLogger(__name__)
 SYNTHETIC_MAGIC = b"TORRAI-LAYER-v1\n"
 MAX_SYNTHETIC_BYTES = 64 * 1024
 MAX_REAL_BYTES = 64 * 1024 * 1024
-MAX_ACTIVATION_DIM = 256
-MAX_FORWARD_BODY = 2 * 1024 * 1024
+# DIST-11: лимит активации RPC равен лимиту локального ядра (PERF-01 поднял
+# его до 16384). Раньше 256 резал все реальные модели (hidden 576+)
+# с ошибкой «активация должна содержать 1..256 чисел» на первом же RPC-слое.
+MAX_ACTIVATION_DIM = 16384
+# Тело forward: сессионный KV (DIST-05) держит запрос малым; запас нужен
+# stateless-режиму и широким активациям. Гигантский stateless-KV всё равно
+# не влезет — для него предназначен сессионный режим.
+MAX_FORWARD_BODY = 16 * 1024 * 1024
 MAX_KV_TOKENS = 128
 MAX_KV_SESSIONS = 128  # DIST-05: LRU-хранилище сессионного KV на владельце слоя
 FRESHNESS_SECONDS = 30
