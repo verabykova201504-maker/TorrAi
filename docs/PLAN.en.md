@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.40 · 2026-12-10
+**Plan version:** 1.41 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -214,7 +214,7 @@ the updated KV. The demo imitation stays only in `demo` and is never disguised a
 | DIST-06 | P1 | ✅ RPC hardening: TLS+HMAC (existing), timeouts (existing), transient-failure retries with per-attempt re-signing, HTTP errors with response body, cancel parameter (checked before each attempt), R10/R16 hop limits in planner/gateway (existing) | `inference/node.py`, `inference/adapters.py`, `tests/` |
 | DIST-07 | P1 | 🧪 Correctness test: fixed-seed determinism (two identical runs) and an independent block reference at position 0; llama.cpp binary comparison is a manual step (no binary in env/CI) | `tests/` |
 | DIST-08 | P1 | ✅ UI shows the mode before sending: `ChatGateway.real_forward_probe` (cached by path/mtime) → chat label ("real forward" / "demo protocol (fallback): reason") and a line in the release details "Инференс" tab | `inference/gateway.py`, `ui/chat_view.py`, `ui/details_panel.py`, `tests/` |
-| DIST-09 | P2 | Q2_K/Q3_K/IQ/TQ support or a clear refusal message | `inference/gguf.py` |
+| DIST-09 | P2 | ✅ Clear refusal for unsupported quants: the shared import tail checks GGUF tensor types and rejects Q2_K/Q3_K/IQ etc. with a clear message (supported: F32/F16/BF16/Q4_0/Q8_0/Q4_K/Q5_K/Q6_K); unknown dtype codes stay a warning | `app/service.py`, `storage/cache.py`, `tests/` |
 | DIST-10 | P2 | Benchmark: tok/s, RTT, loss, route rebuilds | `tests/`, `ui/statistics_view.py` |
 
 ### M4. Interface and UX (P1)
@@ -528,3 +528,4 @@ file and a URL on a real model.
 | 1.38 | 2026-12-10 | UI-08 ✅: disk quota chosen in onboarding before consent; smoke |
 | 1.39 | 2026-12-10 | MODEL-10 ✅: full release removal with cache/seed-view/history cleanup; `ReleaseDeleteTests` |
 | 1.40 | 2026-12-10 | MODEL-09 ✅: piece/layer recommendations by model size in the import wizard; `ImportRecommendationTests` |
+| 1.41 | 2026-12-10 | DIST-09 ✅: clear import refusal for unsupported quants (Q2_K/Q3_K/IQ…); test in `GgufTokenizerTests` |

@@ -7185,6 +7185,29 @@ class GgufTokenizerTests(unittest.TestCase):
         self.assertEqual(tok.decode(ids), "hello world")
         self.assertEqual(tok.encode("hello", add_bos=True), [1, 2])
 
+    def test_q3k_import_is_refused_with_clear_message(self) -> None:
+        """DIST-09: неподдерживаемый квант отклоняется при импорте с понятным текстом."""
+        from torr_ai.storage.cache import gguf_data_offset
+
+        with tempfile.TemporaryDirectory() as tmp:
+            q3_path = Path(tmp) / "q3k-block.gguf"
+            header = bytearray(b"GGUF" + struct.pack("<I", 3) + struct.pack("<QQ", 1, 0))
+            name = b"blk.0.attn_q.weight"
+            header.extend(struct.pack("<Q", len(name)) + name)
+            header.extend(struct.pack("<I", 2) + struct.pack("<Q", 4) + struct.pack("<Q", 4))
+            header.extend(struct.pack("<I", 11) + struct.pack("<Q", 0))  # DT_Q3_K
+            header.extend(b"\0" * (gguf_data_offset(len(header)) - len(header)))
+            q3_path.write_bytes(bytes(header) + b"\0" * 64)
+            service = UrlImportTests._service(tmp)
+            try:
+                with self.assertRaises(RuntimeError) as ctx:
+                    service.import_model(str(q3_path), name="Q3K", piece_mb=1, layers=2)
+                message = str(ctx.exception)
+                self.assertIn("неподдерживаемые", message)
+                self.assertIn("Q3_K", message)
+            finally:
+                service.store.close()
+
     def test_from_gguf_reads_vocab_merges_and_specials(self) -> None:
         from torr_ai.inference.tokenizer import GgufTokenizer, tokenizer_for_model
 

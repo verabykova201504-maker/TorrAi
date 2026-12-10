@@ -14,6 +14,8 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Unsupported-quant refusal (DIST-09): GGUF imports with Q2_K/Q3_K/IQ tensors
+  are rejected with a clear message instead of silently degrading.
 - Import recommendations (MODEL-09): piece size and layer count tiers by model
   size, auto-applied in the import wizard for local sources.
 - Full release removal (MODEL-10): optional complete deletion of cache files,

@@ -783,6 +783,22 @@ class ApplicationService:
                     f"GGUF: неизвестные типы тензоров {summary['unknown_dtypes']} "
                     "(ядро может не поддерживать эти кванты); карта слоёв построена по смещениям"
                 )
+            # DIST-09: известный, но неподдерживаемый квант — честный отказ
+            # с понятным сообщением вместо молчаливой деградации в stub.
+            unsupported_names = sorted(
+                name
+                for name in summary["dtypes"]
+                if not str(name).startswith("unknown(")
+                and name not in ("F32", "F16", "BF16", "Q4_0", "Q8_0", "Q4_K", "Q5_K", "Q6_K")
+            )
+            if unsupported_names:
+                raise RuntimeError(
+                    f"GGUF содержит неподдерживаемые типы тензоров {unsupported_names}: "
+                    "ядро поддерживает F32/F16/BF16/Q4_0/Q8_0/Q4_K/Q5_K/Q6_K. "
+                    "Скачайте версию модели с поддерживаемым квантованием."
+                )
+        except RuntimeError:
+            raise
         except Exception:
             pass  # карта слоёв уже построена; сводка — только для предупреждений
 
