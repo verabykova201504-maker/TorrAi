@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.95 · 2026-12-11
+**Plan version:** 1.96 · 2026-12-11
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -618,5 +618,6 @@ file and a URL on a real model.
 | 1.93 | 2026-12-10 | ERR-03 ✅: per-(peer, layer) replication cooldown with exponential backoff plus failure-log deduplication — end of the "не отдал слой … 404" spam |
 | 1.94 | 2026-12-10 | ERR-04 ✅: a single `_log_once` helper for R1 SHA-less layer skips — heal cycles no longer spam identical log lines |
 | 1.95 | 2026-12-11 | ERR-05 ✅: probe snapshots replace layer telemetry instead of unioning — layers dropped by their owner no longer stay available for the whole session |
+| 1.96 | 2026-12-11 | Release 0.4.1: `tools/release.py patch` (ERR-01…ERR-05), tag `v0.4.1`, installer rebuilt and install-launch-uninstall verified (title "TorrAi 0.4.1") |
 | 1.82 | 2026-12-10 | TEST-10 ✅: sparse piece proven for SmolLM2-360M and Qwen2.5-1.5B (cross-process, text matched local) |
 | 1.83 | 2026-12-10 | TEST-11 ✅: space limit works for local files too (sparse); wizard/URL workers pass `allow_partial` |

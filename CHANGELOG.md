@@ -12,6 +12,8 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-11
+
 ### Fixed
 
 - Probe snapshots now replace stale layer telemetry (ERR-05):
