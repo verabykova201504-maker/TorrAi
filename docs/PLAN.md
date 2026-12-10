@@ -3,7 +3,7 @@
 > 🌐 **Язык / Language:** **Русский** · [English](PLAN.en.md) · [Правила](RULES.md) · [Архитектура](ARCHITECTURE.ru.md) · [Подробно](README.ru.md)
 
 **Статус:** живой документ. Обновляется в том же коммите, что и код (правило W7).
-**Версия плана:** 1.65 · 2026-12-10
+**Версия плана:** 1.66 · 2026-12-10
 **Цель:** довести TorrAi от сквозного демо-прототипа до полностью рабочего
 локального и распределённого прототипа с понятным, предсказуемым интерфейсом.
 
@@ -262,6 +262,7 @@
 | OPS-08 | P2 | ✅ Двухпроцессный E2E в CI: шаг `Two-node E2E simulation` в Windows-job `.github/workflows/ci.yml` запускает `tests/simulate_two_nodes.py` (как существующие smoke/simulation) и падает при его exit≠0; локально сценарий exit 0, F821 чист, YAML валиден; облачный прогон `9f99d91` — success | `.github/workflows/ci.yml`, `tests/` |
 | OPS-09 | P2 | ✅ Шаг `Two-node E2E simulation` также на Linux-job (снять `if: Windows`): сценарий платформонезависим (subprocess, эфемерные порты, `PYTHONPATH` выставляет сам); критерий выполнен — прогон `ceba2b9`: шаг `completed/success` и на `ubuntu-latest`, и на `windows-latest` (jobs API) | `.github/workflows/ci.yml`, `tests/` |
 | PERF-01 | P2 | ✅ Кэш деквантованных тензоров в `GgufFile.tensor()`: LRU с лимитом 256M элементов float32 (≈1 ГБ худший случай; меньший лимит бесполезен — циклический доступ по слоям даёт нулевой hit-rate). Результат на SmolLM2-135M: 24.9 с → 4.3 с на префилл+4 токена (×5.8), токены те же («Paris. Paris is»); тесты ядра зелёные | `inference/gguf.py`, `tests/` |
+| PERF-02 | P2 | ✅ Distributed-режим бенчмарка: `tools/benchmark.py --model --distributed --remote-start/--remote-count` меряет генерацию с RPC-диапазоном блоков на настоящей модели (продуктовизация ручной проверки DIST-12: `benchmark_distributed_forward`). SmolLM2, 15 удалённых блоков: 7.9 с, текст «Paris. Paris is», ошибок 0; юнит-тест на фикстуре (`remote_layers=[1]`, текст совпал) зелёный | `tools/benchmark.py`, `tests/` |
 | TEST-01 | P2 | ✅ Два сервиса E2E одной машины: `tests/simulate_two_services.py` — сервис A импортирует GGUF, публикует релиз (хеши слоёв) и слои в DHT (FakeDhtSession), сервис B (отдельный data_dir, пин ключа A) докачивает все слои, файл сходится побайтно, куски сверены, чат отвечает; сценарий exit 0. Попутно исправлены: `SwarmService.add` затирал VERIFIED куски импорта, `LayerInfo.offset` (слои одного куска перезаписывали друг друга), пометка куска VERIFIED только при полной побайтной комплектности, устаревший список квантов DIST-09. Оговорка: одна машина/процесс, физические машины не проверялись | `tests/`, `swarm/service.py`, `app/service.py`, `inference/node.py`, `storage/cache.py`, `core/models.py` |
 | TEST-02 | P2 | ✅ Рефреш верификации после докачки: `download_from_dht`/`download_from_webseeds` после полной загрузки кусков пересчитывают `entry.verification` через `_refresh_verification_after_download` (иначе integrity=False с момента add_torrent блокирует R13-run при STATUS READY); критерий выполнен — в двухсервисном сценарии `Verified/integrity=True` после докачки + тест `test_verification_refreshed_after_full_dht_download` | `app/service.py`, `tests/` |
 
@@ -562,3 +563,4 @@
 | 1.63 | 2026-12-10 | DIST-11 ✅: RPC-активации до 16384 и тело forward до 16 МБ; распределённая SmolLM2-135M работает (hidden=576) |
 | 1.64 | 2026-12-10 | Релиз 0.2.0: нарезка `tools/release.py minor`, версии синхронизированы (`__version__` + installer), changelog `[0.2.0] - 2026-12-10`, тег `v0.2.0` |
 | 1.65 | 2026-12-10 | DIST-12 ✅: распределённая генерация SmolLM2 с 15 RPC-слоями подряд (blk.10–24, сессионный KV) — текст совпал с локальным |
+| 1.66 | 2026-12-10 | PERF-02 ✅: `benchmark.py --distributed` — RPC-диапазон блоков одной командой; SmolLM2 15 блоков за 7.9 с, текст совпал |

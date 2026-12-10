@@ -7908,6 +7908,23 @@ class BenchmarkRealForwardTests(unittest.TestCase):
         self.assertGreater(result["tok_per_s"], 0.0)
         self.assertIn("hihihi"[:3], result["text_sample"])
 
+    def test_distributed_forward_on_fixture_file(self) -> None:
+        """PERF-02: RPC-диапазон блоков на фикстуре даёт тот же текст."""
+        from tools.benchmark import benchmark_distributed_forward
+
+        helper = RealForwardTests("test_real_forward_local_layers_stream_tokens")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "real.gguf"
+            helper._write_real_gguf(path)
+            result = benchmark_distributed_forward(
+                str(path), tokens=2, prompt="hi", remote_start=0, remote_count=1
+            )
+        self.assertFalse(result["demo"])
+        self.assertEqual(result["tokens"], 2)
+        self.assertEqual(result["errors"], 0)
+        self.assertEqual(result["remote_layers"], [1])
+        self.assertEqual(result["text_sample"], "hihi")
+
 
 class KvSessionTests(unittest.TestCase):
     """DIST-05: KV на владельце слоя по сессии, скользящее окно, LRU-ограничение."""

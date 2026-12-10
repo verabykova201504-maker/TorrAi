@@ -16,6 +16,11 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Distributed benchmark mode (PERF-02): `tools/benchmark.py --model PATH
+  --distributed --remote-start N --remote-count K` runs greedy generation
+  with a consecutive block range served over RPC by a local layer node and
+  reports elapsed time, tokens/s (overall and generation-only), error count
+  and the text sample; the served range is clamped to available blocks.
 - Multi-layer RPC ranges verified on a real model (DIST-12): SmolLM2-135M
   generation with 15 consecutive blocks (blk.10–blk.24) served over RPC with
   owner-side session KV produces exactly the local tokens ("Paris. Paris

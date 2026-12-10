@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.65 · 2026-12-10
+**Plan version:** 1.66 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -262,6 +262,7 @@ the updated KV. The demo imitation stays only in `demo` and is never disguised a
 | OPS-08 | P2 | ✅ Two-process E2E in CI: a `Two-node E2E simulation` step in the Windows CI job (`.github/workflows/ci.yml`) runs `tests/simulate_two_nodes.py` (like the existing smoke/simulation steps) and fails on a non-zero exit; verified locally (scenario exit 0, F821 clean, YAML valid); cloud run `9f99d91` — success | `.github/workflows/ci.yml`, `tests/` |
 | OPS-09 | P2 | ✅ The `Two-node E2E simulation` step also on the Linux job (drop the `if: Windows` guard): the scenario is platform-neutral (subprocesses, ephemeral ports, sets `PYTHONPATH` itself); criterion met — run `ceba2b9`: the step completed successfully on both `ubuntu-latest` and `windows-latest` (jobs API) | `.github/workflows/ci.yml`, `tests/` |
 | PERF-01 | P2 | ✅ Dequantized-tensor cache in `GgufFile.tensor()`: LRU capped at 256M float32 elements (≈1 GB worst case; a smaller cap is useless — cyclic per-layer access yields a zero LRU hit rate). Result on SmolLM2-135M: 24.9 s → 4.3 s for prefill+4 tokens (×5.8), identical tokens ("Paris. Paris is"); kernel tests green | `inference/gguf.py`, `tests/` |
+| PERF-02 | P2 | ✅ Distributed benchmark mode: `tools/benchmark.py --model --distributed --remote-start/--remote-count` measures generation with an RPC block range on a real model (productizing the DIST-12 manual check via `benchmark_distributed_forward`). SmolLM2, 15 remote blocks: 7.9 s, text "Paris. Paris is", zero errors; fixture unit test (`remote_layers=[1]`, identical text) green | `tools/benchmark.py`, `tests/` |
 | TEST-01 | P2 | ✅ Two-service E2E on one machine: `tests/simulate_two_services.py` — service A imports a GGUF, publishes the release (layer hashes) and layers to DHT (FakeDhtSession), service B (separate data dir, pins A's key) downloads all layers, the assembled file matches byte-for-byte, pieces verify, chat answers; scenario exits 0. Fixed along the way: `SwarmService.add` clobbering VERIFIED import pieces, `LayerInfo.offset` (layers sharing a piece overwrote each other), piece VERIFIED marking only on full byte completeness, and the stale DIST-09 quant list. Caveat: one machine/process, physical machines were not tested | `tests/`, `swarm/service.py`, `app/service.py`, `inference/node.py`, `storage/cache.py`, `core/models.py` |
 | TEST-02 | P2 | ✅ Verification refresh after download: `download_from_dht`/`download_from_webseeds` recompute `entry.verification` via `_refresh_verification_after_download` once all pieces are fetched (otherwise integrity stays False from add time and R13 blocks runs despite READY status); criterion met — `Verified/integrity=True` after download in the two-service scenario plus `test_verification_refreshed_after_full_dht_download` | `app/service.py`, `tests/` |
 
@@ -562,3 +563,4 @@ file and a URL on a real model.
 | 1.63 | 2026-12-10 | DIST-11 ✅: RPC activations up to 16384 and forward body up to 16 MB; distributed SmolLM2-135M works (hidden=576) |
 | 1.64 | 2026-12-10 | Release 0.2.0: `tools/release.py minor` cut, versions synced (`__version__` + installer), changelog `[0.2.0] - 2026-12-10`, tag `v0.2.0` |
 | 1.65 | 2026-12-10 | DIST-12 ✅: distributed SmolLM2 generation with 15 consecutive RPC layers (blk.10–24, session KV) — text matched local |
+| 1.66 | 2026-12-10 | PERF-02 ✅: `benchmark.py --distributed` — RPC block range in one command; SmolLM2 15 blocks in 7.9 s, text matched |

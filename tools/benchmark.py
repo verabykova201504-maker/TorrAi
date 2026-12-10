@@ -6,6 +6,8 @@ RPC RTT); веса поддельные, цифры НЕ сравнительн�
 DistributedAdapter (жадная генерация, ``demo=False`` обязателен): время,
 токены/с и образец текста; скорость голого Python-ядра на mmap планируется
 намного ниже llama.cpp, это честный ориентир локальной машины.
+Добавка ``--distributed --remote-start/--remote-count`` (PERF-02) выносит
+диапазон блоков на локальный LayerNodeServer по RPC (сессионный KV).
 
 Запуск: ``python tools/benchmark.py [--json PATH] [--model PATH --tokens N]``
 """
@@ -181,16 +183,134 @@ def benchmark_real_forward(model_path: str, tokens: int = 4, prompt: str = "The 
     }
 
 
+def benchmark_distributed_forward(
+    model_path: str,
+    tokens: int = 4,
+    prompt: str = "The capital of France is",
+    remote_start: int = 10,
+    remote_count: int = 15,
+) -> dict:
+    """PERF-02: реальный forward с RPC-диапазоном блоков на локальный узел."""
+    from types import SimpleNamespace
+
+    from torr_ai.core.models import ChatParams, FileInfo, Manifest
+    from torr_ai.inference.adapters import DistributedAdapter
+    from torr_ai.inference.node import (
+        LayerNodeServer,
+        LayerSource,
+        RemoteLayerClient,
+        clear_layer_kernels,
+    )
+    from torr_ai.storage.cache import parse_gguf_layers
+
+    path = Path(model_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"модель не найдена: {path}")
+    layers = parse_gguf_layers(path, piece_size=4 * 1024 * 1024)
+    block_indexes = sorted(
+        layer.index for layer in layers if str(layer.name).startswith("blk.")
+    )
+    remote = block_indexes[int(remote_start) : int(remote_start) + int(remote_count)]
+    if not remote:
+        raise ValueError("пустой диапазон удалённых блоков (remote-start/remote-count)")
+    size = path.stat().st_size
+    manifest = Manifest(
+        release_id="bench/distributed",
+        name="distributed-bench",
+        total_size=size,
+        piece_size=4 * 1024 * 1024,
+        files=[FileInfo("model.gguf", size)],
+        layers=layers,
+    )
+    settings = Settings(mesh_secret="bench-dist-secret", layer_node_tls=False)
+    node = LayerNodeServer(settings, "bench-dist-node", {})
+    node.add_source(LayerSource(manifest, str(path)))
+    address = node.start(port=0)
+    try:
+        adapter = DistributedAdapter(
+            RemoteLayerClient(settings),
+            model_path_resolver=lambda release_id: (str(path), layers),
+        )
+        plan = SimpleNamespace(
+            entry_id=manifest.release_id,
+            local_layers=[layer.index for layer in layers if layer.index not in remote],
+            remote_layers=list(remote),
+            estimated_rtt_ms=0.0,
+            remote_node=lambda index, addr=address: addr,
+        )
+        params = ChatParams(
+            max_tokens=max(1, int(tokens)), temperature=0.0, seed=0, system_prompt=""
+        )
+        started = time.perf_counter()
+        chunks = list(
+            adapter.stream(
+                prompt,
+                params,
+                Settings(demo_tokens_per_sec=1000.0),
+                threading.Event(),
+                [],
+                plan=plan,
+            )
+        )
+        elapsed = time.perf_counter() - started
+    finally:
+        node.stop()
+        clear_layer_kernels()
+    stats = chunks[-1].stats if chunks else None
+    generated = int(stats.tokens) if stats else 0
+    text = "".join(
+        chunk.text for chunk in chunks if not chunk.done and not getattr(chunk, "error", False)
+    )
+    errors = sum(1 for chunk in chunks if getattr(chunk, "error", False))
+    return {
+        "elapsed_s": round(elapsed, 3),
+        "tokens": generated,
+        "tok_per_s": round(generated / max(elapsed, 1e-9), 3) if generated else 0.0,
+        "generation_tok_per_s": round(float(stats.tokens_per_sec), 3) if stats else 0.0,
+        "demo": bool(stats and stats.demo),
+        "errors": errors,
+        "text_sample": text.strip()[:160],
+        "prompt": prompt,
+        "remote_layers": list(remote),
+        "remote_count": len(remote),
+        "file_bytes": size,
+        "layers": len(layers),
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="TorrAi local benchmarks (synthetic fixture)")
     parser.add_argument("--json", default="", help="куда записать JSON с результатами")
     parser.add_argument("--model", default="", help="реальная GGUF-модель для forward-замера")
     parser.add_argument("--tokens", type=int, default=4, help="токенов жадной генерации (режим --model)")
     parser.add_argument("--prompt", default="The capital of France is", help="промпт (режим --model)")
+    parser.add_argument("--distributed", action="store_true", help="RPC-диапазон блоков на локальный узел (режим --model)")
+    parser.add_argument("--remote-start", type=int, default=10, help="первый удалённый блок в списке blk.* (режим --distributed)")
+    parser.add_argument("--remote-count", type=int, default=15, help="сколько блоков вынести на узел (режим --distributed)")
     args = parser.parse_args()
 
-    if args.model:
+    if args.model and args.distributed:
         results: dict[str, object] = {
+            "kind": "torrai-benchmark-distributed",
+            "results": {
+                "forward_distributed": benchmark_distributed_forward(
+                    args.model,
+                    args.tokens,
+                    args.prompt,
+                    remote_start=args.remote_start,
+                    remote_count=args.remote_count,
+                )
+            },
+        }
+        print(json.dumps(results, ensure_ascii=False, indent=2))
+        if args.json:
+            Path(args.json).write_text(
+                json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+        return 0
+
+    if args.model:
+        results = {
             "kind": "torrai-benchmark-real",
             "results": {"forward_real": benchmark_real_forward(args.model, args.tokens, args.prompt)},
         }
