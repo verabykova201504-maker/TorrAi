@@ -1557,12 +1557,41 @@ class ApplicationService:
             self.log(f"Манифест импортирован ({verdict.label}): {manifest.release_id}")
         return entry
 
-    def remove_torrent(self, release_id: str) -> None:
+    def remove_torrent(self, release_id: str, *, delete_files: bool = False) -> dict[str, object]:
+        """MODEL-10: удалить релиз из списка; при ``delete_files`` — также кэш,
+        seed-вид, .torrent, ядро и историю чатов этого релиза."""
         self._pending_entries.pop(release_id, None)
+        self._wait_for_peers.discard(release_id)
+        if release_id in self._verify_queue:
+            self._verify_queue = [item for item in self._verify_queue if item != release_id]
         self.swarm.remove(release_id)
         self._dht_cache.pop(release_id, None)
         self.store.delete_torrent(release_id)
-        self.log(f"удалён релиз {release_id}")
+        result: dict[str, object] = {
+            "release_id": release_id,
+            "files_deleted": False,
+            "bytes_freed": 0,
+            "sessions_removed": 0,
+        }
+        if delete_files:
+            from ..inference.node import unregister_layer_kernel
+
+            info = self.storage.delete_release(release_id)
+            unregister_layer_kernel(release_id)
+            sessions_removed = self.store.delete_sessions_for_release(release_id)
+            result.update(
+                files_deleted=True,
+                bytes_freed=int(info.get("bytes_freed", 0) or 0),
+                sessions_removed=int(sessions_removed),
+            )
+            self.log(
+                f"удалён релиз {release_id} с файлами "
+                f"({info.get('bytes_freed', 0)} байт, сессий чата удалено: {sessions_removed})"
+            )
+        else:
+            self.log(f"удалён релиз {release_id}")
+        self.bus.publish("torrents", self.entries)
+        return result
 
     def pause(self, release_id: str) -> None:
         self._wait_for_peers.discard(release_id)

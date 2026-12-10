@@ -3,7 +3,7 @@
 > 🌐 **Язык / Language:** **Русский** · [English](PLAN.en.md) · [Правила](RULES.md) · [Архитектура](ARCHITECTURE.ru.md) · [Подробно](README.ru.md)
 
 **Статус:** живой документ. Обновляется в том же коммите, что и код (правило W7).
-**Версия плана:** 1.38 · 2026-12-10
+**Версия плана:** 1.39 · 2026-12-10
 **Цель:** довести TorrAi от сквозного демо-прототипа до полностью рабочего
 локального и распределённого прототипа с понятным, предсказуемым интерфейсом.
 
@@ -182,7 +182,7 @@
 | MODEL-07 | P1 | ✅ Сидинг: публикация только с явным согласием (`publish_release(consent=...)`, без него PermissionError R3; UI — диалог согласия, автопубликация — флажок пользователя); лицензия NC/gated блокируется в `can_seed` (R12); hardlink-вид ставит read-only на fallback-копии (hardlink делит inode с кэшем); лимит upload применяется к живой libtorrent-сессии без перезапуска (`set_upload_limit` + хук в настройках) | `service.py`, `core/rules.py`, `storage/cache.py`, `swarm/backend.py`, `ui/`, `tests/` |
 | MODEL-08 | P1 | ✅ Каталог: дедупликация по infohash в `save`/`load`/`upsert` (последняя версия выигрывает); `export_manifest`/`import_manifest_file` и сервисные `export_manifest`/`import_manifest` с отказом при дубле по infohash и опциональным строгим гейтом подписи (`require_valid_signature`) | `app/catalog.py`, `app/service.py`, `tests/` |
 | MODEL-09 | P2 | Выбор размера куска и числа слоёв с рекомендациями по модели | `storage/cache.py`, `ui/dialogs.py` |
-| MODEL-10 | P2 | Удаление релиза с подтверждением и очисткой кэша/истории | `service.py`, `app/state.py`, `ui/` |
+| MODEL-10 | P2 | ✅ Удаление релиза: `remove_torrent(delete_files=...)` — по умолчанию только список/БД, с флагом также кэш, seed-вид, .torrent, ядро и сессии чатов релиза; диалог удаления с чекбоксом полного удаления и тостом результата | `service.py`, `app/state.py`, `storage/cache.py`, `inference/node.py`, `ui/torrents_view.py`, `tests/` |
 
 ### M2. Локальный инференс (P1)
 
@@ -526,3 +526,4 @@
 | 1.36 | 2026-12-10 | UI-05 ✅: drag&drop вложений и редактирование сообщений в чате; smoke |
 | 1.37 | 2026-12-10 | UI-07 ✅: фильтр оркестратора, объяснение маршрута, репликация выбранного слоя; тест `OrchestratorActionTests` + smoke |
 | 1.38 | 2026-12-10 | UI-08 ✅: квота места в онбординге до согласия; smoke |
+| 1.39 | 2026-12-10 | MODEL-10 ✅: полное удаление релиза с очисткой кэша/seed-вида/истории; тесты `ReleaseDeleteTests` |

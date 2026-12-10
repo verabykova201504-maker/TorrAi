@@ -77,6 +77,12 @@ class StateStore:
         self.conn.execute("DELETE FROM torrents WHERE id=?", (release_id,))
         self.conn.commit()
 
+    def delete_sessions_for_release(self, release_id: str) -> int:
+        """MODEL-10: удалить историю чатов релиза; возвращает число сессий."""
+        cursor = self.conn.execute("DELETE FROM sessions WHERE release_id=?", (release_id,))
+        self.conn.commit()
+        return int(cursor.rowcount or 0)
+
     def create_session(self, title: str, release_id: str = "", params: ChatParams | None = None) -> ChatSession:
         session = ChatSession(
             id=str(uuid.uuid4()),

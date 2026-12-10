@@ -8043,6 +8043,56 @@ class OrchestratorActionTests(unittest.TestCase):
                 service.store.close()
 
 
+class ReleaseDeleteTests(unittest.TestCase):
+    """MODEL-10: полное удаление релиза с очисткой кэша и истории."""
+
+    def test_full_delete_removes_files_seed_view_torrent_and_sessions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            service = UrlImportTests._service(tmp)
+            try:
+                manifest = small_manifest(service.signer)
+                entry = service.add_torrent(manifest)
+                target = Path(entry.path) / manifest.files[0].path
+                target.write_bytes(b"x" * 2048)
+                seed_view = Path(service.storage.hardlink_view(manifest))
+                service.storage.save_torrent_bytes(entry.id, b"dummy-torrent")
+                service.gateway.new_session(entry.id)
+                self.assertTrue(any(s.release_id == entry.id for s in service.store.list_sessions()))
+
+                result = service.remove_torrent(entry.id, delete_files=True)
+
+                self.assertIsNone(service.entry(entry.id))
+                self.assertFalse(service.storage.release_dir(entry.id).exists())
+                self.assertFalse(seed_view.exists())
+                self.assertFalse(service.storage.torrent_path(entry.id).exists())
+                self.assertGreater(int(result["bytes_freed"]), 0)
+                self.assertGreaterEqual(int(result["sessions_removed"]), 1)
+                self.assertFalse(
+                    any(s.release_id == entry.id for s in service.store.list_sessions())
+                )
+            finally:
+                service.store.close()
+
+    def test_default_remove_keeps_files_and_sessions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            service = UrlImportTests._service(tmp)
+            try:
+                manifest = small_manifest(service.signer)
+                entry = service.add_torrent(manifest)
+                target = Path(entry.path) / manifest.files[0].path
+                target.write_bytes(b"y" * 1024)
+                service.gateway.new_session(entry.id)
+                result = service.remove_torrent(entry.id)
+                self.assertFalse(result["files_deleted"])
+                self.assertIsNone(service.entry(entry.id))
+                self.assertTrue(target.is_file())
+                self.assertTrue(
+                    any(s.release_id == entry.id for s in service.store.list_sessions())
+                )
+            finally:
+                service.store.close()
+
+
 if __name__ == "__main__":
     unittest.main()
 

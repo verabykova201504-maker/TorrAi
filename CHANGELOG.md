@@ -14,6 +14,8 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Full release removal (MODEL-10): optional complete deletion of cache files,
+  seed view, .torrent, kernel and chat history from the delete dialog.
 - Onboarding quota (UI-08): first-launch dialog now lets the user pick the
   model disk quota before consenting.
 - Orchestrator tools (UI-07): text filter over clone/peer/route lists,

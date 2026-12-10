@@ -641,9 +641,28 @@ class TorrentsView(QWidget):
 
     def remove(self) -> None:
         if rid := self.selected_id():
-            if QMessageBox.question(self, i18n.t("tor.remove_title"), i18n.t("tor.remove_question")) == QMessageBox.StandardButton.Yes:
-                self.service.remove_torrent(rid)
+            # UI-10/MODEL-10: подтверждение с опцией полного удаления файлов.
+            from PySide6.QtWidgets import QCheckBox
+
+            box = QMessageBox(
+                QMessageBox.Icon.Question,
+                i18n.t("tor.remove_title"),
+                i18n.t("tor.remove_question"),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                self,
+            )
+            delete_files_box = QCheckBox(i18n.t("tor.delete_files_too"))
+            box.setCheckBox(delete_files_box)
+            if box.exec() == QMessageBox.StandardButton.Yes:
+                result = self.service.remove_torrent(rid, delete_files=delete_files_box.isChecked())
                 self._selected = None
+                if result.get("files_deleted"):
+                    self._notify_success(
+                        i18n.t("tor.remove_title"),
+                        i18n.t("tor.removed_with_files", bytes=human_size(int(result.get("bytes_freed", 0) or 0))),
+                    )
+                else:
+                    self._notify_success(i18n.t("tor.remove_title"), i18n.t("tor.removed"))
                 self.refresh()
 
     def reverify(self) -> None:

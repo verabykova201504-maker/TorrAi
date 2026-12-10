@@ -380,6 +380,48 @@ class StorageManager:
                     pass
         return str(dest)
 
+    def delete_release(self, release_id: str) -> dict[str, object]:
+        """MODEL-10: полностью удалить кэш релиза, seed-вид и .torrent-файл.
+
+        Read-only fallback-копии hardlink-вида сначала делаются записываемыми,
+        иначе удаление на Windows падает с PermissionError.
+        """
+        def _rmtree_writable(target: Path) -> None:
+            if not target.exists():
+                return
+            for root, _dirs, files in os.walk(target):
+                for name in files:
+                    try:
+                        os.chmod(Path(root) / name, stat.S_IWRITE)
+                    except OSError:
+                        pass
+            shutil.rmtree(target, ignore_errors=True)
+
+        def _dir_bytes(target: Path) -> int:
+            if target.is_file():
+                return target.stat().st_size
+            if not target.is_dir():
+                return 0
+            return sum(p.stat().st_size for p in target.rglob("*") if p.is_file())
+
+        safe = re.sub(r"[^A-Za-z0-9_.\-]", "_", release_id)
+        parent = self.model_cache / f"models--{safe}"
+        targets = [parent, self.seed_dir / safe, self.torrent_path(release_id)]
+        freed = sum(_dir_bytes(target) for target in targets)
+        removed: list[str] = []
+        for target in targets:
+            if target.is_dir():
+                _rmtree_writable(target)
+                removed.append(str(target))
+            elif target.is_file():
+                try:
+                    os.chmod(target, stat.S_IWRITE)
+                except OSError:
+                    pass
+                target.unlink(missing_ok=True)
+                removed.append(str(target))
+        return {"bytes_freed": freed, "removed": removed}
+
     def torrent_path(self, release_id: str) -> Path:
         return self.torrent_dir / f"{re.sub(r'[^A-Za-z0-9_.\-]', '_', release_id)}.torrent"
 

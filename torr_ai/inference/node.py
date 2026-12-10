@@ -198,6 +198,18 @@ def clear_layer_kernels() -> None:
     _KERNELS.clear()
 
 
+def unregister_layer_kernel(release_id: str) -> bool:
+    """MODEL-10: снять ядро релиза (например при удалении файлов) и закрыть его."""
+    kernel = _KERNELS.pop(release_id, None)
+    if kernel is None:
+        return False
+    try:
+        kernel.close()
+    except Exception:
+        pass
+    return True
+
+
 def ensure_layer_kernel(release_id: str, path: str, layers: list[LayerInfo] | None = None) -> GGUFLayerKernel | None:
     """Load a real kernel if the local file is a supported GGUF; never throws."""
     if not path:
