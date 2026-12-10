@@ -289,6 +289,29 @@ flowchart LR
 No network response reaches the working cache without a hash and signature check. Reputation and
 credits influence node selection but never replace cryptographic verification.
 
+## 6.1. CAS/catalog-consensus research (TRUST-04)
+
+The current DHT catalog updates read-modify-write: read the index, merge
+your own record, write it back. libtorrent 2.1 has no CAS for BEP44 mutable
+items, so simultaneous publishes by two nodes can drop one record until the
+next republication (partially mitigated by R28 slots and personal shards).
+
+Options for a future prototype:
+
+| Option | Idea | Pros | Cons/risks |
+|---|---|---|---|
+| Append-only DHT journal | Each publish is a separate record under `H(release, seq)`; readers union them and pick max seq | No write races; works on existing BEP44 | Key growth; needs compaction/signature binding |
+| CRDT over DHT | Catalog state as a grow-only set with monotonic counters, commutative merge | Natural convergence without a coordinator | Node removal needs tombstones |
+| CAS in a newer BEP44 / DHT replacement | Atomic compare-and-swap on the catalog record | Strong index consistency | Absent in libtorrent 2.1; transport-dependent |
+| External HTTP catalog | Signed index on a trusted host with ETag/versions | Simple atomicity | Centralisation, conflicts with the P2P goal |
+
+Recommended next prototype step: an **append-only journal** (lowest transport
+risk): records publish under monotonic seq values, readers deterministically
+pick the freshest signed record and ignore stale/unsigned ones; R28 slots stay
+as sharding on top of the journal. Full Byzantine catalog consensus is out of
+prototype scope (see "Trust boundaries" in RULES): bounded-weight gossip
+already covers the observed threats without assuming a global PKI.
+
 ## 7. Related documents
 
 - [Detailed guide](README.en.md)

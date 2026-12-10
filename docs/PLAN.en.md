@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.50 · 2026-12-10
+**Plan version:** 1.51 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -243,7 +243,7 @@ the updated KV. The demo imitation stays only in `demo` and is never disguised a
 | TRUST-01 | P2 | ✅ Document the limits of R12–R33: "Trust boundaries" section in RULES RU/EN (bounded-weight gossip, not Byzantine consensus or a global PKI; CAS and identity uniqueness remain open) | `docs/RULES.*.md` |
 | TRUST-02 | P2 | ✅ Credit/reputation export/import: Ed25519-signed snapshot (`trust/export_import.py`, R26 node_id), import only improves per-node balances (monotonic maxima), tampering rejected; service `export_trust`/`import_trust` | `trust/export_import.py` (new), `app/service.py`, `tests/` |
 | TRUST-03 | P2 | ✅ Licenses and takedown: `license_decisions` (NC/gated license + `Settings.blocked_releases` takedown by release_id/infohash), blocked in `can_seed`, decision log in release details, service `block_release`, settings field | `core/rules.py`, `app/service.py`, `ui/details_panel.py`, `ui/settings_view.py`, `tests/` |
-| TRUST-04 | P3 | Research CAS/catalog consensus | `docs/`, `swarm/dht.py` |
+| TRUST-04 | P3 | ✅ CAS/catalog-consensus research: options (append-only journal, CRDT, CAS in newer BEP44, external HTTP catalog), append-only journal recommended; implementation is a separate follow-up task | `docs/ARCHITECTURE.*.md` |
 
 ### M6. Release, CI and documentation (P2)
 
@@ -538,3 +538,4 @@ file and a URL on a real model.
 | 1.48 | 2026-12-10 | OPS-03 ✅: PyInstaller portable build (onedir), verified by launching the binary |
 | 1.49 | 2026-12-10 | OPS-05/DIST-10 🧪: `tools/benchmark.py` — import/forward/RPC RTT on a synthetic fixture |
 | 1.50 | 2026-12-10 | INFER-08/09 ✅: GPU-offload args and attachment limits formalised by tests |
+| 1.51 | 2026-12-10 | TRUST-04 ✅: CAS/catalog-consensus research in ARCHITECTURE RU/EN (append-only journal recommended) |
