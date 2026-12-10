@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 1.85 · 2026-12-10
+**Plan version:** 1.86 · 2026-12-10
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -599,5 +599,6 @@ file and a URL on a real model.
 | 1.81 | 2026-12-10 | TEST-09 ✅: sparse piece by tensor ranges (partial URL import); Qwen2.5-0.5B 264 MiB local + blocks on a node = identical text |
 | 1.84 | 2026-12-10 | PERF-05 ✅: numpy KV/activation cleaning and greedy argmax; SmolLM2 32 tokens 8.70 → 7.55 s; dead `download_model_from_url` removed |
 | 1.85 | 2026-12-10 | PERF-06 ✅: KV no longer returned in session-mode RPC responses (`kv_accept`/`kv_len`, backward compatible); SmolLM2 distributed 35.8 → 19.1 s |
+| 1.86 | 2026-12-10 | Release 0.4.0: `tools/release.py minor` (sparse import TEST-09, local-file limits TEST-11, PERF-05/06), tag `v0.4.0`, installer rebuilt and install-verified |
 | 1.82 | 2026-12-10 | TEST-10 ✅: sparse piece proven for SmolLM2-360M and Qwen2.5-1.5B (cross-process, text matched local) |
 | 1.83 | 2026-12-10 | TEST-11 ✅: space limit works for local files too (sparse); wizard/URL workers pass `allow_partial` |

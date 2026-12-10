@@ -1,3 +1,3 @@
 """TorrAi - torrent-like distribution and launching of local AI models."""
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
