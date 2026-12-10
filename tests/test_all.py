@@ -8780,6 +8780,26 @@ class I18nTests(unittest.TestCase):
 
         self.assertEqual(set(STRINGS["ru"]), set(STRINGS["en"]))
 
+    def test_no_dead_dictionary_keys(self) -> None:
+        """ERR-08: каждый ключ словаря встречается в коде (литерал или f-префикс)."""
+        from torr_ai.ui.i18n import STRINGS
+
+        ui_root = Path(__file__).resolve().parent.parent / "torr_ai"
+        blob = ""
+        for path in sorted(ui_root.rglob("*.py")):
+            if path.name == "i18n.py":
+                continue
+            blob += path.read_text(encoding="utf-8", errors="replace") + "\n"
+        dead = []
+        for key in sorted(set(STRINGS["ru"]) | set(STRINGS["en"])):
+            if f'"{key}"' in blob or f"'{key}'" in blob:
+                continue
+            prefix = key.rsplit(".", 1)[0] + "."
+            if f'f"{prefix}' in blob or f"f'{prefix}" in blob:
+                continue
+            dead.append(key)
+        self.assertEqual(dead, [])
+
     def test_human_units_follow_language(self) -> None:
         from torr_ai.ui import i18n
         from torr_ai.ui.theme import human_size, human_time

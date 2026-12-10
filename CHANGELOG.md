@@ -22,6 +22,10 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Fixed
 
+- Dead localization keys removed (ERR-08): an audit of all 729 RU/EN keys
+  found `dlg.refresh` and `set.min_suffix` referenced nowhere (the other
+  seemingly unused keys are dynamic constructions). Removed from both
+  dictionaries; `I18nTests` now guards against dead keys appearing again.
 - Dead settings removed and settings loading hardened (ERR-07): an audit of
   all 128 `Settings` fields found `refresh_hz`, `trusted_peers` and
   `banned_peers` read nowhere (no logic, UI, or tests) — removed.
