@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 2.06 · 2026-12-11
+**Plan version:** 2.07 · 2026-12-11
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -638,5 +638,6 @@ file and a URL on a real model.
 | 2.04 | 2026-12-11 | ERR-11 ✅: the real crash culprit — a bare layoutChanged every 200 ms; model refresh moved to signature-based reset/dataChanged |
 | 2.05 | 2026-12-11 | TEST-14 ✅: UI smoke stress-switches models and the Peers tab with the timer running (ERR-11 regression) |
 | 2.06 | 2026-12-11 | ERR-12 ✅: VerificationVerdict.ok is always bool; deferred verdicts are keyword-built; chat no longer crashes on setEnabled in the frozen build |
+| 2.07 | 2026-12-11 | Release 0.4.3: `tools/release.py patch` (ERR-11, ERR-12, TEST-14), tag `v0.4.3`, installer rebuilt and install-launch-uninstall verified (title "TorrAi 0.4.3") |
 | 1.82 | 2026-12-10 | TEST-10 ✅: sparse piece proven for SmolLM2-360M and Qwen2.5-1.5B (cross-process, text matched local) |
 | 1.83 | 2026-12-10 | TEST-11 ✅: space limit works for local files too (sparse); wizard/URL workers pass `allow_partial` |
