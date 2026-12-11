@@ -127,6 +127,7 @@ def main() -> int:
     # ERR-11/TEST-14: стресс переключения моделей при живом таймере окна.
     second = service.catalog.sample_manifest("hf/demo/smoke-second")
     service.add_torrent(second)
+    window.torrents.refresh()
     app.processEvents()
     assert window.torrents.proxy.rowCount() >= 2, window.torrents.proxy.rowCount()
     _details_tabs = window.torrents.details.tabs
