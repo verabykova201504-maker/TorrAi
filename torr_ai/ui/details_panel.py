@@ -492,11 +492,19 @@ class DetailsPanel(QWidget):
         )
         self.lbl_path.setText(entry.path)
 
-        self._fill_layers(entry)
-        self._fill_files(entry)
-        self._fill_peers(entry)
-        self._fill_clones(entry)
-        self._fill_memory(entry)
+        # ERR-10: пакетная заливка таблиц без промежуточной перерисовки.
+        fill_tables = (self.layers, self.files, self.peers, self.clones)
+        for table in fill_tables:
+            table.setUpdatesEnabled(False)
+        try:
+            self._fill_layers(entry)
+            self._fill_files(entry)
+            self._fill_peers(entry)
+            self._fill_clones(entry)
+            self._fill_memory(entry)
+        finally:
+            for table in fill_tables:
+                table.setUpdatesEnabled(True)
 
         self.trackers.clear()
         sources = ([m.magnet] if m.magnet else []) + list(

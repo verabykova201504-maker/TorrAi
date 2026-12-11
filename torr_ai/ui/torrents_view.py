@@ -107,21 +107,25 @@ class TorrentTableModel(QAbstractTableModel):
             return None
         m = entry.manifest
         if role == Qt.ItemDataRole.DisplayRole:
-            values = [
-                m.name,
-                human_size(m.total_size),
-                f"{entry.progress * 100:.1f}%",
-                f"{entry.layers_ready}/{len(m.layers)}",
-                human_speed(entry.dl_speed),
-                human_speed(entry.ul_speed),
-                f"{entry.seeds}/{entry.peers}",
-                human_time(entry.eta),
-                str(entry.priority),
-                i18n.t(f"modelstatus.{entry.status.name.lower()}"),
-                entry.health,
-                m.infohash[:12],
-                m.license,
-            ]
+            try:
+                values = [
+                    m.name,
+                    human_size(m.total_size),
+                    f"{entry.progress * 100:.1f}%",
+                    f"{entry.layers_ready}/{len(m.layers)}",
+                    human_speed(entry.dl_speed),
+                    human_speed(entry.ul_speed),
+                    f"{entry.seeds}/{entry.peers}",
+                    human_time(entry.eta),
+                    str(entry.priority),
+                    i18n.t(f"modelstatus.{entry.status.name.lower()}"),
+                    entry.health,
+                    m.infohash[:12],
+                    m.license,
+                ]
+            except Exception:
+                # ERR-10: исключение из data() не должно лететь в C++-рендер.
+                return None
             return values[index.column()] if index.column() < len(values) else None
         if role == Qt.ItemDataRole.ToolTipRole and index.column() == 8:
             return i18n.t("tor.priority_tip")
@@ -208,16 +212,20 @@ class TorrentFilterProxy(QSortFilterProxyModel):
         return entry_matches_filter(entry, self._text, self._status)
 
     def lessThan(self, left: QModelIndex, right: QModelIndex) -> bool:  # noqa: N802 - Qt API
-        column = left.column()
-        # Индексы proxy мапятся в source через mapToSource.
-        left_source = self.mapToSource(left)
-        right_source = self.mapToSource(right)
-        source_model = self.sourceModel()
-        left_entry = source_model.entry_at(left_source.row())  # type: ignore[attr-defined]
-        right_entry = source_model.entry_at(right_source.row())  # type: ignore[attr-defined]
-        if left_entry is None or right_entry is None:
-            return super().lessThan(left, right)
-        return torrent_sort_key(left_entry, column) < torrent_sort_key(right_entry, column)
+        try:
+            column = left.column()
+            # Индексы proxy мапятся в source через mapToSource.
+            left_source = self.mapToSource(left)
+            right_source = self.mapToSource(right)
+            source_model = self.sourceModel()
+            left_entry = source_model.entry_at(left_source.row())  # type: ignore[attr-defined]
+            right_entry = source_model.entry_at(right_source.row())  # type: ignore[attr-defined]
+            if left_entry is None or right_entry is None:
+                return super().lessThan(left, right)
+            return torrent_sort_key(left_entry, column) < torrent_sort_key(right_entry, column)
+        except Exception:
+            # ERR-10: исключение из lessThan в C++-сортировке недопустимо.
+            return False
 
 
 class TorrentsView(QWidget):
@@ -348,6 +356,8 @@ class TorrentsView(QWidget):
         layout.addWidget(filter_widget)
         layout.addWidget(splitter)
         self._selected: str | None = None
+        self._details_id: str | None = None
+        self._refresh_count = 0
         self.refresh()
 
     @property
@@ -369,8 +379,15 @@ class TorrentsView(QWidget):
         if entry:
             # «Оркестратор» и «Чат» смотрят на выбранный релиз, а не на случайный.
             self.service.set_selected_release(entry.id)
-            plan = build_plan(entry, self.service.peers_for(entry), self.service.settings)
-            self.details.update(entry, plan)
+            # ERR-10: тяжёлое перестроение деталей — по смене выбора или раз
+            # в 5 тиков (~1 с), а не на каждом 200-мс тике: полные заливки
+            # таблиц на каждом тике гонялись с рендером и приводили к
+            # нативному краху Qt6Core при кликах по вкладкам.
+            self._refresh_count += 1
+            if entry.id != self._details_id or self._refresh_count % 5 == 0:
+                self._details_id = entry.id
+                plan = build_plan(entry, self.service.peers_for(entry), self.service.settings)
+                self.details.update(entry, plan)
         self._notify_ready_transitions()
 
     def _notify_ready_transitions(self) -> None:
@@ -393,13 +410,11 @@ class TorrentsView(QWidget):
             self._ready_seen.add(item.id)
             self._selected = item.id
             self.service.set_selected_release(item.id)
-            answer = QMessageBox.question(
-                self,
+            # ERR-10: модальный вопрос из таймера запрещён — только тост.
+            self._notify_success(
                 i18n.t("tor.model_ready_title"),
-                i18n.t("tor.release_ready_question", name=item.manifest.name),
+                i18n.t("tor.model_ready_text", name=item.manifest.name),
             )
-            if answer == QMessageBox.StandardButton.Yes:
-                self.open_chat_requested.emit(item.id)
             break
         self._ready_seen.update(ready_now)
 
@@ -526,15 +541,12 @@ class TorrentsView(QWidget):
     def _select_and_offer_chat(self, entry) -> None:
         self._selected = entry.id
         self.details.set_entry(entry)
-        # После полной проверки/публикации предлагаем открыть чат.
+        # После полной проверки/публикации сообщаем тостом (ERR-10: без модалки).
         if entry.progress >= 1.0 and entry.verification and entry.verification.ok:
-            answer = QMessageBox.question(
-                self,
+            self._notify_success(
                 i18n.t("tor.model_ready_title"),
-                i18n.t("tor.model_ready_question"),
+                i18n.t("tor.model_ready_text", name=entry.manifest.name),
             )
-            if answer == QMessageBox.StandardButton.Yes:
-                self.open_chat_requested.emit(entry.id)
 
     def import_from_url(self) -> None:
         dialog = ImportModelUrlDialog(self.service, self)

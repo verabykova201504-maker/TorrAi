@@ -126,14 +126,18 @@ class ToastHost(QWidget):
         self.show()
         self.raise_()
         if timeout_ms and timeout_ms > 0:
-            QTimer.singleShot(timeout_ms, lambda: self._dismiss(frame))
+            # ERR-10: контекст=self — таймер не сработает по уничтоженному хосту.
+            QTimer.singleShot(timeout_ms, self, lambda: self._dismiss(frame))
         return frame
 
     def _dismiss(self, frame: QFrame) -> None:
         if frame in self._toasts:
             self._toasts.remove(frame)
-        self._layout.removeWidget(frame)
-        frame.deleteLater()
+        try:
+            self._layout.removeWidget(frame)
+            frame.deleteLater()
+        except RuntimeError:
+            pass  # ERR-10: C++-объект уже удалён — не падаем в Qt.
         if not self._toasts:
             self.hide()
 

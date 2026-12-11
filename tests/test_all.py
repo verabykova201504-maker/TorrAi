@@ -8895,6 +8895,13 @@ class ToastLogTests(unittest.TestCase):
 class TorrentFilterTests(unittest.TestCase):
     """UI-03: поиск/фильтр по статусу и числовые ключи сортировки таблицы."""
 
+    @classmethod
+    def setUpClass(cls) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+
+        cls._app = QApplication.instance() or QApplication([])
+
     @staticmethod
     def _entry(name: str, status, **kwargs):
         from types import SimpleNamespace
@@ -8939,6 +8946,111 @@ class TorrentFilterTests(unittest.TestCase):
         self.assertLess(torrent_sort_key(small, 1), torrent_sort_key(big, 1))
         self.assertGreater(torrent_sort_key(small, 4), torrent_sort_key(big, 4))
         self.assertLess(torrent_sort_key(big, 0), torrent_sort_key(small, 0))
+
+    def test_less_than_and_data_never_raise_into_qt(self) -> None:
+        """ERR-10: битые записи не бросают исключения в C++ сортировку/рендер."""
+        from types import SimpleNamespace
+
+        from torr_ai.core.models import ModelStatus
+        from torr_ai.ui.torrents_view import TorrentFilterProxy, TorrentTableModel
+
+        def bad(name: str):
+            return SimpleNamespace(
+                id=f"bad/{name}",
+                manifest=SimpleNamespace(name=name),  # нет total_size/license/infohash
+                status=ModelStatus.READY,
+                progress=0.0,
+                layers_ready=0,
+                dl_speed=0.0,
+                ul_speed=0.0,
+                seeds=0,
+                peers=0,
+                eta=-1,
+                priority=5,
+                health="",
+            )
+
+        model = TorrentTableModel(lambda: [bad("a"), bad("b")], None)
+        proxy = TorrentFilterProxy()
+        proxy.setSourceModel(model)
+        left = proxy.mapFromSource(model.index(0, 1))
+        right = proxy.mapFromSource(model.index(1, 1))
+        self.assertIsInstance(proxy.lessThan(left, right), bool)
+        self.assertIsNone(model.data(model.index(0, 1)))
+
+    def test_refresh_throttles_details_update(self) -> None:
+        """ERR-10: тяжёлый update деталей — по смене выбора или раз в 5 тиков."""
+        from torr_ai.ui.torrents_view import TorrentsView
+
+        with tempfile.TemporaryDirectory() as tmp:
+            service = UrlImportTests._service(tmp)
+            try:
+                first = service.add_torrent(small_manifest(service.signer))
+                second_manifest = small_manifest(service.signer)
+                second_manifest.release_id = "test/model-q4-second"
+                second = service.add_torrent(second_manifest)
+                view = TorrentsView(service)
+                calls: list[str] = []
+                original = view.details.update
+
+                def counting(entry, plan=None):
+                    calls.append(entry.id if entry else None)
+                    return original(entry, plan)
+
+                view.details.update = counting
+                view._selected = first.id
+                view._details_id = first.id
+                view._refresh_count = 0
+                calls.clear()
+                for _ in range(4):
+                    view.refresh()
+                self.assertEqual(calls, [])
+                view.refresh()
+                self.assertEqual(calls, [first.id])
+                calls.clear()
+                view._selected = second.id
+                view.refresh()
+                self.assertEqual(calls, [second.id])
+                view.close()
+            finally:
+                service.store.close()
+
+    def test_ready_transition_uses_toast_not_modal(self) -> None:
+        """ERR-10: готовность модели из таймера не открывает модальный диалог."""
+        from PySide6.QtWidgets import QMessageBox
+
+        from torr_ai.ui.torrents_view import TorrentsView
+
+        with tempfile.TemporaryDirectory() as tmp:
+            service = UrlImportTests._service(tmp)
+            try:
+                entry = service.add_torrent(small_manifest(service.signer))
+                entry.progress = 0.5
+                entry.verification = VerificationVerdict("Unverified", "", False, False)
+                view = TorrentsView(service)
+                view.refresh()  # засевает _ready_seen без готовых
+                questions: list = []
+                infos: list = []
+                orig_question = QMessageBox.question
+                orig_info = QMessageBox.information
+                QMessageBox.question = staticmethod(
+                    lambda *a, **k: questions.append(a) or QMessageBox.StandardButton.No
+                )
+                QMessageBox.information = staticmethod(
+                    lambda *a, **k: infos.append(a) or QMessageBox.StandardButton.Ok
+                )
+                try:
+                    entry.progress = 1.0
+                    entry.verification = VerificationVerdict("Verified", "s", True, True)
+                    view._notify_ready_transitions()
+                finally:
+                    QMessageBox.question = orig_question
+                    QMessageBox.information = orig_info
+                self.assertEqual(questions, [])
+                self.assertIn(entry.id, view._ready_notified)
+                view.close()
+            finally:
+                service.store.close()
 
 
 class SettingsExchangeTests(unittest.TestCase):

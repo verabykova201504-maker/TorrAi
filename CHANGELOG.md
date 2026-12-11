@@ -12,6 +12,19 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ## [Unreleased]
 
+### Fixed
+
+- Native Qt6Core crash when selecting a model / clicking detail tabs
+  (ERR-10, confirmed in the Windows event log as access violation
+  0xc0000005 in Qt6Core.dll and reproduced locally): the 200 ms UI timer
+  fully rebuilt every details table on each tick, opened a modal
+  confirmation from the timer when a model became ready, and let Python
+  exceptions escape into the C++ sort. Details updates are now throttled
+  (selection change or every 5th tick), readiness is announced with a
+  toast instead of a modal, `lessThan`/`data` never raise into Qt, table
+  fills run with updates disabled, and the toast auto-dismiss timer is
+  bound to the host's lifetime.
+
 ### Added
 
 - LAN-IP node RPC coverage (TEST-13): `LayerNodeTests` now probes and
