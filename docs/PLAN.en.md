@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 2.02 · 2026-12-11
+**Plan version:** 2.03 · 2026-12-11
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -631,5 +631,6 @@ file and a URL on a real model.
 | 2.00 | 2026-12-11 | ERR-08 ✅: dead dlg.refresh/set.min_suffix localization keys removed; tests guard the dictionary against dead keys |
 | 2.01 | 2026-12-11 | ERR-09 ✅: dead ChatParams.context_policy field removed; _normalize_params filters unknown keys from older session JSON |
 | 2.02 | 2026-12-11 | ERR-10 ✅: Qt6Core crash on model/tab clicks — throttled details updates, toast instead of a timer modal, lessThan/data hardening, updates-off table fills, toast timer context |
+| 2.03 | 2026-12-11 | Release 0.4.2: `tools/release.py patch` (ERR-06…ERR-10, TEST-13), tag `v0.4.2`, installer rebuilt and install-launch-uninstall verified (title "TorrAi 0.4.2") |
 | 1.82 | 2026-12-10 | TEST-10 ✅: sparse piece proven for SmolLM2-360M and Qwen2.5-1.5B (cross-process, text matched local) |
 | 1.83 | 2026-12-10 | TEST-11 ✅: space limit works for local files too (sparse); wizard/URL workers pass `allow_partial` |

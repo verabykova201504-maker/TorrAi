@@ -12,6 +12,8 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-11
+
 ### Fixed
 
 - Native Qt6Core crash when selecting a model / clicking detail tabs
