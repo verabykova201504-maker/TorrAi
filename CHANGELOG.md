@@ -22,6 +22,11 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Fixed
 
+- Dead `ChatParams.context_policy` removed, old sessions still load
+  (ERR-09): the field was read nowhere. `StateStore._normalize_params`
+  now filters unknown keys from older session JSON before
+  `ChatParams(**raw)`, instead of raising TypeError and breaking session
+  listing (same fragility class as ERR-07).
 - Dead localization keys removed (ERR-08): an audit of all 729 RU/EN keys
   found `dlg.refresh` and `set.min_suffix` referenced nowhere (the other
   seemingly unused keys are dynamic constructions). Removed from both

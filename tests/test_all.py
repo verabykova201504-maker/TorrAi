@@ -9310,6 +9310,39 @@ class SettingsStoreLoadTests(unittest.TestCase):
             self.assertNotIn(dead, names)
 
 
+class DeadChatParamsTests(unittest.TestCase):
+    """ERR-09: мёртвое поле context_policy удалено, старые сессии грузятся."""
+
+    def test_old_session_params_with_removed_field_loads(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = StateStore(Path(tmp) / "state.sqlite3")
+            try:
+                session = store.create_session("t", "rel", ChatParams(temperature=0.42))
+                raw = json.loads(
+                    store.conn.execute(
+                        "SELECT params FROM sessions WHERE id=?", (session.id,)
+                    ).fetchone()[0]
+                )
+                raw["context_policy"] = "скользящее окно"
+                raw["unknown_removed_field"] = 123
+                store.conn.execute(
+                    "UPDATE sessions SET params=? WHERE id=?",
+                    (json.dumps(raw), session.id),
+                )
+                store.conn.commit()
+                loaded = store.list_sessions()
+                self.assertEqual(len(loaded), 1)
+                self.assertAlmostEqual(loaded[0].params.temperature, 0.42)
+            finally:
+                store.close()
+
+    def test_context_policy_field_removed(self) -> None:
+        import dataclasses
+
+        names = {f.name for f in dataclasses.fields(ChatParams)}
+        self.assertNotIn("context_policy", names)
+
+
 class TrustExportImportTests(unittest.TestCase):
     """TRUST-02: подписанный экспорт/импорт кредитов и репутации."""
 

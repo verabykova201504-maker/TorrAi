@@ -344,7 +344,6 @@ class ChatParams:
     repetition_penalty: float = 1.0  # DIST-03: 1.0 = выключен
     stop: tuple[str, ...] = ()  # DIST-03: stop-строки генерации
     local_only: bool = False
-    context_policy: str = "скользящее окно"
     priority: int = 5  # 0 = низший, 9 = высший приоритет в очереди генерации
 
     # Авто-режимы: когда True, приложение использует рекомендуемое значение.

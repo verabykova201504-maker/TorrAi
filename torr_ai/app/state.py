@@ -4,6 +4,7 @@ import json
 import sqlite3
 import time
 import uuid
+from dataclasses import fields as dataclass_fields
 from pathlib import Path
 
 from ..core.models import ChatMessage, ChatParams, ChatSession, GenerationStats, Manifest, TorrentEntry
@@ -121,7 +122,10 @@ class StateStore:
                         raw[auto_key] = abs(float(value) - float(default)) < 1e-6
                     except (TypeError, ValueError):
                         raw[auto_key] = True
-        return raw
+        # ERR-09: ключи удалённых полей в старом JSON не должны ронять
+        # ChatParams(**raw) — фильтруем до актуальных полей (как ERR-07).
+        allowed = {field.name for field in dataclass_fields(ChatParams)}
+        return {key: value for key, value in raw.items() if key in allowed}
 
     def list_sessions(self) -> list[ChatSession]:
         rows = self.conn.execute("SELECT * FROM sessions ORDER BY created_at DESC").fetchall()
