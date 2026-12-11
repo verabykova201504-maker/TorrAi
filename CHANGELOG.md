@@ -42,6 +42,11 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Model-switching stress in UI smoke (TEST-14): the smoke scenario now
+  adds a second demo entry and cycles table selection between models plus
+  the details Peers tab 12 times with the main-window timer running —
+  the ERR-11 crash regression (previously this hung offscreen and crashed
+  natively on the windowed backend).
 - LAN-IP node RPC coverage (TEST-13): `LayerNodeTests` now probes and
   fetches a layer over the host's non-loopback IPv4 address — the closest
   single-host approximation of two physical machines. The pinned-certificate

@@ -124,6 +124,21 @@ def main() -> int:
     assert window.torrents.status_combo.currentData() == "READY"
     window.torrents.status_combo.setCurrentIndex(0)
     app.processEvents()
+    # ERR-11/TEST-14: стресс переключения моделей при живом таймере окна.
+    second = service.catalog.sample_manifest("hf/demo/smoke-second")
+    service.add_torrent(second)
+    app.processEvents()
+    assert window.torrents.proxy.rowCount() >= 2, window.torrents.proxy.rowCount()
+    _details_tabs = window.torrents.details.tabs
+    _peers_tab = _details_tabs.indexOf(window.torrents.details.peers)
+    for _cycle in range(12):
+        window.torrents.table.selectRow(_cycle % 2)
+        app.processEvents()
+        assert window.torrents._selected is not None
+        _details_tabs.setCurrentIndex(_peers_tab)
+        app.processEvents()
+    window.torrents.table.selectRow(0)
+    app.processEvents()
     # UI-07: фильтр оркестратора прячет строки таблиц.
     window.orchestrator.filter_edit.setText("zzz-no-match")
     app.processEvents()
