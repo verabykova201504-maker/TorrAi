@@ -550,7 +550,11 @@ class ApplicationService:
             try:
                 if self._has_partial_local_files(entry.manifest, entry.path):
                     entry.verification = VerificationVerdict(
-                        False, ["частичная загрузка: ожидается докачка"], []
+                        label="Unverified",
+                        signer="",
+                        integrity=False,
+                        origin=False,
+                        reasons=["частичная загрузка: ожидается докачка"],
                     )
                     verified = self._sync_partial_pieces(entry)
                     entry.status = ModelStatus.PARTIAL
@@ -586,7 +590,13 @@ class ApplicationService:
                 self.bus.publish("torrents", self.entries)
                 self.log(f"Проверка завершена: {entry.manifest.name} ({entry.status.value})")
             except Exception as exc:
-                entry.verification = VerificationVerdict(False, [str(exc)], [])
+                entry.verification = VerificationVerdict(
+                    label="Unverified",
+                    signer="",
+                    integrity=False,
+                    origin=False,
+                    reasons=[str(exc)],
+                )
                 entry.status = ModelStatus.UNVERIFIED
                 entry.last_error = str(exc)
                 self.store.save_torrent(entry)
@@ -628,12 +638,20 @@ class ApplicationService:
         if defer_verify:
             if partial_local:
                 verdict = VerificationVerdict(
-                    False, ["частичная загрузка: ожидается докачка"], []
+                    label="Unverified",
+                    signer="",
+                    integrity=False,
+                    origin=False,
+                    reasons=["частичная загрузка: ожидается докачка"],
                 )
                 status = ModelStatus.PARTIAL
             else:
                 verdict = VerificationVerdict(
-                    False, ["проверка отложена до завершения запуска"], []
+                    label="Unverified",
+                    signer="",
+                    integrity=False,
+                    origin=False,
+                    reasons=["проверка отложена до завершения запуска"],
                 )
                 status = ModelStatus.CHECKING
             self._verify_queue.append(manifest.release_id)
@@ -854,7 +872,13 @@ class ApplicationService:
         entry.downloaded = min(kept, total)
         entry.progress = entry.downloaded / max(total, 1)
         if partial:
-            entry.verification = VerificationVerdict(False, ["частичная загрузка: ожидается докачка от других сидов"], [])
+            entry.verification = VerificationVerdict(
+                label="Unverified",
+                signer="",
+                integrity=False,
+                origin=False,
+                reasons=["частичная загрузка: ожидается докачка от других сидов"],
+            )
             entry.status = ModelStatus.PARTIAL
             entry.last_error = (
                 f"Загружена только выделенная часть: {kept / 1024**3:.2f} ГБ из {total / 1024**3:.2f} ГБ. "

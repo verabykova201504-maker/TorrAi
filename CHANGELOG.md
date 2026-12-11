@@ -12,8 +12,17 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-11
+
 ### Fixed
 
+- Frozen build startup crash (ERR-12, caught by install verification):
+  deferred verification verdicts were built positionally as
+  `VerificationVerdict(False, ["reason"], [])`, putting a list into
+  `integrity` so `ok` returned a list; the chat then crashed on
+  `QWidget.setEnabled(list)` at startup in the PyInstaller build.
+  `VerificationVerdict.ok` is now always bool, deferred verdicts are
+  keyword-built, and chat availability is coerced to bool in every mode.
 - Crash when switching between downloaded models (ERR-11, follow-up to
   ERR-10, same Qt6Core access violation reproduced on a real window with
   real data): bisection fingered `TorrentTableModel.refresh()` emitting a

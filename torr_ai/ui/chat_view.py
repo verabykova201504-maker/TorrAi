@@ -658,7 +658,7 @@ class ChatView(QWidget):
             and selected.verification.ok
         )
         if mode in ("demo", "distributed"):
-            enabled = ready
+            enabled = bool(ready)
             if selected is None:
                 reason = i18n.t("chat.avail_no_model")
             elif selected.progress < 0.999 or selected.status == ModelStatus.PARTIAL:
@@ -678,7 +678,10 @@ class ChatView(QWidget):
             else:
                 reason = ""
         elif mode == "llama-server":
-            enabled = bool(getattr(settings, "llama_server_path", "")) or self.service.gateway.runtime.active
+            enabled = bool(
+                bool(getattr(settings, "llama_server_path", ""))
+                or self.service.gateway.runtime.active
+            )
             reason = i18n.t("chat.avail_llama")
         else:
             enabled = bool(settings.inference_base_url and settings.inference_model)

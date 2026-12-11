@@ -9486,6 +9486,27 @@ class DeadChatParamsTests(unittest.TestCase):
         self.assertNotIn("context_policy", names)
 
 
+class VerdictBoolTests(unittest.TestCase):
+    """ERR-12: VerificationVerdict.ok всегда bool, даже на легаси-конструкциях."""
+
+    def test_ok_is_strict_bool_on_legacy_construction(self) -> None:
+        legacy = VerificationVerdict(False, ["причина"], [])
+        self.assertIs(legacy.ok, False)
+        good = VerificationVerdict("Verified", "s", True, True)
+        self.assertIs(good.ok, True)
+
+    def test_deferred_verdict_from_add_torrent_ok_is_bool(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            service = UrlImportTests._service(tmp)
+            try:
+                entry = service.add_torrent(
+                    small_manifest(service.signer), defer_verify=True
+                )
+                self.assertIs(entry.verification.ok, False)
+            finally:
+                service.store.close()
+
+
 class TrustExportImportTests(unittest.TestCase):
     """TRUST-02: подписанный экспорт/импорт кредитов и репутации."""
 

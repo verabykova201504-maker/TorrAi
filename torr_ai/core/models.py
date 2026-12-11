@@ -276,7 +276,9 @@ class VerificationVerdict:
 
     @property
     def ok(self) -> bool:
-        return self.integrity and self.origin
+        # ERR-12: строго bool — легаси-конструкции могли положить не-bool
+        # в integrity/origin, и выражение возвращало сам операнд (список).
+        return bool(self.integrity and self.origin)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
