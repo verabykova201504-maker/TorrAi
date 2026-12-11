@@ -52,6 +52,7 @@ class TorrentTableModel(QAbstractTableModel):
         super().__init__()
         self.entries_provider = entries_provider
         self.priority_setter = priority_setter
+        self._signature: tuple[str, ...] | None = None
 
     def rowCount(self, parent=QModelIndex()) -> int:
         return 0 if parent.isValid() else len(self.entries_provider())
@@ -141,7 +142,21 @@ class TorrentTableModel(QAbstractTableModel):
         return None
 
     def refresh(self) -> None:
-        self.layoutChanged.emit()
+        # ERR-11: голый layoutChanged каждые 200 мс из таймера при сменах
+        # выделения приводил к нативному AV в Qt6Core. Корректные пути:
+        # изменился состав/порядок строк — reset модели, те же строки —
+        # dataChanged по диапазону (перерисовка значений без layout-смены).
+        entries = self.entries_provider()
+        signature = tuple(entry.id for entry in entries)
+        if signature != self._signature:
+            self.beginResetModel()
+            self._signature = signature
+            self.endResetModel()
+            return
+        if entries:
+            top = self.index(0, 0)
+            bottom = self.index(len(entries) - 1, len(COLUMNS) - 1)
+            self.dataChanged.emit(top, bottom)
 
 
 def entry_matches_filter(entry: TorrentEntry, text: str = "", status_name: str | None = None) -> bool:

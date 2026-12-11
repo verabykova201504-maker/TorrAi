@@ -12,6 +12,19 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ## [Unreleased]
 
+### Fixed
+
+- Crash when switching between downloaded models (ERR-11, follow-up to
+  ERR-10, same Qt6Core access violation reproduced on a real window with
+  real data): bisection fingered `TorrentTableModel.refresh()` emitting a
+  bare `layoutChanged` every 200 ms from the UI timer — combined with
+  selection switching in the table this crashed natively in Qt6Core.
+  Refresh now uses the sanctioned paths: `beginResetModel/endResetModel`
+  when the row set/order changes (entry-id signature), ranged
+  `dataChanged` when only values change. Empirically: crashed on the
+  first switch before the fix; 3/3 runs of 30 model switches survived
+  after it.
+
 ## [0.4.2] - 2026-12-11
 
 ### Fixed

@@ -8978,6 +8978,37 @@ class TorrentFilterTests(unittest.TestCase):
         self.assertIsInstance(proxy.lessThan(left, right), bool)
         self.assertIsNone(model.data(model.index(0, 1)))
 
+    def test_model_refresh_signals(self) -> None:
+        """ERR-11: refresh без голого layoutChanged — dataChanged/reset по сигнатуре."""
+        from torr_ai.core.models import ModelStatus
+        from torr_ai.ui.torrents_view import TorrentTableModel
+
+        entries = [
+            self._entry("alpha", ModelStatus.READY),
+            self._entry("beta", ModelStatus.PARTIAL),
+        ]
+        model = TorrentTableModel(lambda: entries, None)
+        changed: list[int] = []
+        laid_out: list[int] = []
+        model.dataChanged.connect(lambda *a: changed.append(1))
+        model.layoutChanged.connect(lambda *a: laid_out.append(1))
+
+        model.refresh()  # первая сигнатура — reset
+        self.assertEqual(model.rowCount(), 2)
+        self.assertEqual(changed, [])
+        self.assertEqual(laid_out, [])
+
+        entries[0].progress = 0.9
+        model.refresh()  # тот же состав — только dataChanged
+        self.assertEqual(len(changed), 1)
+        self.assertEqual(laid_out, [])
+
+        entries.reverse()
+        model.refresh()  # новый порядок — reset, не dataChanged
+        self.assertEqual(len(changed), 1)
+        self.assertEqual(laid_out, [])
+        self.assertEqual(model.entry_at(0).id, entries[0].id)
+
     def test_refresh_throttles_details_update(self) -> None:
         """ERR-10: тяжёлый update деталей — по смене выбора или раз в 5 тиков."""
         from torr_ai.ui.torrents_view import TorrentsView
