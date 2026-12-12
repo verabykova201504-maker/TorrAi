@@ -140,6 +140,27 @@ def main() -> int:
         app.processEvents()
     window.torrents.table.selectRow(0)
     app.processEvents()
+    # TEST-15: настоящие клики мыши по строкам и вкладке «Пиры» (путь пользователя).
+    from PySide6.QtCore import Qt as _QtClick
+    from PySide6.QtTest import QTest as _QTest
+
+    for _cycle in range(6):
+        _row = _cycle % 2
+        _idx = window.torrents.table.model().index(_row, 0)
+        _rect = window.torrents.table.visualRect(_idx)
+        assert _rect.isValid() and not _rect.isEmpty(), (_row, _rect)
+        _QTest.mouseClick(
+            window.torrents.table.viewport(),
+            _QtClick.MouseButton.LeftButton,
+            pos=_rect.center(),
+        )
+        app.processEvents()
+        assert window.torrents._selected is not None
+        _bar = _details_tabs.tabBar()
+        _trect = _bar.tabRect(_peers_tab)
+        assert _trect.isValid() and not _trect.isEmpty(), _trect
+        _QTest.mouseClick(_bar, _QtClick.MouseButton.LeftButton, pos=_trect.center())
+        app.processEvents()
     # UI-07: фильтр оркестратора прячет строки таблиц.
     window.orchestrator.filter_edit.setText("zzz-no-match")
     app.processEvents()
