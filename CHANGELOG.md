@@ -51,6 +51,11 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Windows portable build in CI (OPS-14): a dedicated `portable-windows`
+  job builds the PyInstaller onedir on `windows-latest`, smoke-launches
+  `TorrAi.exe` offscreen (must still be alive after 25 s — catches
+  frozen-startup crashes of the ERR-12 class) and publishes
+  `TorrAi-windows-x64.zip` as a workflow artifact.
 - Model-switching stress in UI smoke (TEST-14): the smoke scenario now
   adds a second demo entry and cycles table selection between models plus
   the details Peers tab 12 times with the main-window timer running —

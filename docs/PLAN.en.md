@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 2.07 · 2026-12-11
+**Plan version:** 2.08 · 2026-12-12
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -267,7 +267,7 @@ the updated KV. The demo imitation stays only in `demo` and is never disguised a
 | OPS-11 | P2 | ✅ Process simulation also on the Linux job: dropped the `if: Windows` guard from the `Process simulation` step (the script has no platform-specific APIs: threads, localhost HTTP, simulated backend); criterion met — run `d1881f1`: the step is `completed/success` on both `ubuntu-latest` and `windows-latest` (jobs API) | `.github/workflows/ci.yml`, `tests/simulate_process.py` |
 | OPS-12 | P2 | ✅ Linux portable build in CI: a dedicated `portable-linux` job builds the PyInstaller onedir on `ubuntu-latest`, smoke-launches the binary (offscreen, still alive after 25 s) and publishes `TorrAi-linux-x64.tar.gz` as an artifact; spec: Windows-only icon, UPX only when the binary exists. Criterion met — run `eef6aa3`: the `portable-linux` job is `success` on `ubuntu-latest` (jobs API); the Windows build still works locally | `.github/workflows/ci.yml`, `tools/build_portable.spec` |
 | OPS-13 | P2 | ✅ macOS portable build in CI: a `portable-macos` job on `macos-latest` builds the PyInstaller onedir, smoke-launches the binary (offscreen, alive after 20 s) and publishes `TorrAi-macos-arm64.tar.gz` as an artifact (`.app` bundle or onedir folder — whichever lands in `dist/`). Criterion met — run `d7bd87c`: the `portable-macos` job is `success` (jobs API) | `.github/workflows/ci.yml`, `tools/build_portable.spec` |
-| OPS-14 | P2 | Windows portable build in CI: a `portable-windows` job on `windows-latest` builds the PyInstaller onedir from the same spec, smoke-launches `TorrAi.exe` (offscreen, alive after 25 s — catches frozen-startup crashes of the ERR-12 class) and publishes `TorrAi-windows-x64.zip` as an artifact | `.github/workflows/ci.yml`, `tools/build_portable.spec` |
+| OPS-14 | P2 | ✅ Windows portable build in CI: a `portable-windows` job on `windows-latest` builds the PyInstaller onedir from the same spec, smoke-launches `TorrAi.exe` (offscreen, alive after 25 s — catches frozen-startup crashes of the ERR-12 class) and publishes `TorrAi-windows-x64.zip` as an artifact. Criterion met — run `ac87840`: the `portable-windows` job is `success` (jobs API) | `.github/workflows/ci.yml`, `tools/build_portable.spec` |
 | PERF-01 | P2 | ✅ Dequantized-tensor cache in `GgufFile.tensor()`: LRU capped at 256M float32 elements (≈1 GB worst case; a smaller cap is useless — cyclic per-layer access yields a zero LRU hit rate). Result on SmolLM2-135M: 24.9 s → 4.3 s for prefill+4 tokens (×5.8), identical tokens ("Paris. Paris is"); kernel tests green | `inference/gguf.py`, `tests/` |
 | PERF-02 | P2 | ✅ Distributed benchmark mode: `tools/benchmark.py --model --distributed --remote-start/--remote-count` measures generation with an RPC block range on a real model (productizing the DIST-12 manual check via `benchmark_distributed_forward`). SmolLM2, 15 remote blocks: 7.9 s, text "Paris. Paris is", zero errors; fixture unit test (`remote_layers=[1]`, identical text) green | `tools/benchmark.py`, `tests/` |
 | PERF-03 | P2 | ✅ Parse the GGUF header once: metadata/tensor-index cache keyed by (path, mtime_ns, size) in `GgufFile` (tokenizer+kernel+benchmark no longer re-parse ~100k elements 2–3 times) and bulk numeric-array reads in `cache._read_value`. Measured: a repeat in-process call 4.80 → 4.09 s; the CLI run is within ±0.5 s noise (4.19 vs 4.27 before, identical tokens) — the win is deterministic in parse count (3 → 1 per process), not wall-clock; header/tokenizer/cache tests green | `inference/gguf.py`, `storage/cache.py`, `tests/` |
@@ -640,5 +640,6 @@ file and a URL on a real model.
 | 2.05 | 2026-12-11 | TEST-14 ✅: UI smoke stress-switches models and the Peers tab with the timer running (ERR-11 regression) |
 | 2.06 | 2026-12-11 | ERR-12 ✅: VerificationVerdict.ok is always bool; deferred verdicts are keyword-built; chat no longer crashes on setEnabled in the frozen build |
 | 2.07 | 2026-12-11 | Release 0.4.3: `tools/release.py patch` (ERR-11, ERR-12, TEST-14), tag `v0.4.3`, installer rebuilt and install-launch-uninstall verified (title "TorrAi 0.4.3") |
+| 2.08 | 2026-12-12 | OPS-14 ✅: Windows portable build as a dedicated CI job (artifact + smoke launch of the frozen exe) |
 | 1.82 | 2026-12-10 | TEST-10 ✅: sparse piece proven for SmolLM2-360M and Qwen2.5-1.5B (cross-process, text matched local) |
 | 1.83 | 2026-12-10 | TEST-11 ✅: space limit works for local files too (sparse); wizard/URL workers pass `allow_partial` |
