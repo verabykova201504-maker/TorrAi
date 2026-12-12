@@ -51,6 +51,10 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Added
 
+- Mouse-click switching stress in UI smoke (TEST-15): real QTest clicks
+  on torrent table rows and the details Peers tab — the exact user path
+  behind the ERR-11 crash reports. Verified locally on real data with a
+  windowed soak (15 click cycles, timer on) and in CI on both OSes.
 - Windows portable build in CI (OPS-14): a dedicated `portable-windows`
   job builds the PyInstaller onedir on `windows-latest`, smoke-launches
   `TorrAi.exe` offscreen (must still be alive after 25 s — catches
