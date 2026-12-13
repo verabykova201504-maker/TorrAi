@@ -12,6 +12,19 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ## [Unreleased]
 
+### Fixed
+
+- Program fails to start after deleting all releases (ERR-13): the demo
+  bootstrap in `service.start()` called `add_torrent(demo)` unguarded, so
+  an R5 quota error killed startup before any window appeared. The cache
+  had also accumulated orphaned demo files (each "demo" click created a
+  new random-id release with its own 2.1 GB file; removing the entry
+  without files left the directory counting against the quota). The
+  bootstrap is now wrapped (startup continues without demo, error
+  logged), `add_demo` reuses an existing demo release, and startup logs
+  a warning listing unreferenced cache directories with their total
+  logical size.
+
 ## [0.4.3] - 2026-12-11
 
 ### Fixed

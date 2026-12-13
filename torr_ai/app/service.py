@@ -312,7 +312,13 @@ class ApplicationService:
         if not manifests:
             demo = self.catalog.sample_manifest()
             self.catalog.save([demo])
-            self.add_torrent(demo, initial_progress=self._initial_progress(demo))
+            try:
+                self.add_torrent(demo, initial_progress=self._initial_progress(demo))
+            except Exception as exc:
+                # ERR-13: необработанная ошибка bootstrap рушила весь старт
+                # (окно не открывалось) при превышенной квоте из-за
+                # осиротевших файлов кэша. Приложение стартует и без демо.
+                self.log(f"Не удалось добавить демо-релиз: {exc}")
         else:
             for manifest in manifests:
                 try:
@@ -328,6 +334,7 @@ class ApplicationService:
                     )
                 except Exception as exc:
                     self.log(f"Не удалось загрузить торрент {manifest.release_id}: {exc}")
+        self._warn_orphan_cache_dirs(manifests)
         if self._verify_queue:
             self._verify_thread = threading.Thread(
                 target=self._background_verify_loop,
@@ -688,8 +695,37 @@ class ApplicationService:
         return entry
 
     def add_demo(self) -> TorrentEntry:
+        # ERR-13: повторные клики «демо» плодили новые random-id релизы,
+        # каждый со своим файлом 2.1 ГБ в кэше; сироты съедали квоту.
+        for entry in self.entries:
+            if self._is_demo_manifest(entry.manifest):
+                return entry
         manifest = self.catalog.sample_manifest(f"hf/demo/{uuid.uuid4().hex[:8]}")
         return self.add_torrent(manifest, initial_progress=self._initial_progress(manifest))
+
+    def _warn_orphan_cache_dirs(self, manifests) -> None:
+        """ERR-13: каталоги кэша без записи в БД невидимы в UI, но учитываются квотой."""
+        try:
+            known = {Path(e.path).name for e in self.entries if e.path}
+            known.update(self.storage.release_dir(m.release_id).name for m in manifests)
+            cache = self.storage.model_cache
+            if not cache.exists():
+                return
+            orphans: list[tuple[str, int]] = []
+            for child in sorted(cache.glob("models--*")):
+                if child.is_dir() and child.name not in known:
+                    size = sum(p.stat().st_size for p in child.rglob("*") if p.is_file())
+                    orphans.append((child.name, size))
+            if orphans:
+                total_gb = sum(size for _, size in orphans) / 1024**3
+                names = ", ".join(name for name, _ in orphans[:4])
+                self.log(
+                    f"Кэш моделей: {len(orphans)} каталог(ов) без записей (~{total_gb:.1f} ГБ) "
+                    f"не видны в списке, но учитываются квотой: {names}. "
+                    "Удалите их вручную из папки моделей или повысьте квоту в настройках."
+                )
+        except Exception:
+            pass  # предупреждение не должно ломать старт
 
     @staticmethod
     def _sparse_extend(path, total: int) -> None:

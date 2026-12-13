@@ -9507,6 +9507,53 @@ class VerdictBoolTests(unittest.TestCase):
                 service.store.close()
 
 
+class StartupDemoTests(unittest.TestCase):
+    """ERR-13: старт не падает на demo-bootstrap; демо не множится; сироты кэша видны в логе."""
+
+    def test_startup_survives_demo_quota_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            service = UrlImportTests._service(tmp, quota_gb=0.0000001)
+            try:
+                service.start()  # раньше: RuntimeError R5 из demo-bootstrap
+                self.assertEqual(service.entries, [])
+            finally:
+                service.shutdown()
+                service.store.close()
+
+    def test_add_demo_reuses_existing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            service = UrlImportTests._service(tmp)
+            try:
+                first = service.add_demo()
+                second = service.add_demo()
+                self.assertEqual(first.id, second.id)
+                demos = [
+                    e
+                    for e in service.entries
+                    if ApplicationService._is_demo_manifest(e.manifest)
+                ]
+                self.assertEqual(len(demos), 1)
+            finally:
+                service.store.close()
+
+    def test_startup_warns_about_orphan_cache_dirs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            stray = Path(tmp) / "models" / "models--stray" / "snapshots"
+            stray.mkdir(parents=True)
+            (stray / "x.gguf").write_bytes(b"x" * 1024)
+            service = UrlImportTests._service(tmp)
+            try:
+                service.start()
+                rows = service.store.conn.execute(
+                    "SELECT payload FROM events WHERE topic = 'log'"
+                ).fetchall()
+                texts = [str(r[0]) for r in rows]
+                self.assertTrue(any("без записей" in t for t in texts), texts[-5:])
+            finally:
+                service.shutdown()
+                service.store.close()
+
+
 class TrustExportImportTests(unittest.TestCase):
     """TRUST-02: подписанный экспорт/импорт кредитов и репутации."""
 
