@@ -703,27 +703,75 @@ class ApplicationService:
         manifest = self.catalog.sample_manifest(f"hf/demo/{uuid.uuid4().hex[:8]}")
         return self.add_torrent(manifest, initial_progress=self._initial_progress(manifest))
 
-    def _warn_orphan_cache_dirs(self, manifests) -> None:
-        """ERR-13: каталоги кэша без записи в БД невидимы в UI, но учитываются квотой."""
+    def orphan_cache_dirs(self) -> list[tuple[Path, int]]:
+        """ERR-13: каталоги кэша без записи в БД невидимы в UI, но учитываются квотой.
+
+        ``entry.path`` указывает на ``.../models--<id>/snapshots``, поэтому в
+        известные каталоги идёт имя родителя (``models--<id>``), иначе живые
+        релизы ошибочно считались бы сиротами.
+        """
+        cache = self.storage.model_cache
+        if not cache.exists():
+            return []
+        known = {
+            self.storage.release_dir(e.manifest.release_id).parent.name
+            for e in self.entries
+        }
         try:
-            known = {Path(e.path).name for e in self.entries if e.path}
-            known.update(self.storage.release_dir(m.release_id).name for m in manifests)
-            cache = self.storage.model_cache
-            if not cache.exists():
+            known.update(
+                self.storage.release_dir(m.release_id).parent.name
+                for m in self.store.load_torrents()
+            )
+        except Exception:
+            pass
+        orphans: list[tuple[Path, int]] = []
+        for child in sorted(cache.glob("models--*")):
+            if not child.is_dir() or child.name in known:
+                continue
+            size = 0
+            for path in child.rglob("*"):
+                try:
+                    if path.is_file():
+                        size += path.stat().st_size
+                except OSError:
+                    continue
+            orphans.append((child, size))
+        return orphans
+
+    def cleanup_orphan_cache(self) -> tuple[int, int]:
+        """ERR-13: удалить каталоги кэша без записей; вернуть (каталогов, байт)."""
+        removed = 0
+        freed = 0
+        for path, size in self.orphan_cache_dirs():
+            try:
+                shutil.rmtree(path)
+            except OSError as exc:
+                self.log(f"Не удалось удалить каталог кэша {path.name}: {exc}")
+                continue
+            removed += 1
+            freed += size
+        if removed:
+            self.log(
+                f"Очистка кэша: удалено {removed} каталог(ов) без записей "
+                f"(~{freed / 1024**3:.1f} ГБ логического размера)"
+            )
+            self.bus.publish("torrents", self.entries)
+        return removed, freed
+
+    def _warn_orphan_cache_dirs(self, manifests=None) -> None:
+        """ERR-13: предупредить о каталогах кэша без записей (не ломает старт)."""
+        try:
+            orphans = self.orphan_cache_dirs()
+            if not orphans:
                 return
-            orphans: list[tuple[str, int]] = []
-            for child in sorted(cache.glob("models--*")):
-                if child.is_dir() and child.name not in known:
-                    size = sum(p.stat().st_size for p in child.rglob("*") if p.is_file())
-                    orphans.append((child.name, size))
-            if orphans:
-                total_gb = sum(size for _, size in orphans) / 1024**3
-                names = ", ".join(name for name, _ in orphans[:4])
-                self.log(
-                    f"Кэш моделей: {len(orphans)} каталог(ов) без записей (~{total_gb:.1f} ГБ) "
-                    f"не видны в списке, но учитываются квотой: {names}. "
-                    "Удалите их вручную из папки моделей или повысьте квоту в настройках."
-                )
+            total_gb = sum(size for _, size in orphans) / 1024**3
+            names = ", ".join(path.name for path, _ in orphans[:4])
+            self.log(
+                f"Кэш моделей: {len(orphans)} каталог(ов) без записей (~{total_gb:.1f} ГБ) "
+                f"не видны в списке, но учитываются квотой: {names}. "
+                "Удалите их кнопкой «Очистить кэш без записей» в настройках "
+                "(вкладка «Диск и очередь загрузок») или повысьте квоту."
+            )
         except Exception:
             pass  # предупреждение не должно ломать старт
 

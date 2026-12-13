@@ -311,6 +311,12 @@ class SettingsView(QWidget):
         self._row(form_disk, "set.per_release_limit", self.per_model_quota)
         form_disk.addRow("", self.download_queue)
         self._row(form_disk, "set.active_downloads", self.max_active_downloads)
+        # ERR-13: осиротевшие каталоги кэша не видны в списке, но считаются
+        # квотой; даём штатную очистку вместо ручного удаления папок.
+        self.btn_clean_orphans = QPushButton(i18n.t("set.clean_orphans"))
+        self.btn_clean_orphans.setToolTip(i18n.t("set.clean_orphans_hint"))
+        self.btn_clean_orphans.clicked.connect(self._clean_orphan_cache)
+        form_disk.addRow("", self.btn_clean_orphans)
         disk_hint = QLabel(i18n.t("set.disk_hint"))
         self._disk_hint = disk_hint
         disk_hint.setObjectName("hint")
@@ -636,6 +642,9 @@ class SettingsView(QWidget):
             self._btn_security.setToolTip(i18n.t("set.security_tip"))
         if hasattr(self, "_disk_hint"):
             self._disk_hint.setText(i18n.t("set.disk_hint"))
+        if hasattr(self, "btn_clean_orphans"):
+            self.btn_clean_orphans.setText(i18n.t("set.clean_orphans"))
+            self.btn_clean_orphans.setToolTip(i18n.t("set.clean_orphans_hint"))
         if hasattr(self, "_security_text"):
             self._security_text.setText(i18n.t("set.security_text"))
         if hasattr(self, "_btn_security_advanced"):
@@ -740,6 +749,33 @@ class SettingsView(QWidget):
         path = QFileDialog.getExistingDirectory(self, i18n.t("set.pick_dir"))
         if path:
             field.setText(path)
+
+    def _clean_orphan_cache(self) -> None:
+        """ERR-13: удалить каталоги кэша без записей в БД (они занимают квоту)."""
+        orphans = self.service.orphan_cache_dirs()
+        if not orphans:
+            QMessageBox.information(
+                self,
+                i18n.t("set.clean_orphans_title"),
+                i18n.t("set.clean_orphans_none"),
+            )
+            return
+        total = sum(size for _, size in orphans) / 1024**3
+        answer = QMessageBox.question(
+            self,
+            i18n.t("set.clean_orphans_title"),
+            i18n.t("set.clean_orphans_confirm", count=len(orphans), size=total),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        removed, freed = self.service.cleanup_orphan_cache()
+        QMessageBox.information(
+            self,
+            i18n.t("set.clean_orphans_title"),
+            i18n.t("set.clean_orphans_done", count=removed, size=freed / 1024**3),
+        )
 
     def export_settings(self) -> None:
         """UI-06: экспорт настроек в JSON без секретов."""

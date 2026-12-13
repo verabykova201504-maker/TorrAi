@@ -208,7 +208,9 @@ open chat.
 
 - **Disk (R5):** advanced settings let you choose a shared cache directory or separate HDD/SSD
   folders with their own quotas and a per-release limit. Quota checks account for already used
-  space; a folder change applies after restart.
+  space; a folder change applies after restart. The "Clean unreferenced cache" button in the
+  "Disk and download queue" block removes model directories that are not in the list (they consume
+  quota but are not visible in the UI), reclaiming space without manual folder deletion.
 - **GPU:** with NVIDIA present, the app detects GPUs and VRAM via `nvidia-smi` and picks the
   number of GPU layers automatically. You can set the device, `-ngl`, VRAM budget and tensor
   split explicitly; managed llama-server flags are replaced and other arguments are preserved.

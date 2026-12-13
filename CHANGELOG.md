@@ -24,6 +24,12 @@ Behavior, API and architecture details live in the bilingual documentation:
   logged), `add_demo` reuses an existing demo release, and startup logs
   a warning listing unreferenced cache directories with their total
   logical size.
+- Reclaim quota from unreferenced cache directories without touching the
+  file manager: the "Disk and download queue" settings block gained a
+  "Clean unreferenced cache" button (service methods
+  `orphan_cache_dirs` / `cleanup_orphan_cache`). Orphans are matched by
+  the `models--<release>` parent of `snapshots`, so live releases are
+  never flagged or deleted.
 
 ## [0.4.3] - 2026-12-11
 

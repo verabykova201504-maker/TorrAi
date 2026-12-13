@@ -9536,6 +9536,28 @@ class StartupDemoTests(unittest.TestCase):
             finally:
                 service.store.close()
 
+    def test_orphan_cache_cleanup_keeps_live_release(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            service = UrlImportTests._service(tmp)
+            try:
+                entry = service.add_demo()
+                live = service.storage.release_dir(entry.manifest.release_id).parent
+                stray = service.storage.model_cache / "models--stray" / "snapshots"
+                stray.mkdir(parents=True)
+                (stray / "x.gguf").write_bytes(b"x" * 4096)
+                names = {path.name: size for path, size in service.orphan_cache_dirs()}
+                self.assertNotIn(live.name, names)
+                self.assertEqual(names.get("models--stray"), 4096)
+                removed, freed = service.cleanup_orphan_cache()
+                self.assertEqual((removed, freed), (1, 4096))
+                self.assertFalse(
+                    (service.storage.model_cache / "models--stray").exists()
+                )
+                self.assertTrue(live.exists())
+                self.assertEqual(service.orphan_cache_dirs(), [])
+            finally:
+                service.store.close()
+
     def test_startup_warns_about_orphan_cache_dirs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             stray = Path(tmp) / "models" / "models--stray" / "snapshots"
