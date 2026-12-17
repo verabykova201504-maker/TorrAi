@@ -28,8 +28,8 @@ SECRET = "two-services-secret"
 
 def main() -> int:
     from torr_ai.core.events import EventBus
-    from torr_ai.core.models import Manifest, Settings
-    from torr_ai.inference.node import LayerNodeServer, LayerSource, RemoteLayerClient
+    from torr_ai.core.models import Settings
+    from torr_ai.inference.node import LayerNodeServer, LayerSource
     from torr_ai.swarm.bep19 import torrent_summary
     from torr_ai.swarm.dht import DhtLayerDiscovery, FakeDhtSession
     from torr_ai.swarm.discovery import LayerDiscovery
@@ -49,6 +49,7 @@ def main() -> int:
     service_a = make_service(dir_a, inference_mode="distributed", mesh_secret=SECRET, layer_node_tls=False)
     service_b = None
     server = None
+    session = None
     started = time.perf_counter()
     try:
         gguf_path = Path(dir_a) / "tiny.gguf"
@@ -58,6 +59,12 @@ def main() -> int:
         entry_a = service_a.import_model(str(gguf_path), name="Two Services", piece_mb=1, layers=3)
         check("A imported local GGUF", entry_a.id == entry_a.manifest.release_id and entry_a.manifest.layers, entry_a.id)
 
+        # PUB-01: публичный каталог релизов в общей FakeDhtSession.
+        session = FakeDhtSession()
+        service_a.settings.layer_node_dht = True
+        service_a.dht.set_session(session)
+        service_a.dht.refresh_keys()
+
         # Публикация дополняет подписанный манифест SHA-256 файлов/слоёв —
         # без неё сеть не примет слои (R1), что и показал первый прогон.
         manifest_a = service_a.publish_release(entry_a.id, consent=True)
@@ -65,6 +72,10 @@ def main() -> int:
             "A published manifest with layer hashes",
             bool(manifest_a.layers) and all(layer.sha256 for layer in manifest_a.layers),
             str([layer.sha256[:8] for layer in manifest_a.layers]),
+        )
+        check(
+            "A queued release into public DHT catalog",
+            service_a.dht.flush_catalog(timeout=0.5),
         )
 
         torrent_file = service_a.storage.torrent_path(entry_a.id)
@@ -82,7 +93,6 @@ def main() -> int:
             {manifest_a.release_id: LayerSource(manifest_a, str(gguf_path))},
         )
         node_address = server.start(port=0)
-        session = FakeDhtSession()
         publisher = DhtLayerDiscovery(
             Settings(mesh_secret=SECRET, layer_node_tls=False),
             LayerDiscovery(
@@ -111,16 +121,23 @@ def main() -> int:
         )
         service_b.dht.set_session(session)
         service_b.dht.refresh_keys()
-        # B доверяет подписи A только после явного пина её публичного ключа.
-        pinned = list(service_b.settings.pinned_public_keys or [])
-        if service_a.signer.public_hex not in pinned:
-            pinned.append(service_a.signer.public_hex)
-        service_b.settings.pinned_public_keys = pinned
-        service_b.remote_layers = RemoteLayerClient(
-            service_b.settings, service_b.ledger, observer_key=service_b.observer_key
+        # PUB-01: B находит релиз в публичном каталоге, не зная release_id заранее.
+        catalog = service_b.search_public_catalog(timeout=0.5)
+        check(
+            "B found release in public DHT catalog",
+            len(catalog) == 1 and catalog[0]["release_id"] == manifest_a.release_id,
+            str(catalog),
         )
-        manifest_b = Manifest.from_dict(manifest_a.to_dict())
-        entry_b = service_b.add_torrent(manifest_b)
+        entry_b = service_b.import_catalog_release(
+            manifest_a.release_id, trust_signer=True, timeout=0.5
+        )
+        check(
+            "B imported signed manifest and pinned publisher key",
+            manifest_a.signer.lower()
+            in [key.lower() for key in service_b.settings.pinned_public_keys],
+            str(service_b.settings.pinned_public_keys),
+        )
+        manifest_b = entry_b.manifest
         fetched = service_b.download_from_dht(entry_b, max_layers=99, refresh=True)
         check("B downloaded layers via DHT", bool(fetched), f"fetched={fetched}")
         check(

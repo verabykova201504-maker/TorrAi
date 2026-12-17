@@ -1442,3 +1442,172 @@ class IncompleteModelsDialog(QDialog):
             "\n".join(lines[:12]) + ("\n…" if len(lines) > 12 else ""),
         )
         self.refresh()
+
+
+class _CatalogSearchWorker(QThread):
+    done = Signal(list)
+    failed = Signal(str)
+
+    def __init__(self, service, timeout: float = 2.0) -> None:
+        super().__init__()
+        self.service = service
+        self.timeout = timeout
+
+    def run(self) -> None:  # pragma: no cover - UI thread boundary
+        try:
+            self.done.emit(self.service.search_public_catalog(timeout=self.timeout))
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+class PublicCatalogDialog(QDialog):
+    """PUB-01: поиск релизов, опубликованных в публичном каталоге DHT."""
+
+    def __init__(self, service, parent=None) -> None:
+        super().__init__(parent)
+        self.service = service
+        self._entries: list[dict] = []
+        self._worker: _CatalogSearchWorker | None = None
+        self.setWindowTitle(i18n.t("dlg.catalog.title"))
+        fit_to_screen(self, 980, 560)
+        self.setMinimumSize(640, 360)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(8, 8, 8, 8)
+
+        hint = QLabel(i18n.t("dlg.catalog.hint"))
+        hint.setWordWrap(True)
+        hint.setObjectName("hint")
+        root.addWidget(hint)
+
+        self.table = QTableWidget(0, 6)
+        self.table.setHorizontalHeaderLabels(
+            [
+                i18n.t("dlg.catalog.h.name"),
+                i18n.t("dlg.catalog.h.size"),
+                i18n.t("dlg.catalog.h.layers"),
+                i18n.t("dlg.catalog.h.license"),
+                i18n.t("dlg.catalog.h.signer"),
+                i18n.t("dlg.catalog.h.status"),
+            ]
+        )
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.verticalHeader().setVisible(False)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for column in range(1, 6):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.doubleClicked.connect(self.add_selected)
+        root.addWidget(self.table, 1)
+
+        self.status = QLabel("")
+        self.status.setWordWrap(True)
+        root.addWidget(self.status)
+
+        buttons = QHBoxLayout()
+        self.btn_refresh = QPushButton(i18n.t("dlg.catalog.refresh"))
+        self.btn_refresh.clicked.connect(self.start_search)
+        self.btn_add = QPushButton(i18n.t("dlg.catalog.add"))
+        self.btn_add.setEnabled(False)
+        self.btn_add.clicked.connect(self.add_selected)
+        btn_close = QPushButton(i18n.t("dlg.close"))
+        btn_close.clicked.connect(self.accept)
+        buttons.addWidget(self.btn_refresh)
+        buttons.addWidget(self.btn_add)
+        buttons.addStretch(1)
+        buttons.addWidget(btn_close)
+        root.addLayout(buttons)
+
+    def start_search(self) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            return
+        self.btn_refresh.setEnabled(False)
+        self.btn_add.setEnabled(False)
+        self.status.setText(i18n.t("dlg.catalog.searching"))
+        worker = _CatalogSearchWorker(self.service)
+        self._worker = worker
+        worker.done.connect(self._on_results)
+        worker.failed.connect(self._on_failed)
+        worker.start()
+
+    def _on_failed(self, error: str) -> None:
+        self._entries = []
+        self.table.setRowCount(0)
+        self.btn_refresh.setEnabled(True)
+        self.status.setText(i18n.t("dlg.catalog.failed", exc=error))
+
+    def _on_results(self, entries: list) -> None:
+        self._entries = [dict(item) for item in entries if isinstance(item, dict)]
+        self.table.setRowCount(len(self._entries))
+        if not self._entries:
+            self.status.setText(i18n.t("dlg.catalog.empty"))
+        else:
+            self.status.setText(i18n.t("dlg.catalog.found", n=len(self._entries)))
+        self._fill_table()
+        self.btn_refresh.setEnabled(True)
+        self.btn_add.setEnabled(bool(self._entries))
+        if self._entries:
+            self.table.selectRow(0)
+
+    def _fill_table(self) -> None:
+        for row, entry in enumerate(self._entries):
+            values = [
+                str(entry.get("name", "")),
+                human_size(int(entry.get("size", 0) or 0)),
+                str(entry.get("layers", 0)),
+                str(entry.get("license", "")),
+                str(entry.get("signer", ""))[:16],
+                i18n.t(
+                    "dlg.catalog.status.local"
+                    if entry.get("local")
+                    else "dlg.catalog.status.remote"
+                ),
+            ]
+            for col, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                if col in (1, 2):
+                    item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                self.table.setItem(row, col, item)
+
+    def _selected_entry(self) -> dict | None:
+        row = self.table.currentRow()
+        if 0 <= row < len(self._entries):
+            return self._entries[row]
+        return None
+
+    def add_selected(self) -> None:
+        entry = self._selected_entry()
+        if entry is None:
+            return
+        release_id = str(entry.get("release_id", ""))
+        if entry.get("local"):
+            QMessageBox.information(
+                self, i18n.t("dlg.catalog.title"), i18n.t("dlg.catalog.status.local")
+            )
+            return
+        reply = QMessageBox.question(
+            self,
+            i18n.t("dlg.catalog.add"),
+            i18n.t(
+                "dlg.catalog.confirm",
+                name=entry.get("name", release_id),
+                signer=entry.get("signer", ""),
+            ),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            imported = self.service.import_catalog_release(release_id, trust_signer=True)
+            fetched = self.service.download_from_dht(imported, max_layers=8, refresh=True)
+            entry["local"] = True
+            self._fill_table()
+            QMessageBox.information(
+                self,
+                i18n.t("dlg.catalog.title"),
+                i18n.t("dlg.catalog.added", layers=len(fetched)),
+            )
+        except Exception as exc:
+            QMessageBox.warning(self, i18n.t("dlg.catalog.title"), str(exc))

@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QApplication, QDialogButtonBox
 
 from torr_ai.app.service import ApplicationService
 from torr_ai.ui.chat_view import ChatView
-from torr_ai.ui.dialogs import IncompleteModelsDialog, WelcomeDialog
+from torr_ai.ui.dialogs import IncompleteModelsDialog, PublicCatalogDialog, WelcomeDialog
 from torr_ai.ui.main_window import MainWindow
 from torr_ai.ui.orchestrator_view import NumericItem
 
@@ -201,6 +201,28 @@ def main() -> int:
     incomplete = IncompleteModelsDialog(service, window)
     incomplete.refresh()
     incomplete.close()
+    # PUB-01: диалог публичного каталога DHT отображает найденные релизы.
+    catalog_dialog = PublicCatalogDialog(service, window)
+    assert catalog_dialog.table.columnCount() == 6
+    catalog_dialog._on_results([])
+    assert catalog_dialog.table.rowCount() == 0
+    catalog_dialog._on_results(
+        [
+            {
+                "release_id": "remote/model",
+                "name": "Remote Model",
+                "size": 1024,
+                "layers": 4,
+                "license": "Apache-2.0",
+                "signer": "ab" * 32,
+                "local": False,
+            }
+        ]
+    )
+    assert catalog_dialog.table.rowCount() == 1
+    assert catalog_dialog.table.item(0, 0).text() == "Remote Model"
+    assert catalog_dialog.btn_add.isEnabled()
+    catalog_dialog.close()
     sessions_before = len(service.gateway.sessions())
     second_chat = ChatView(service)
     assert len(service.gateway.sessions()) == sessions_before, "startup created extra chat session"

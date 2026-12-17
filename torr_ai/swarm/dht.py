@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import base64
+import gzip
 import hashlib
 import hmac
 import json
@@ -36,6 +37,16 @@ DHT_REPUBLISH_SECONDS = 180.0
 DHT_LOOKUP_SECONDS = 60.0
 DIRECTORY_SLOTS = 16  # R28: число независимых слотов указателей каталога
 DIRECTORY_SLOT_LIMIT = 64
+
+# PUB-01: публичный каталог опубликованных релизов. BEP44-запись ограничена
+# ~1000 байтами, поэтому релизы раскладываются по слотам, а сам подписанный
+# манифест передаётся сжатыми чанками под отдельными ключами.
+CATALOG_SLOTS = 8
+CATALOG_SLOT_LIMIT = 4
+CATALOG_TTL_SECONDS = 3600.0
+CATALOG_MANIFEST_CHUNK_BYTES = 560
+CATALOG_MANIFEST_MAX_CHUNKS = 64
+CATALOG_MAX_ITEM_BYTES = 960
 
 # локальная сериализация read-modify-write каталога между publish-потоками
 _DIRECTORY_LOCK = threading.RLock()
@@ -112,6 +123,258 @@ def directory_journal_salt(release_id: str, node_id: str, seq: int) -> bytes:
 def directory_slot_for(node_id: str) -> int:
     digest = hashlib.sha256(str(node_id or "").encode("utf-8")).digest()
     return int.from_bytes(digest[:4], "big") % DIRECTORY_SLOTS
+
+
+def catalog_slot_salt(slot: int) -> bytes:
+    return dht_salt(f"torr-ai-release-catalog-v1:{int(slot)}")
+
+
+def catalog_slot_for(release_id: str) -> int:
+    raw = f"torr-ai-release-catalog-slot-v1:{release_id}".encode("utf-8")
+    return int.from_bytes(hashlib.sha256(raw).digest()[:4], "big") % CATALOG_SLOTS
+
+
+def catalog_manifest_salt(release_id: str, index: int) -> bytes:
+    return dht_salt(f"torr-ai-release-manifest-v1:{release_id}:{int(index)}")
+
+
+def _signed_payload(mesh_secret: str, payload: dict) -> bytes:
+    body = dict(payload)
+    body.pop("sig", None)
+    body["sig"] = hmac_hex(mesh_secret, canonical_json(body))
+    return canonical_json(body)
+
+
+def _verified_payload(mesh_secret: str, raw: bytes) -> dict | None:
+    try:
+        payload = json.loads(raw)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    signature = str(payload.pop("sig", "") or "")
+    if not signature:
+        return None
+    expected = hmac_hex(mesh_secret, canonical_json(payload))
+    if not hmac.compare_digest(signature, expected):
+        return None
+    return payload
+
+
+def _catalog_entry(payload: dict) -> dict | None:
+    """Нормализовать запись каталога (поддерживает компактные wire-ключи)."""
+    try:
+        release_id = str(payload.get("release_id") or payload.get("r") or "").strip()
+        if not release_id:
+            return None
+        return {
+            "release_id": release_id,
+            "name": str(payload.get("name", payload.get("n", "")) or release_id)[:96],
+            "size": max(0, int(payload.get("size", payload.get("z", 0)) or 0)),
+            "layers": max(0, int(payload.get("layers", payload.get("l", 0)) or 0)),
+            "license": str(payload.get("license", payload.get("c", "")) or "")[:40],
+            "infohash": str(payload.get("infohash", payload.get("i", "")) or "")
+            .strip()
+            .lower()[:64],
+            "publisher": str(payload.get("publisher", payload.get("p", "")) or "")[:60],
+            "signer": str(payload.get("signer", payload.get("s", "")) or "")
+            .strip()
+            .lower()[:128],
+            "chunks": max(0, int(payload.get("chunks", payload.get("m", 0)) or 0)),
+            "manifest_sha256": str(
+                payload.get("manifest_sha256", payload.get("h", "")) or ""
+            )
+            .strip()
+            .lower()[:64],
+            "ts": int(payload.get("ts", payload.get("t", 0)) or 0),
+        }
+    except (TypeError, ValueError):
+        return None
+
+
+def _catalog_wire(entry: dict) -> dict:
+    return {
+        "r": entry["release_id"],
+        "n": entry["name"],
+        "z": int(entry["size"]),
+        "l": int(entry["layers"]),
+        "c": entry["license"],
+        "i": entry["infohash"],
+        "p": entry["publisher"],
+        "s": entry["signer"],
+        "m": int(entry["chunks"]),
+        "h": entry["manifest_sha256"],
+        "t": int(entry["ts"]),
+    }
+
+
+def build_catalog_slot(
+    mesh_secret: str, slot: int, entries: list[dict], version: int | None = None
+) -> bytes:
+    normalized = [e for e in (_catalog_entry(item) for item in entries) if e is not None]
+    payload = {
+        "v": 1,
+        "slot": int(slot),
+        "ver": int(version) if version is not None else int(time.time_ns()),
+        "ts": int(time.time()),
+        "releases": [_catalog_wire(e) for e in normalized],
+    }
+    return _signed_payload(mesh_secret, payload)
+
+
+def verify_catalog_slot(
+    mesh_secret: str,
+    keys: DhtKeys,
+    slot: int,
+    item: SignedDhtItem,
+    *,
+    max_age: float = CATALOG_TTL_SECONDS,
+) -> list[dict] | None:
+    salt = catalog_slot_salt(slot)
+    if not verify_signed_item(keys, salt, item):
+        return None
+    payload = _verified_payload(mesh_secret, item.value)
+    if payload is None or payload.get("v") != 1:
+        return None
+    try:
+        if int(payload.get("slot", -1)) != int(slot):
+            return None
+        ts = int(payload.get("ts", 0) or 0)
+    except (TypeError, ValueError):
+        return None
+    now = time.time()
+    if ts <= 0 or now - ts > max_age or ts - now > 300:
+        return None
+    releases = payload.get("releases")
+    if not isinstance(releases, list):
+        return None
+    result: list[dict] = []
+    for raw in releases:
+        if not isinstance(raw, dict):
+            continue
+        entry = _catalog_entry(raw)
+        if entry is None or not entry["release_id"] or not entry["manifest_sha256"]:
+            continue
+        if entry["ts"] <= 0 or now - entry["ts"] > max_age or entry["ts"] - now > 300:
+            continue
+        result.append(entry)
+    return result
+
+
+def merge_catalog_entries(
+    entries: list[dict],
+    extra: list[dict] | None = None,
+    *,
+    max_age: float = CATALOG_TTL_SECONDS,
+) -> list[dict]:
+    now = time.time()
+    merged: dict[str, dict] = {}
+    for item in [*entries, *(extra or [])]:
+        entry = _catalog_entry(item)
+        if entry is None or not entry["release_id"] or not entry["manifest_sha256"]:
+            continue
+        if entry["ts"] <= 0 or now - entry["ts"] > max_age or entry["ts"] - now > 300:
+            continue
+        current = merged.get(entry["release_id"])
+        if current is None or (entry["ts"], entry["chunks"]) > (
+            current["ts"],
+            current["chunks"],
+        ):
+            merged[entry["release_id"]] = entry
+    return sorted(merged.values(), key=lambda e: (-int(e["ts"]), e["release_id"]))
+
+
+def fit_catalog_slot(
+    mesh_secret: str, slot: int, entries: list[dict], own_release_id: str
+) -> tuple[list[dict], bytes]:
+    """Уложить записи слота в BEP44-лимит, сохраняя прежде всего свой релиз."""
+    kept = list(entries)
+    while kept:
+        data = build_catalog_slot(mesh_secret, slot, kept[:CATALOG_SLOT_LIMIT])
+        if len(data) <= CATALOG_MAX_ITEM_BYTES:
+            return kept[:CATALOG_SLOT_LIMIT], data
+        if any(item["release_id"] != own_release_id for item in kept):
+            index = next(
+                i
+                for i in range(len(kept) - 1, -1, -1)
+                if kept[i]["release_id"] != own_release_id
+            )
+            kept.pop(index)
+            continue
+        trimmed = []
+        for item in kept:
+            copy = dict(item)
+            copy["name"] = copy["name"][:24]
+            copy["publisher"] = copy["publisher"][:16]
+            copy["license"] = copy["license"][:16]
+            trimmed.append(copy)
+        if trimmed == kept:
+            return [], b""
+        kept = trimmed
+    return [], b""
+
+
+def encode_catalog_manifest(manifest: dict) -> tuple[list[bytes], str]:
+    raw = json.dumps(
+        manifest, ensure_ascii=False, separators=(",", ":"), sort_keys=True
+    ).encode("utf-8")
+    compressed = gzip.compress(raw, mtime=0)
+    digest = hashlib.sha256(compressed).hexdigest()
+    chunks = [
+        compressed[i : i + CATALOG_MANIFEST_CHUNK_BYTES]
+        for i in range(0, len(compressed), CATALOG_MANIFEST_CHUNK_BYTES)
+    ] or [b""]
+    return chunks, digest
+
+
+def build_catalog_manifest_chunk(
+    mesh_secret: str,
+    release_id: str,
+    index: int,
+    total: int,
+    digest: str,
+    chunk: bytes,
+) -> bytes:
+    return _signed_payload(
+        mesh_secret,
+        {
+            "v": 1,
+            "r": release_id,
+            "i": int(index),
+            "n": int(total),
+            "h": digest,
+            "d": base64.b64encode(chunk).decode("ascii"),
+        },
+    )
+
+
+def verify_catalog_manifest_chunk(
+    mesh_secret: str,
+    release_id: str,
+    index: int,
+    total: int,
+    digest: str,
+    item: SignedDhtItem,
+    keys: DhtKeys,
+    salt: bytes,
+) -> bytes | None:
+    if not verify_signed_item(keys, salt, item):
+        return None
+    payload = _verified_payload(mesh_secret, item.value)
+    if payload is None or payload.get("v") != 1:
+        return None
+    try:
+        if str(payload.get("r", "")) != release_id:
+            return None
+        if int(payload.get("i", -1)) != int(index):
+            return None
+        if int(payload.get("n", -1)) != int(total):
+            return None
+        if str(payload.get("h", "")) != digest:
+            return None
+        return base64.b64decode(str(payload.get("d", "")), validate=True)
+    except (TypeError, ValueError):
+        return None
 
 
 def bencode_bytes(value: bytes) -> bytes:
@@ -541,6 +804,9 @@ class DhtLayerDiscovery:
         self._session: DhtSession | None = None
         self._publish: dict[str, bytes] = {}
         self._publish_spec: dict[str, tuple[list[int], int, bool | None]] = {}
+        self._catalog: dict[str, dict] = {}
+        self._catalog_cache: dict[str, dict] = {}
+        self._last_catalog_publish = 0.0
         self._lookups: set[str] = set()
         self._cached: dict[str, tuple[SignedDhtItem, float]] = {}
         self._last_publish = 0.0
@@ -637,15 +903,17 @@ class DhtLayerDiscovery:
         *,
         timeout: float,
         label: str,
+        quiet: bool = False,
     ) -> bool:
         session = self._ensure_session()
         if session is None:
             return False
         try:
             if session.put(keys, salt, data, timeout=timeout):
-                self.bus.publish(
-                    "log", f"DHT: опубликован {label} для {release_id}"
-                )
+                if not quiet:
+                    self.bus.publish(
+                        "log", f"DHT: опубликован {label} для {release_id}"
+                    )
                 return True
         except Exception as exc:
             self.bus.publish("log", f"DHT: ошибка публикации {release_id}: {exc}")
@@ -879,6 +1147,249 @@ class DhtLayerDiscovery:
         with self._lock:
             self._publish.pop(release_id, None)
             self._publish_spec.pop(release_id, None)
+
+    # ---------- PUB-01: публичный каталог опубликованных релизов ----------
+    def publish_catalog(
+        self, manifest: dict, *, immediate: bool = False, timeout: float = 2.0
+    ) -> bool:
+        """Поставить подписанный манифест в очередь публичного каталога DHT."""
+        if not self.enabled or not isinstance(manifest, dict):
+            return False
+        release_id = str(manifest.get("release_id", "") or "").strip()
+        if not release_id:
+            return False
+        try:
+            chunks, digest = encode_catalog_manifest(manifest)
+        except (TypeError, ValueError) as exc:
+            self.bus.publish(
+                "log", f"DHT: манифест {release_id} не сериализован в каталог: {exc}"
+            )
+            return False
+        if len(chunks) > CATALOG_MANIFEST_MAX_CHUNKS:
+            self.bus.publish(
+                "log",
+                f"DHT: манифест {release_id} слишком большой для каталога "
+                f"({len(chunks)} чанков > {CATALOG_MANIFEST_MAX_CHUNKS})",
+            )
+            return False
+        entry = _catalog_entry(
+            {
+                "release_id": release_id,
+                "name": manifest.get("name", "") or release_id,
+                "size": manifest.get("total_size", 0) or 0,
+                "layers": len(manifest.get("layers") or []),
+                "license": manifest.get("license", ""),
+                "infohash": manifest.get("infohash", ""),
+                "publisher": manifest.get("publisher", ""),
+                "signer": manifest.get("signer", ""),
+                "chunks": len(chunks),
+                "manifest_sha256": digest,
+                "ts": int(time.time()),
+            }
+        )
+        if entry is None:
+            return False
+        with self._lock:
+            self._catalog[release_id] = {
+                "entry": entry,
+                "chunks": chunks,
+                "digest": digest,
+            }
+            self._last_catalog_publish = 0.0
+        if immediate:
+            return self._publish_catalog_entry(release_id, timeout=timeout)
+        return True
+
+    def flush_catalog(self, *, timeout: float = 2.0) -> bool:
+        """Немедленно опубликовать все поставленные в очередь релизы."""
+        if not self.enabled:
+            return False
+        with self._lock:
+            release_ids = list(self._catalog)
+        if not release_ids:
+            return False
+        ok = True
+        for release_id in release_ids:
+            if not self._publish_catalog_entry(release_id, timeout=timeout):
+                ok = False
+        with self._lock:
+            self._last_catalog_publish = time.monotonic()
+        return ok
+
+    def _publish_catalog_entry(self, release_id: str, *, timeout: float = 2.0) -> bool:
+        with self._lock:
+            record = self._catalog.get(release_id)
+            if record is None:
+                return False
+            entry = dict(record["entry"])
+            chunks = list(record["chunks"])
+            digest = str(record["digest"])
+        session = self._ensure_session()
+        if session is None:
+            return False
+        for index, chunk in enumerate(chunks):
+            data = build_catalog_manifest_chunk(
+                self.settings.mesh_secret,
+                release_id,
+                index,
+                len(chunks),
+                digest,
+                chunk,
+            )
+            self._put(
+                release_id,
+                self.keys,
+                catalog_manifest_salt(release_id, index),
+                data,
+                timeout=timeout,
+                label=f"манифест каталога {index + 1}/{len(chunks)}",
+                quiet=True,
+            )
+        slot = catalog_slot_for(release_id)
+        salt = catalog_slot_salt(slot)
+        with _DIRECTORY_LOCK:
+            existing: list[dict] = []
+            try:
+                current = session.get(self.keys, salt, timeout=timeout)
+                if current is not None:
+                    parsed = verify_catalog_slot(
+                        self.settings.mesh_secret, self.keys, slot, current
+                    )
+                    if parsed is not None:
+                        existing = parsed
+            except Exception:
+                existing = []
+            entry["ts"] = int(time.time())
+            merged = merge_catalog_entries(existing, [entry])
+            kept, data = fit_catalog_slot(
+                self.settings.mesh_secret, slot, merged, release_id
+            )
+            if not kept:
+                self.bus.publish(
+                    "log", f"DHT: каталог релизов: запись {release_id} не помещается в слот"
+                )
+                return False
+            own = next(
+                (item for item in kept if item["release_id"] == release_id), None
+            )
+            if own is not None:
+                with self._lock:
+                    if release_id in self._catalog:
+                        self._catalog[release_id]["entry"] = dict(own)
+            return self._put(
+                release_id,
+                self.keys,
+                salt,
+                data,
+                timeout=timeout,
+                label="каталог релизов",
+            )
+
+    def search_catalog(self, *, timeout: float = 2.0) -> list[dict]:
+        """Опросить все слоты публичного каталога и вернуть свежие релизы."""
+        if not self.enabled:
+            return []
+        session = self._ensure_session()
+        if session is None:
+            return []
+        found: list[dict] = []
+        for slot in range(CATALOG_SLOTS):
+            salt = catalog_slot_salt(slot)
+            try:
+                item = session.get(self.keys, salt, timeout=timeout)
+            except Exception:
+                item = None
+            if item is None:
+                continue
+            parsed = verify_catalog_slot(
+                self.settings.mesh_secret, self.keys, slot, item
+            )
+            if parsed is None:
+                self.bus.publish(
+                    "log", f"DHT: отклонена подмена каталога релизов (слот {slot})"
+                )
+                continue
+            found.extend(parsed)
+        merged = merge_catalog_entries(found)
+        with self._lock:
+            self._catalog_cache = {entry["release_id"]: entry for entry in merged}
+        return merged
+
+    def fetch_catalog_manifest(
+        self,
+        release_id: str,
+        *,
+        entry: dict | None = None,
+        timeout: float = 2.0,
+    ) -> dict | None:
+        """Собрать сжатый подписанный манифест релиза из чанков DHT."""
+        if not self.enabled:
+            return None
+        release_id = str(release_id or "").strip()
+        if not release_id:
+            return None
+        meta = entry
+        if meta is None:
+            with self._lock:
+                meta = self._catalog_cache.get(release_id)
+        if meta is None:
+            for candidate in self.search_catalog(timeout=timeout):
+                if candidate["release_id"] == release_id:
+                    meta = candidate
+                    break
+        if meta is None:
+            return None
+        total = int(meta.get("chunks", 0) or 0)
+        digest = str(meta.get("manifest_sha256", "") or "")
+        if total <= 0 or total > CATALOG_MANIFEST_MAX_CHUNKS or len(digest) != 64:
+            return None
+        session = self._ensure_session()
+        if session is None:
+            return None
+        parts: list[bytes] = []
+        for index in range(total):
+            salt = catalog_manifest_salt(release_id, index)
+            try:
+                item = session.get(self.keys, salt, timeout=timeout)
+            except Exception:
+                item = None
+            chunk = (
+                verify_catalog_manifest_chunk(
+                    self.settings.mesh_secret,
+                    release_id,
+                    index,
+                    total,
+                    digest,
+                    item,
+                    self.keys,
+                    salt,
+                )
+                if item is not None
+                else None
+            )
+            if chunk is None:
+                self.bus.publish(
+                    "log",
+                    f"DHT: не получен чанк манифеста {index + 1}/{total} для {release_id}",
+                )
+                return None
+            parts.append(chunk)
+        compressed = b"".join(parts)
+        if hashlib.sha256(compressed).hexdigest() != digest:
+            self.bus.publish(
+                "log", f"DHT: SHA-256 манифеста каталога не совпал для {release_id}"
+            )
+            return None
+        try:
+            raw = gzip.decompress(compressed)
+            manifest = json.loads(raw)
+        except (OSError, ValueError, json.JSONDecodeError):
+            return None
+        if not isinstance(manifest, dict):
+            return None
+        if str(manifest.get("release_id", "")) != release_id:
+            return None
+        return manifest
 
     def lookup(
         self, release_id: str, layer_index: int | None = None, *, timeout: float = 3.0
@@ -1143,6 +1654,10 @@ class DhtLayerDiscovery:
                 lookups = set(self._lookups) | set(publish)
                 do_publish = now - self._last_publish >= self.publish_interval
                 do_lookup = now - self._last_lookup >= self.lookup_interval
+                do_catalog = (
+                    bool(self._catalog)
+                    and now - self._last_catalog_publish >= self.publish_interval
+                )
             if do_publish and publish:
                 for release_id in publish:
                     with self._lock:
@@ -1153,6 +1668,8 @@ class DhtLayerDiscovery:
                     with self._lock:
                         self._publish[release_id] = data
                     self._publish_release(release_id, data, timeout=2.0)
+            if do_catalog:
+                self.flush_catalog(timeout=2.0)
             if do_lookup and lookups:
                 for release_id in lookups:
                     self.lookup(release_id, timeout=2.0)

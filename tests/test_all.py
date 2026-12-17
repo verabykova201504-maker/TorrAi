@@ -9910,6 +9910,149 @@ class DirectoryJournalTests(unittest.TestCase):
             self.assertEqual(parsed[0]["layers"], [0, 1])
 
 
+class PublicCatalogTests(unittest.TestCase):
+    """PUB-01: публичный каталог опубликованных релизов в DHT."""
+
+    def test_catalog_roundtrip_chunking_and_tamper_rejected(self) -> None:
+        from torr_ai.core.events import EventBus
+        from torr_ai.swarm.dht import (
+            DhtLayerDiscovery,
+            FakeDhtSession,
+            SignedDhtItem,
+            canonical_json,
+            catalog_slot_for,
+            catalog_slot_salt,
+            verify_catalog_slot,
+        )
+        from torr_ai.swarm.discovery import LayerDiscovery
+
+        with tempfile.TemporaryDirectory() as tmp:
+            signer = Signer(Path(tmp) / "publisher.key")
+            manifest = small_manifest(signer)
+            # Несжимаемые данные вынуждают несколько чанков манифеста.
+            manifest.description = "".join(
+                hashlib.sha256(str(i).encode("ascii")).hexdigest() for i in range(120)
+            )
+            manifest = sign_manifest(manifest, signer)
+            settings = Settings(mesh_secret="catalog-secret", layer_node_dht=True)
+            bus = EventBus()
+            session = FakeDhtSession()
+            publisher = DhtLayerDiscovery(
+                settings,
+                LayerDiscovery(settings, node_id="publisher"),
+                bus,
+                session=session,
+            )
+            reader = DhtLayerDiscovery(
+                settings,
+                LayerDiscovery(settings, node_id="reader"),
+                bus,
+                session=session,
+            )
+            self.assertTrue(
+                publisher.publish_catalog(manifest.to_dict(), immediate=True, timeout=0.5)
+            )
+            for item in session._items.values():
+                self.assertLessEqual(len(item.value), 1000)
+            found = reader.search_catalog(timeout=0.5)
+            self.assertEqual(len(found), 1)
+            entry = found[0]
+            self.assertEqual(entry["release_id"], manifest.release_id)
+            self.assertEqual(entry["name"], manifest.name)
+            self.assertEqual(entry["signer"], signer.public_hex)
+            self.assertGreater(entry["chunks"], 1)
+
+            fetched = reader.fetch_catalog_manifest(manifest.release_id, timeout=0.5)
+            self.assertIsNotNone(fetched)
+            restored = Manifest.from_dict(fetched)
+            self.assertEqual(restored.description, manifest.description)
+            self.assertEqual(restored.signature, manifest.signature)
+            self.assertTrue(signer.verify(restored, restored.signature))
+
+            # Другой секрет сети не видит каталог.
+            other = DhtLayerDiscovery(
+                Settings(mesh_secret="other-secret", layer_node_dht=True),
+                LayerDiscovery(
+                    Settings(mesh_secret="other-secret", layer_node_dht=True),
+                    node_id="other",
+                ),
+                bus,
+                session=session,
+            )
+            self.assertEqual(other.search_catalog(timeout=0.5), [])
+
+            # Подмена значения в слоте ломает HMAC и отклоняется.
+            slot = catalog_slot_for(manifest.release_id)
+            salt = catalog_slot_salt(slot)
+            original = session.get(reader.keys, salt, timeout=0.5)
+            self.assertIsNotNone(original)
+            payload = json.loads(original.value)
+            payload["releases"][0]["n"] = "forged"
+            forged = SignedDhtItem(
+                canonical_json(payload), original.seq, original.signature
+            )
+            self.assertIsNone(
+                verify_catalog_slot("catalog-secret", reader.keys, slot, forged)
+            )
+
+    def test_service_publish_registers_catalog_and_imports(self) -> None:
+        from torr_ai.swarm.dht import FakeDhtSession
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dir_a = str(Path(tmp) / "a")
+            dir_b = str(Path(tmp) / "b")
+            Path(dir_a).mkdir()
+            Path(dir_b).mkdir()
+            session = FakeDhtSession()
+            service_a = BundlePackTests._service(dir_a)
+            service_b = BundlePackTests._service(dir_b)
+            try:
+                service_a.settings.layer_node_dht = True
+                service_a.dht.set_session(session)
+                service_a.dht.refresh_keys()
+                service_b.settings.layer_node_dht = True
+                service_b.dht.set_session(session)
+                service_b.dht.refresh_keys()
+
+                gguf = Path(dir_a) / "tiny.gguf"
+                helper = RealForwardTests("test_real_forward_local_layers_stream_tokens")
+                helper._write_real_gguf(gguf)
+                entry_a = service_a.import_model(
+                    str(gguf), name="Catalog Model", piece_mb=1, layers=3
+                )
+                manifest_a = service_a.publish_release(entry_a.id, consent=True)
+                self.assertTrue(service_a.dht.flush_catalog(timeout=0.5))
+
+                found = service_b.search_public_catalog(timeout=0.5)
+                self.assertEqual(len(found), 1)
+                self.assertEqual(found[0]["release_id"], manifest_a.release_id)
+                self.assertEqual(found[0]["name"], "Catalog Model")
+                self.assertFalse(found[0]["local"])
+
+                entry_b = service_b.import_catalog_release(
+                    manifest_a.release_id, trust_signer=True, timeout=0.5
+                )
+                self.assertEqual(entry_b.id, manifest_a.release_id)
+                self.assertIn(
+                    service_a.signer.public_hex,
+                    [key.lower() for key in service_b.settings.pinned_public_keys],
+                )
+                self.assertTrue(
+                    service_b.signer.verify(entry_b.manifest, entry_b.manifest.signature)
+                )
+                self.assertEqual(
+                    service_b.entry(manifest_a.release_id).manifest.name, "Catalog Model"
+                )
+                # Повторный импорт того же релиза запрещён.
+                with self.assertRaises(RuntimeError):
+                    service_b.import_catalog_release(
+                        manifest_a.release_id, trust_signer=True, timeout=0.5
+                    )
+            finally:
+                service_a.store.close()
+                service_b.store.close()
+
+
 if __name__ == "__main__":
     unittest.main()
 

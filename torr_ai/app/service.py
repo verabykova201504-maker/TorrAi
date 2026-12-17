@@ -277,6 +277,7 @@ class ApplicationService:
         self.api.start()
         self.discovery.start()
         self.dht.start()
+        self._warn_lan_host_for_public_dht()
         if self.settings.layer_node_enabled:
             try:
                 address = self.layer_node.start(port=self.settings.layer_node_port)
@@ -333,6 +334,31 @@ class ApplicationService:
             )
             self._verify_thread.start()
         self.log("TorrAi готов. Локальный API: " f"http://{self.settings.api_host}:{self.settings.api_port}/v1")
+
+    def _warn_lan_host_for_public_dht(self) -> None:
+        """Подсказать про внешний адрес: LAN IP из интернета недоступен."""
+        if not getattr(self.settings, "layer_node_dht", False):
+            return
+        if str(getattr(self.settings, "layer_node_host", "") or "").strip():
+            return
+        host = select_dht_host(self.settings)
+        try:
+            import ipaddress
+
+            address = ipaddress.ip_address(host)
+            private = address.is_private or address.is_loopback or address.is_link_local
+        except ValueError:
+            private = False
+        if not private:
+            return
+        self._log_once(
+            ("dht_ext_host", host),
+            f"PUB-01: внешний адрес не задан — в публичном DHT рекламируется "
+            f"локальный адрес {host}; чтобы другие машины в интернете видели "
+            f"релизы и могли скачать слои, укажите внешний IP/hostname в настройках "
+            f"(«Внешний адрес») и пробросьте TCP-порт {self.settings.layer_node_port} "
+            f"и UDP-порт {self.settings.layer_node_dht_port}.",
+        )
 
     def log(self, message: str) -> None:
         text = str(message)
@@ -1679,7 +1705,80 @@ class ApplicationService:
         self.store.save_torrent(entry)
         self.catalog.upsert(signed)
         self.log(f"R3: опубликован релиз {signed.release_id} с хешами файлов и слоёв")
+        try:
+            if not self.dht.publish_catalog(signed.to_dict()):
+                self.log(
+                    "PUB-01: публичный каталог DHT недоступен — релиз опубликован "
+                    "только локально (включите публичный DHT и проверьте секрет сети)"
+                )
+        except Exception as exc:
+            self.log(f"PUB-01: не удалось поставить релиз в публичный каталог DHT: {exc}")
         return signed
+
+    def search_public_catalog(self, *, timeout: float = 2.0) -> list[dict]:
+        """PUB-01: найти опубликованные релизы в публичном каталоге DHT."""
+        if not getattr(self.settings, "layer_node_dht", False):
+            return []
+        entries = self.dht.search_catalog(timeout=timeout)
+        local = {entry.id for entry in self.entries}
+        for item in entries:
+            item["local"] = item.get("release_id") in local
+        return entries
+
+    def import_catalog_release(
+        self,
+        release_id: str,
+        *,
+        trust_signer: bool = True,
+        timeout: float = 2.0,
+    ) -> TorrentEntry:
+        """PUB-01: получить подписанный манифест из DHT и добавить релиз.
+
+        Манифест обязан иметь проверяемую криптографическую подпись; при
+        ``trust_signer=True`` ключ издателя добавляется в закреплённые (R3).
+        """
+        release_id = str(release_id or "").strip()
+        if not release_id:
+            raise RuntimeError("не указан release_id")
+        if self.entry(release_id) is not None:
+            raise RuntimeError(f"релиз уже добавлен: {release_id}")
+        data = self.dht.fetch_catalog_manifest(release_id, timeout=timeout)
+        if not data:
+            raise RuntimeError(
+                "не удалось получить подписанный манифест из публичного каталога DHT"
+            )
+        try:
+            manifest = Manifest.from_dict(data)
+        except (TypeError, ValueError, KeyError) as exc:
+            raise RuntimeError(f"некорректный манифест из каталога: {exc}") from exc
+        if manifest.release_id != release_id:
+            raise RuntimeError("release_id манифеста не совпадает с каталогом")
+        if not manifest.signature or not self.signer.verify(manifest, manifest.signature):
+            raise RuntimeError("R3: подпись манифеста из каталога не проходит проверку")
+        infohash = str(manifest.infohash or "").strip().lower()
+        if infohash:
+            for existing in self.entries:
+                if str(existing.manifest.infohash or "").strip().lower() == infohash:
+                    raise RuntimeError(
+                        f"релиз с таким infohash уже добавлен: {existing.manifest.release_id}"
+                    )
+        if trust_signer:
+            signer_key = str(manifest.signer or "").strip().lower()
+            pinned = [str(key).strip().lower() for key in self.settings.pinned_public_keys]
+            if signer_key and signer_key not in pinned:
+                self.settings.pinned_public_keys = list(self.settings.pinned_public_keys) + [
+                    signer_key
+                ]
+                self.settings_store.save(self.settings)
+                self.log(f"R3: ключ издателя добавлен в доверенные: {signer_key[:16]}…")
+        entry = self.add_torrent(manifest)
+        self.catalog.upsert(manifest)
+        self.bus.publish("torrents", self.entries)
+        self.log(
+            f"PUB-01: импортирован релиз из публичного каталога DHT: "
+            f"{manifest.name} ({release_id})"
+        )
+        return entry
 
     def export_manifest(self, release_id: str, path: str | Path) -> Path:
         """MODEL-08: выгрузить манифест релиза в JSON для передачи другому узлу."""

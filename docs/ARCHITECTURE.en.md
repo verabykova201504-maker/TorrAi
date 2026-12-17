@@ -144,6 +144,18 @@ Before `service.start()` the UI shows `WelcomeDialog` when `onboarding_accepted`
 
 The "RAM + HDD" tab uses `model_completeness()` and `local_ready_layers()`: the first bar covers verified layers on HDD, the second covers layers loaded into RAM/VRAM, and "Ready OK" requires a full check, `runtime_loaded` and matching warm/local counts. `token_counters()` combines `RemoteLayerClient.requested_tokens` (forward RPC to remote layers) and `LayerNodeServer.telemetry().served_tokens` (forward RPC served by your node); the values appear in the status bar, orchestrator summary, chat, statistics and heal window. Node telemetry reports `bandwidth_mbps` in Mbit/s and the UI converts it to bytes/s.
 
+### 2.3. Public release catalog (PUB-01)
+
+After consent and signing, `ApplicationService.publish_release()` hands the manifest to `DhtLayerDiscovery.publish_catalog()`. The catalog lives in the public DHT (BEP44) separately from the layer-node catalog:
+
+- 8 BEP44 slots (`torr-ai-release-catalog-v1:<slot>`, up to 4 entries each, TTL 3600 s) hold HMAC-signed `mesh_secret` release metadata (name, size, layer count, license, infohash, publisher key, chunk count and SHA-256 of the compressed manifest);
+- the signed manifest itself is gzip-compressed and split into HMAC-signed chunks (560 bytes, up to 64) under the salt `torr-ai-release-manifest-v1:<release>:<index>` to fit the BEP44 value limit;
+- `search_catalog()` queries all slots and verifies the HMAC, the Ed25519 DHT record signature and freshness; `fetch_catalog_manifest()` reassembles chunks, verifies SHA-256 and gzip, and `import_catalog_release()` verifies the manifest's own Ed25519 signature, pins the publisher key in `pinned_public_keys` (R3) and rejects duplicates by release_id/infohash. Slot or chunk tampering without the network secret is discarded;
+- the **🌐 Network catalog** UI button (`PublicCatalogDialog` in `ui/dialogs.py`) starts a background search, shows a release table and, after confirmation of the publisher key, imports the release and attempts `download_from_dht()`;
+- `start()` warns when public DHT is on, `layer_node_host` is empty and a local/private address is advertised: such an address is unreachable from the Internet, so an external IP/hostname and forwarded TCP node port and UDP DHT port are required.
+
+Limitation: slot and chunk records have no CAS (BEP44 read-modify-write), so concurrent publications to the same slot may overwrite an entry until it is republished; the 1-hour TTL relies on periodic republication (the background loop does this). Cross-Internet visibility depends on NAT/firewall and the same `mesh_secret` on both machines.
+
 ## 3. Inference path
 
 ```mermaid

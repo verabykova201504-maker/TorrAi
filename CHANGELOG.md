@@ -12,6 +12,22 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ## [Unreleased]
 
+### Added
+
+- Public release catalog in DHT (PUB-01): publishing a release now also places
+  its signed manifest in the shared public DHT catalog (8 signed BEP44 slots
+  with up to 4 entries each, TTL 3600 s; the gzip-compressed manifest is stored
+  as HMAC-signed chunks under its own keys). On another machine with the same
+  `mesh_secret` and public DHT enabled, the new **🌐 Network catalog** button
+  lists published releases, shows the publisher key for confirmation, imports
+  the manifest after verifying its Ed25519 signature, pins that key and tries
+  to download layers over DHT. Duplicates and forged/corrupt catalog entries
+  are rejected. Publishing over the Internet also requires an external
+  `layer_node_host` address and forwarded TCP/UDP node ports for layer RPC;
+  startup now warns when a private/LAN address is advertised without an
+  external host. See `docs/README.ru.md`/`docs/README.en.md` and
+  `docs/ARCHITECTURE.*.md`.
+
 ### Removed
 
 - Demo mode is gone entirely (DEMO-01): there is no `DemoAdapter`, `demo`

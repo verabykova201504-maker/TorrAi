@@ -33,6 +33,7 @@ from .dialogs import (
     ImportModelUrlDialog,
     ImportWizardDialog,
     IncompleteModelsDialog,
+    PublicCatalogDialog,
     _LocalImportWorker,
 )
 from . import i18n
@@ -316,6 +317,7 @@ class TorrentsView(QWidget):
         _add_action("torrents.help", self.help_incomplete)
         _add_action("torrents.seed_cache", self.seed_from_cache)
         _add_action("torrents.publish", self.publish)
+        _add_action("torrents.catalog", self.open_public_catalog)
         _add_action("torrents.chat", self._open_chat)
         _add_action("torrents.remove", self.remove)
 
@@ -801,6 +803,12 @@ class TorrentsView(QWidget):
                 self._notify_success(i18n.t("tor.publish_title"), i18n.t("tor.published"))
             except (PermissionError, RuntimeError) as exc:
                 self._notify_error(i18n.t("tor.publish_title"), str(exc))
+
+    def open_public_catalog(self) -> None:
+        dialog = PublicCatalogDialog(self.service, self)
+        dialog.start_search()
+        dialog.exec()
+        self.refresh()
 
     def toggle_runtime(self) -> None:
         if entry := self.selected:

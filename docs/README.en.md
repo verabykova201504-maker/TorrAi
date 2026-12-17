@@ -139,6 +139,20 @@ models without such hashes use `.torrent` + libtorrent, which verifies pieces it
 seeding is created only after a full check and license check; manifest file paths cannot escape
 the release directory. See [RULES.md](RULES.md) for details.
 
+**Public release catalog (PUB-01).** The **Publish** action also registers the signed manifest
+in the public DHT catalog: 8 BEP44 slots (up to 4 entries per slot, TTL 1 hour) plus the
+gzip-compressed manifest stored as HMAC-signed chunks. On another machine open
+**🌐 Network catalog** on the Torrents tab: TorrAi queries the slots, lists releases, and after
+you confirm the publisher key imports the manifest, verifies its Ed25519 signature, pins the
+key (R3) and tries to download layers over DHT. Forged or stale catalog entries are rejected.
+For the machines to see each other over the Internet you need: the same `mesh_secret` (network
+secret), public DHT enabled (`layer_node_dht`), an external address/domain in **External host**
+(`layer_node_host`), and forwarded TCP node port (`layer_node_port`, default 6883) and UDP DHT
+port (`layer_node_dht_port`, default 6884). If a local IP is advertised with no external host,
+startup logs a warning. Without port forwarding the catalog entry may be found, but layer
+downloads from the home node over the Internet will not work; use web-seeds or
+`.torrent`/magnet as well.
+
 ## Security and storage
 
 The full security description is available from the **?** button in simple settings and in the
@@ -244,7 +258,7 @@ open chat.
 | Storage | quota (global, HDD/SSD and per model including used space), sparse allocation, hardlink seeding, GGUF v3 parser (tensor offsets → layers) |
 | Trust | Ed25519 (PyNaCl) + SHA-256, quarantine verdict, `Verified` ≠ `safe to run`, publish only with consent |
 | Swarm | `libtorrent 2.1` when a `.torrent` exists, otherwise built-in simulation; DHT/peers/speeds/seeding; web-seeds for cold start, including BEP19 `url-list` from `.torrent` (HTTP Range per file or layer URL templates, accepted only by manifest SHA-256) |
-| Layer nodes | LAN multicast **and** public DHT (BEP44 mutable items): node catalog under a separate salt, record versions and per-node shards, lookup by layer; announcements under network-secret and `node_id` keys plus a compatible per-release record. Layers are really downloaded from DHT nodes over signed RPC with SHA-256 verification, catalog cache 30 s, R7 order (critical layers first). Announcements are signed with HMAC-SHA256, DHT records with an Ed25519 key from the same secret. TLS over the HMAC channel with a certificate derived from the network secret; replay protection and SHA-256 checks against the manifest (R1/R9/R12) |
+| Layer nodes | LAN multicast **and** public DHT (BEP44 mutable items): node catalog under a separate salt, record versions and per-node shards, lookup by layer; announcements under network-secret and `node_id` keys plus a compatible per-release record. A separate public release catalog for publishing (PUB-01): signed BEP44 slots (8×4, TTL 3600 s) and compressed chunks of the signed manifest, search/import with Ed25519 signature verification and publisher-key pinning. Layers are really downloaded from DHT nodes over signed RPC with SHA-256 verification, catalog cache 30 s, R7 order (critical layers first). Announcements are signed with HMAC-SHA256, DHT records with an Ed25519 key from the same secret. TLS over the HMAC channel with a certificate derived from the network secret; replay protection and SHA-256 checks against the manifest (R1/R9/R12) |
 | Distributed RPC | `distributed` mode: activations are computed by local layers and remote nodes over signed `POST /v1/forward` via TLS; the node response is checked by signature and hash, the route comes from the planner |
 | GGUF kernel | GGUF v3 tensor loader (F32/F16/BF16/Q4_0/Q4_1/Q5_0/Q5_1/Q8_0, K-quants Q4_K/Q5_K/Q6_K including Q4_K_M/Q5_K_M/Q6_K) and a real RMSNorm → attention (RoPE + GQA) → SwiGLU block; enabled automatically when a node has a real `.gguf`, otherwise a deterministic stub runs |
 | KV cache | the layer owner receives KV in the request and returns the updated sliding window; format `{"k": [...], "v": [...]}` with legacy list KV for compatibility, separate K/V are SHA-256 checked and live only inside one generation (R14) |
@@ -419,7 +433,12 @@ This is a working end-to-end prototype, not a production P2P network. In particu
 - TLS over HMAC is enabled by default; it can be disabled by clearing the **TLS over the node
   HMAC channel** flag in settings (for example, for plain HTTP debugging);
 - license moderation and the takedown catalog are only checks for explicit NC/gated labels in
-  `core/rules.py`.
+  `core/rules.py`;
+- the public release catalog (PUB-01) lives in BEP44 slots with a 1-hour TTL and is republished
+  in the background; concurrent writes to one slot may temporarily overwrite an entry (no CAS in
+  libtorrent 2.1); for cross-Internet visibility both machines need the same `mesh_secret`, public
+  DHT, an external host (`layer_node_host`) and forwarded TCP/UDP node ports — otherwise the
+  catalog entry may be found, but layers cannot be downloaded from the home node.
 
 Vote binding to a release and layer hash from the signed manifest (R21), source checking against
 the DHT/LAN catalog with key-reuse control (R22), and confirmation of a vote by real byte exchange
