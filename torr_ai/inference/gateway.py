@@ -24,7 +24,7 @@ from ..core.multimodal import (
     fetch_openai_capabilities,
 )
 from ..core.rules import can_run
-from .adapters import BaseAdapter, DemoAdapter, DistributedAdapter, GenerationChunk, OpenAICompatAdapter, RuntimeManager
+from .adapters import BaseAdapter, DistributedAdapter, GenerationChunk, OpenAICompatAdapter, RuntimeManager
 from .node import RemoteLayerClient, ensure_layer_kernel
 from .planner import build_plan
 from .tokenizer import tokenizer_for_model
@@ -56,7 +56,7 @@ class ChatGateway:
         self.store = store
         self.runtime = runtime
         self.ledger = ledger
-        self.adapter: BaseAdapter = DemoAdapter()
+        self.adapter: BaseAdapter | None = None
         self._active: dict[str, GenerationHandle] = {}
         self._lock = threading.Lock()
         self.last_activity = time.time()
@@ -129,7 +129,8 @@ class ChatGateway:
         """DIST-08: доступен ли реальный forward для релиза + причина fallback.
 
         Результат кэшируется по (release_id, путь, mtime, размер): UI честно
-        показывает real/demo до отправки, а не только по факту ответа.
+        показывает доступность реального forward до отправки, а не только по
+        факту ответа.
         """
         mode = str(self.settings.inference_mode or "")
         if mode != "distributed":
@@ -183,9 +184,11 @@ class ChatGateway:
                 self.settings.inference_model,
             )
         else:
-            self.adapter = DemoAdapter()
+            raise ValueError(f"неизвестный режим инференса: {self.settings.inference_mode}")
 
     def set_mode(self, mode: str) -> None:
+        if mode not in ("distributed", "openai", "llama-server"):
+            raise ValueError(f"неизвестный режим инференса: {mode}")
         self.settings.inference_mode = mode
         self._configure_adapter()
 
@@ -216,7 +219,7 @@ class ChatGateway:
 
     @property
     def mode_label(self) -> str:
-        return {"demo": "демо-генератор", "openai": "OpenAI-совместимый API", "llama-server": "llama-server", "distributed": "распределённый RPC"}.get(
+        return {"openai": "OpenAI-совместимый API", "llama-server": "llama-server", "distributed": "распределённый RPC"}.get(
             self.settings.inference_mode, self.settings.inference_mode
         )
 
@@ -303,7 +306,7 @@ class ChatGateway:
                     return
                 # Внешние бэкенды (openai/llama-server) не зависят от состояния
                 # торрент-релиза: им нужен только доступный сервер/модель.
-                needs_model = self.settings.inference_mode in ("demo", "distributed")
+                needs_model = self.settings.inference_mode == "distributed"
                 plan = None
                 if entry is not None:
                     if self.orchestrator is not None:

@@ -7,16 +7,11 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import io
 import json
-import math
 import mimetypes
 import re
-import struct
 import time
 import urllib.request
-import wave
-import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -485,51 +480,3 @@ def prompt_with_attachments(prompt: str, attachments: list[ChatAttachment] | Non
         return text
     labels = ", ".join(f"{item.kind}: {item.name}" for item in attachments)
     return f"{text}\n[Вложения: {labels}]" if text else f"[Вложения: {labels}]"
-
-
-def make_demo_image(text: str = "", width: int = 320, height: int = 160) -> bytes:
-    """Детерминированная PNG-картинка для демо-режима генерации."""
-    seed = int.from_bytes(hashlib.sha256(text.encode("utf-8")).digest()[:4], "big")
-    rows: list[bytes] = []
-    for y in range(height):
-        row = bytearray()
-        for x in range(width):
-            wave = (x + y + seed % 64) % 96
-            row.extend(
-                (
-                    40 + (x * 90 // max(1, width)),
-                    60 + (wave * 2),
-                    110 + (y * 90 // max(1, height)),
-                )
-            )
-        rows.append(bytes(row))
-    raw = b"".join(b"\x00" + row for row in rows)
-
-    def chunk(tag: bytes, payload: bytes) -> bytes:
-        return (
-            struct.pack(">I", len(payload))
-            + tag
-            + payload
-            + struct.pack(">I", zlib.crc32(tag + payload) & 0xFFFFFFFF)
-        )
-
-    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b"")
-
-
-def make_demo_audio(seconds: float = 1.2) -> bytes:
-    """Небольшой WAV-сигнал для демо-режима озвучки."""
-    rate = 8000
-    frames = int(rate * max(0.2, min(seconds, 5.0)))
-    buffer = io.BytesIO()
-    with wave.open(buffer, "wb") as wav:
-        wav.setnchannels(1)
-        wav.setsampwidth(2)
-        wav.setframerate(rate)
-        samples = bytearray()
-        for index in range(frames):
-            envelope = min(1.0, index / 400.0, (frames - index) / 800.0)
-            value = int(9000 * envelope * math.sin(2 * math.pi * 440 * index / rate))
-            samples.extend(struct.pack("<h", value))
-        wav.writeframes(bytes(samples))
-    return buffer.getvalue()

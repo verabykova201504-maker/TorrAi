@@ -42,7 +42,7 @@ python tests/smoke_ui.py                         # headless UI smoke test
 $env:PYTHONPATH='.'; python tests/simulate_process.py  # end-to-end simulation
 ```
 
-The end-to-end simulation covers demo chat, an OpenAI-compatible chat, adding/seeding/publishing
+The end-to-end simulation covers a real chat on a tiny GGUF, an OpenAI-compatible chat, adding/seeding/publishing
 a release, bundles, an agent fetched by URL, downloading layers over DHT, the download and
 generation queues, and incomplete-download healing.
 
@@ -53,10 +53,12 @@ The first launch creates `~/.torrai`:
 - `trust/dev_key.key` — local Ed25519 catalog key;
 - `catalog.json`, `state/torrai.sqlite3`, `settings.json`.
 
-A demo release is added automatically: a sparse ~2.1 GB file, 24 layers, a signed manifest. In
-demo mode it is considered ready immediately (real weights are not downloaded), so chat works at
-once; in other modes progress starts from zero. Demo replies are synthetic diagnostics of
-streaming/UI, not answers from a real language model.
+An empty release list is the normal state: add a model via **+ Add** (URL, file, `.torrent` or
+magnet). There are no automatic releases or imitations at startup. Chat also starts empty:
+deleting the last chat does not recreate one, and a session is saved only after the first message
+or an explicit **New chat**. Answers come only from a real model: local forward, distributed
+layers, or an external OpenAI-compatible server; if the model or a layer is unavailable, chat
+shows an explicit error.
 
 ## First launch and hybrid network
 
@@ -78,17 +80,17 @@ The **Settings** tab works in automatic mode by default: the model directory, sp
 context size, and the mode are chosen from free disk space and RAM. Usually pressing **Save
 settings** is enough. **Restore auto settings** resets everything to the recommended values, and
 **Advanced settings** opens expert parameters (ports, keys, R12/R20–R33 flags) only when needed.
-A choice made in the simple form (including Demo) is preserved while advanced settings are open —
+A choice made in the simple form is preserved while advanced settings are open —
 the old value in an advanced field does not overwrite it. Separate HDD/SSD folders/quotas,
 GPU/VRAM and queue limits are also hidden under advanced settings, keeping the simple mode short.
 
-Chat becomes active only after the model is 100% downloaded in demo and distributed modes. The chat
+Chat becomes active only after the model is 100% downloaded in distributed mode. The chat
 model picker lists every release, including downloading and partial models, with progress in
 percent: such a model can be selected, but the input field and send button stay disabled until the
 download is complete and verified, and chat shows the reason. In llama-server mode you need a path
 to the server binary; in local API mode you need an address and model name. These modes do not
 depend on torrent release progress. While the required model is not available, the input field and
-send button are disabled and chat explains the reason and the next step. A real text answer comes from a connected OpenAI-compatible server (for example Ollama/LM Studio) or from llama-server mode with a configured `llama-server` path and a local GGUF. The demo and distributed-RPC modes currently show a diagnostic stub/protocol check, not a real LLM answer; the chat marks this explicitly.
+send button are disabled and chat explains the reason and the next step. A real text answer comes from a connected OpenAI-compatible server (for example Ollama/LM Studio), from llama-server mode with a configured `llama-server` path and a local GGUF, or from distributed mode with real forward. If layers or weights are unavailable, an explicit error (`real_forward_unavailable` and similar codes) is returned instead of an answer — there are no imitations or stubs.
 
 Chat generation parameters use a compact table ("name · Auto · control · value"): temperature, diversity (Top-P), answer length, context memory, and seed each have an **Auto** checkbox. Auto is enabled by default — the slider is hidden and the value is calculated and applied automatically (temperature 0.7, Top-P 0.9, answer length up to 512 tokens depending on context, context chosen from RAM and the resource profile, random seed). Each parameter's description lives in its tooltip; clear **Auto** to reveal the slider and set it manually.
 
@@ -267,15 +269,11 @@ and the first token arrives after 30 seconds, increase **Runtime timeout** in ad
 **Option B — the app launches llama-server.**
 Mode `llama-server`, provide the binary path and arguments.
 
-**Option C — no model.** Mode `demo`: a deterministic generator that exercises the whole UI,
-streaming, API and statistics without weights. Its messages are marked as diagnostics, not real
-Llama answers.
-
-**Option D — distributed prototype.** Mode `distributed`: the planner assigns local and remote
-layers; local layers apply a deterministic function and remote layers go through signed RPC to
-discovered nodes. If a real GGUF is in the cache/release, the real kernel runs for
-F32/F16/BF16/Q4_0/Q4_1/Q5_0/Q5_1/Q8_0 and K-quants Q4_K/Q5_K/Q6_K with separate K/V; other types (Q2_K/Q3_K/IQ/TQ)
-use the stub. Without real weights this is still only route diagnostics, not a model answer.
+**Option C — distributed prototype.** Mode `distributed` (default): the planner assigns local and
+remote layers; local layers run on the real GGUF kernel, remote layers go through signed RPC to
+discovered nodes. The real kernel runs for F32/F16/BF16/Q4_0/Q4_1/Q5_0/Q5_1/Q8_0 and K-quants
+Q4_K/Q5_K/Q6_K with separate K/V; unsupported types (Q2_K/Q3_K/IQ/TQ) and unavailable layers return
+an explicit error instead of an imitation answer.
 
 ## Chat adaptation to model modalities
 
@@ -292,11 +290,13 @@ Inference → Model capabilities** (`auto`, `text`, `vision`, `audio`, `multimod
 `/v1/images/generations` and `/v1/audio/speech`) and the attachment size limit.
 
 For OpenAI-compatible chat, attachments are sent as standard content parts: `image_url` with a
-data URL and `input_audio` with base64; dialog history is sent with the current request. Demo mode
-generates a test PNG image and a WAV signal so the whole interface can be checked without weights.
+data URL and `input_audio` with base64; dialog history is sent with the current request. Images
+and audio are produced only by a model or server that declares such modalities; without them the
+corresponding buttons are hidden and the request returns an explicit error.
 
-Real weights are not included in the repository. The demo manifest is synthetic: it verifies
-signing/quota/layer mechanics but contains no real tensors.
+Real weights are not included in the repository. Models are added by import (URL, file,
+`.torrent` or magnet); synthetic manifests and demo releases no longer exist. Tests use their own
+tiny GGUF fixtures.
 
 The **🌐 Layer nodes** button on the main toolbar shows discovered nodes (including ones found via
 DHT), their reputation and source, lets you verify a signature, run a test layer computation and
@@ -387,7 +387,7 @@ This is a working end-to-end prototype, not a production P2P network. In particu
 - web-seeds download layers via HTTP Range or URL templates and always verify the manifest
   SHA-256; BEP19 `url-list` is read from `.torrent` and used by both libtorrent and the layer
   loader; WebTorrent/WebRTC signaling is unavailable in libtorrent 2.1, so browser WebRTC peers are
-  not supported; the demo release is not served by web-seeds;
+  not supported; releases without ready verified files are not served by web-seeds;
 - credits are local accounting for one user, without consensus or cross-machine double-spend
   protection. R31 adds a payer-signed permission with a limit and monotonic number, so the same
   voucher cannot be presented twice to the same node, but different nodes still do not see each

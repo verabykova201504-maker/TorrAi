@@ -3,7 +3,7 @@
 > 🌐 **Язык / Language:** **Русский** · [English](PLAN.en.md) · [Правила](RULES.md) · [Архитектура](ARCHITECTURE.ru.md) · [Подробно](README.ru.md)
 
 **Статус:** живой документ. Обновляется в том же коммите, что и код (правило W7).
-**Версия плана:** 2.11 · 2026-12-13
+**Версия плана:** 2.12 · 2026-12-14
 **Цель:** довести TorrAi от сквозного демо-прототипа до полностью рабочего
 локального и распределённого прототипа с понятным, предсказуемым интерфейсом.
 
@@ -142,7 +142,7 @@
 |---|---|---|---|
 | **M0. Стабилизация** | Убрать P0-дефекты и закрыть их тестами | URL-импорт и `llama-server` работают; mojibake нет; тесты зелёные | P0 |
 | **M1. Жизненный цикл модели** | Реальный импорт, проверка, раскладка, докачка, сидинг | Модель проходит путь файл/URL → проверка → торрент → второй узел | P0/P1 |
-| **M2. Локальный инференс** | Надёжный `llama-server`/`openai`, честный `demo` | Реальные токены, стриминг, Stop, ошибки, метрики | P1 |
+| **M2. Локальный инференс** | Надёжный `llama-server`/`openai` и только реальный forward | Реальные токены, стриминг, Stop, ошибки, метрики | P1 |
 | **M3. Распределённый инференс** | Реальный forward по слоям | Токенизатор + эмбеддинги + LM-head + сэмплер + RPC | P1 |
 | **M4. Интерфейс и UX** | Полный, понятный, локализованный UI | Definition of Done §1.2 | P1 |
 | **M5. Доверие и кредиты** | Честные границы и устойчивость | Нет ложных обещаний; критические сценарии покрыты | P2 |
@@ -176,7 +176,7 @@
 | MODEL-01 | P0 | ✅ Мастер импорта `ImportWizardDialog` (источник → параметры → проверка, кнопка «Далее» блокируется до валидного источника): URL открывается в существующем диалоге с прогрессом (пресет полей), локальный `.gguf` — фоновый воркер с прогрессом, `.torrent`/magnet — синхронно; единая валидация и диспетчер `ApplicationService.import_model` + `validate_import_source` (+ `parse_magnet_infohash` hex/base32); старые диалоги сохранены | `ui/dialogs.py`, `ui/torrents_view.py`, `app/service.py`, `swarm/bep19.py`, `tests/` |
 | MODEL-02 | P1 | ✅ Импорт из Hugging Face: `normalise_huggingface_url` (`blob`/`raw` → `resolve`, `hf.co` → `huggingface.co`) применяется в валидации источника, URL-импорте и загрузке агента; страница репозитория без файла отклоняется понятной ошибкой; имя файла — из прямой ссылки | `pack/fetch.py`, `service.py`, `tests/` |
 | MODEL-03 | P1 | ✅ Карта слоёв из GGUF-тензоров (общий индекс `_read_gguf_tensor_index` с dtype); смещения в `[data_offset, total)` и положительные размеры слоёв проверяются с понятной ошибкой (fallback в синтетику — с логом); `gguf_tensor_summary` считает типы тензоров и при неизвестных кодах dtype импорт логирует предупреждение | `storage/cache.py`, `inference/gguf.py`, `tests/` |
-| MODEL-04 | P0 | ✅ Расклад: каталог релиза (`.../models--<id>/snapshots`) + `model/<name>` — один источник истины (`torr_ai/core/paths.py`: `model_relative_path`, `torrent_root_name`, `torrent_save_path`; общий `build_torrent_bytes` в `swarm/bep19.py`) для манифеста, торрента и `save_path`; демо- и magnet-манифесты тоже под `model/`; интеграционный тест URL-импорта | `core/models.py`, `core/paths.py`, `pack/bundle.py`, `swarm/backend.py`, `swarm/bep19.py`, `tests/` |
+| MODEL-04 | P0 | ✅ Расклад: каталог релиза (`.../models--<id>/snapshots`) + `model/<name>` — один источник истины (`torr_ai/core/paths.py`: `model_relative_path`, `torrent_root_name`, `torrent_save_path`; общий `build_torrent_bytes` в `swarm/bep19.py`) для манифеста, торрента и `save_path`; magnet-манифесты тоже под `model/`; интеграционный тест URL-импорта | `core/models.py`, `core/paths.py`, `pack/bundle.py`, `swarm/backend.py`, `swarm/bep19.py`, `tests/` |
 | MODEL-05 | P1 | ✅ Докачка: после перезапуска фоновая проверка синхронизирует hash-проверенные куски (`verify_piece_map`, статус PARTIAL с «кусков N/M», прогресс по факту с диска) и снова ставит релиз в `_wait_for_peers` для автопродолжения; `heal_incomplete` работает в статусе HEALING и завершается PARTIAL/READY; в деталях — счётчик готовых кусков | `service.py`, `swarm/`, `trust/signing.py`, `ui/details_panel.py`, `tests/` |
 | MODEL-06 | P1 | ✅ Проверка/перепроверка: структурированный `ApplicationService.recheck_report` (подпись/вердикт, SHA-256 файлов, `verify_piece_map` по кускам, `layer_integrity_map` по слоям) и многострочный отчёт в диалоге «Проверка» вместо обрезанного списка ошибок | `trust/signing.py`, `app/service.py`, `ui/torrents_view.py`, `tests/` |
 | MODEL-07 | P1 | ✅ Сидинг: публикация только с явным согласием (`publish_release(consent=...)`, без него PermissionError R3; UI — диалог согласия, автопубликация — флажок пользователя); лицензия NC/gated блокируется в `can_seed` (R12); hardlink-вид ставит read-only на fallback-копии (hardlink делит inode с кэшем); лимит upload применяется к живой libtorrent-сессии без перезапуска (`set_upload_limit` + хук в настройках) | `service.py`, `core/rules.py`, `storage/cache.py`, `swarm/backend.py`, `ui/`, `tests/` |
@@ -191,29 +191,30 @@
 | INFER-01 | P1 | ✅ `llama-server`: запуск с аргументами из настроек (`-m/--host/--port`, GPU-оверрайд), поллинг `GET /health` до `llama_health_timeout_s` (503 = загрузка), порт — поле `Settings.llama_port`, stdout/stderr в `logs/llama-server.log` с хвостом последней строки в ошибке раннего выхода, остановка terminate/kill и перезапуск нездорового активного процесса; по таймауту процесс останавливается | `inference/adapters.py`, `core/models.py`, `tests/` |
 | INFER-02 | P1 | ✅ `llama-server`: crash/timeout даёт понятную ошибку (ранний выход — с хвостом лога, таймаут — с портом и путём лога, отказ соединения в стриме — с подсказкой про `logs/llama-server.log`); флаг `llama_auto_restart` включает один повторный запуск, счётчик `restarts`, публичный `restart()`; нездоровый активный процесс перезапускается в `ensure()` | `inference/adapters.py`, `core/models.py`, `tests/` |
 | INFER-03 | P1 | ✅ `openai`: self-loop guard и таймауты (были), retry до получения ответа (refused/reset/timeout/502/503/504, без дублей стрима), `list_models()` по `GET /models`, модальности image/audio/transcribe (были) | `inference/adapters.py`, `tests/` |
-| INFER-04 | P1 | ✅ `demo`: текст ответа всегда начинается с «[Демо-режим]… не ответ реальной модели»; `GenerationStats.demo=True` у демо- и распределённого (демо-текст) адаптеров, пометка «· демо (не модель)» в UI, поле `demo` в нестриминговом API-ответе | `inference/adapters.py`, `ui/chat_view.py`, `inference/api.py`, `tests/` |
-| INFER-05 | P1 | ✅ Стриминг: Stop/отмена во всех адаптерах завершается финальным чанком с метриками (demo/distributed отмена в prefill больше не возвращает голый `return` без финального чанка; OpenAI — финальный чанк после break); TTFT и tok/s в финальной статистике | `gateway.py`, `api.py`, `chat_view.py`, `inference/adapters.py`, `tests/` |
+| INFER-04 | P1 | ✅ Было: `demo`-ответы честно помечались (`GenerationStats.demo`, UI/API). Закрыто задачей DEMO-01: демо-режим удалён полностью, `GenerationStats.demo` и поле `demo` в API больше не существуют; старые записи статистики с ключом `demo` фильтруются при загрузке | `inference/adapters.py`, `ui/chat_view.py`, `inference/api.py`, `app/state.py`, `tests/` |
+| INFER-05 | P1 | ✅ Стриминг: Stop/отмена во всех адаптерах завершается финальным чанком с метриками (distributed отмена в prefill больше не возвращает голый `return` без финального чанка; OpenAI — финальный чанк после break); TTFT и tok/s в финальной статистике | `gateway.py`, `api.py`, `chat_view.py`, `inference/adapters.py`, `tests/` |
 | INFER-06 | P1 | ✅ Ошибки: `GenerationChunk.error/error_code` (`runtime_timeout`, `runtime_unavailable`, `runtime_http_<код>`, `layer_rpc_error`, `model_not_ready`, `route_lost`, `inference_error`…), подсказки в тексте, кнопка «↻ Повторить» в чате после ошибки, `error{code,message}` в SSE API | `inference/`, `ui/chat_view.py`, `tests/` |
 | INFER-07 | P1 | ✅ GGUF-ядро: `SUPPORTED_DTYPES`/`is_supported_dtype` (F32/F16/BF16/Q4_0/Q4_1/Q5_0/Q5_1/Q8_0/Q4_K/Q5_K/Q6_K), чтение тензоров через per-call mmap с fallback на seek/read, `supports()` требует поддерживаемых dtype всех тензоров слоя, `ensure_layer_kernel` логирует предупреждение при fallback в stub вместо молчаливого исключения | `inference/gguf.py`, `node.py`, `tests/` |
 | INFER-08 | P2 | ✅ GPU-offload слоёв по VRAM: `llama_server_args` пробрасывает `-ngl/--main-gpu/--tensor-split` из настроек GPU/VRAM/tensor_split; применяется в RuntimeManager при запуске llama-server | `core/autoconfig.py`, `inference/adapters.py`, `tests/` |
 | INFER-09 | P2 | ✅ Мультимодальность OpenAI-режима: image_url/input_audio content parts, генерация image/audio и транскрипция в адаптере, лимит размера вложений `max_attachment_mb` в `load_attachment` | `core/multimodal.py`, `inference/adapters.py`, `tests/` |
+| DEMO-01 | P1 | ✅ Полное удаление демо-режима: нет `DemoAdapter`, режима `demo`, демо-релиза/кнопки/bootstrap, `Catalog.sample_manifest`, `ApplicationService.add_demo`, `GenerationStats.demo`, `Settings.demo_tokens_per_sec`, демо-медиа и демо-фолбэков; `inference_mode` по умолчанию `distributed`, старые `"demo"` в `settings.json` мигрируют в `"distributed"`; `ChatGateway.set_mode` отвергает неизвестный режим; `StateStore.load_messages` игнорирует легаси-ключ `demo` в статистике; distributed без реального GGUF/слоёв возвращает явный `real_forward_unavailable`/`tokenizer_error`, а не имитацию. Критерии: `grep -ri demo torr_ai/` пуст (кроме миграции/комментариев), 316 unit/integration тестов, UI smoke и все simulate-* зелёные, RU/EN документация обновлена | `inference/`, `app/`, `ui/`, `tools/`, `tests/`, `docs/` |
 
 ### M3. Распределённый инференс (P1)
 
 Целевой путь: pipeline-parallel по диапазонам слоёв. Координатор держит токенизатор,
 эмбеддинги, LM-head и сэмплер; узлы применяют свои диапазоны слоёв и возвращают активации
-и обновлённый KV. Демо-имитация остаётся только в `demo` и никогда не маскируется под реальный ответ.
+и обновлённый KV. Если слои или веса недоступны, возвращается явная ошибка, а не имитация.
 
 | ID | P | Задача и критерий приёмки | Файлы |
 |---|---|---|---|
 | DIST-01 | P1 | ✅ Загрузка токенизатора из GGUF (`GgufTokenizer.from_gguf`: vocab, merges, scores, special/bos/eos/unk), byte-level BPE encode/decode с llama-претокенизацией, SentencePiece fallback без merges, `tokenizer_for_model` | `inference/tokenizer.py` (новый), `inference/gguf.py`, `tests/` |
 | DIST-02 | P1 | ✅ Эмбеддинги и LM-head: `GgufFile.embedding_info` (2D/dtype/hidden/vocab сверки, tied embeddings, ожидаемый размер словаря), `GGUFLayerKernel.embedding_vector/logits`, `ensure_layer_kernel` отклоняет несогласованные embedding/output с предупреждением | `inference/gguf.py`, `node.py`, `tests/` |
 | DIST-03 | P1 | ✅ Сэмплер `inference/sampler.py`: `SamplingParams.from_chat_params` (ChatParams дополнен top_k/repetition_penalty/stop), temperature→top-k→top-p, repetition penalty, seed-детерминизм, `truncate_at_stop`/`partial_stop_suffix_len` для стриминга | `inference/sampler.py` (новый), `core/models.py`, `tests/` |
-| DIST-04 | P1 | ✅ Реальный forward: при наличии токенизатора+ядра GGUF координатор делает encode → embedding lookup → слои по плану (локально через ядро / удалённо RPC) → LM-head → сэмплер → стриминг декодированных токенов со stop-обработкой; embed/output слои не применяются дважды; без реального GGUF — прежняя stub-ветка с `demo=True` | `inference/adapters.py`, `inference/node.py`, `inference/gateway.py`, `tests/` |
+| DIST-04 | P1 | ✅ Реальный forward: при наличии токенизатора+ядра GGUF координатор делает encode → embedding lookup → слои по плану (локально через ядро / удалённо RPC) → LM-head → сэмплер → стриминг декодированных токенов со stop-обработкой; embed/output слои не применяются дважды; без реального GGUF/слоёв возвращается явная ошибка `real_forward_unavailable`, а не заглушка | `inference/adapters.py`, `inference/node.py`, `inference/gateway.py`, `tests/` |
 | DIST-05 | P1 | ✅ KV-кэш на владельце: серверное LRU-хранилище сессий (`session` в RPC, без передачи KV в теле), скользящее окно при load/store, проверка `kv_sha256` на клиенте; без session — прежний stateless режим | `inference/node.py`, `inference/adapters.py`, `tests/` |
 | DIST-06 | P1 | ✅ RPC hardening: TLS+HMAC (было), таймауты (было), retry транзиентных сбоев с переподписью запроса на каждой попытке, HTTP-ошибки с телом ответа, параметр cancel (проверка перед попыткой), лимиты переходов R10/R16 в планировщике/gateway (были) | `inference/node.py`, `inference/adapters.py`, `tests/` |
 | DIST-07 | P1 | ✅ Тест корректности: фиксированный seed (детерминизм двух прогонов), независимый референс блока на позиции 0 и сверка с настоящим бинарём llama.cpp b12977 (`tools/compare_llama.py`): токены жадной генерации совпали по id на 6 шагов, вероятности первого шага — с diff ≤4e-4. По ходу исправлены ggml-layout тензоров, SwiGLU, interleaved RoPE и финальный norm; в CI бинаря нет, сверка остаётся ручным шагом | `tests/`, `inference/gguf.py`, `tools/compare_llama.py` |
-| DIST-08 | P1 | ✅ UI честно показывает режим до отправки: `ChatGateway.real_forward_probe` (кэш по пути/mtime) → подпись в чате («реальный forward» / «демо-протокол (fallback): причина») и строка в табе «Инференс» деталей релиза | `inference/gateway.py`, `ui/chat_view.py`, `ui/details_panel.py`, `tests/` |
+| DIST-08 | P1 | ✅ UI честно показывает режим до отправки: `ChatGateway.real_forward_probe` (кэш по пути/mtime) → подпись в чате («реальный forward» / «real forward недоступен: причина») и строка в табе «Инференс» деталей релиза | `inference/gateway.py`, `ui/chat_view.py`, `ui/details_panel.py`, `tests/` |
 | DIST-09 | P2 | ✅ Явный отказ для неподдерживаемых квантов: общий хвост импорта проверяет типы тензоров GGUF и отклоняет Q2_K/Q3_K/IQ и т.п. с понятным сообщением (поддерживаются F32/F16/BF16/Q4_0/Q4_1/Q5_0/Q5_1/Q8_0/Q4_K/Q5_K/Q6_K); неизвестные коды dtype остаются предупреждением | `app/service.py`, `storage/cache.py`, `tests/` |
 | DIST-10 | P2 | ✅ Бенчмарк распределённого тракта: `tools/benchmark.py` меряет forward (токены/с) и RPC RTT; отдельный двухпроцессный прогон `tests/simulate_two_nodes.py` — генерация через RPC к основному узлу, убийство процесса, ошибка в стриме, телеметрия clone-down → reroute на запасной клон → тот же текст; юнит-тест `DistributedRerouteTests`. Оговорка: два процесса на одной машине, физические две машины не проверялись | `tools/benchmark.py`, `tests/`, `ui/statistics_view.py` |
 | DIST-11 | P2 | ✅ RPC-активации реальных размерностей: `MAX_ACTIVATION_DIM` 256 → 16384 (как `GGUFLayerKernel.MAX_DIM`), `MAX_FORWARD_BODY` 2 → 16 МБ. До фикса распределённая генерация SmolLM2 падала с «активация должна содержать 1..256 чисел»; после — тот же текст « Paris.», что локально, за 4.0 с; тесты валидации и широкого RPC-forward зелёные. Stateless-KV при огромном hidden всё равно ограничен телом запроса — для него нужен сессионный KV (DIST-05) | `inference/node.py`, `tests/` |
@@ -239,6 +240,7 @@
 | UI-12 | P2 | ✅ Статистика: экспорт CSV по релизам (UTF-8 BOM для Excel); графики скоростей — в табе «Скорость» деталей, отдельной визуализации трендов нет | `ui/statistics_view.py`, `tests/` |
 | UI-13 | P2 | ✅ Лог: фильтр по уровню (все/ошибки/предупреждения) и поиску по тексту, копирование в буфер, сохранение в файл; строки буферизуются для перефильтрации | `ui/main_window.py`, `tests/` |
 | UI-14 | P2 | ✅ Узкое окно и высокий DPI: минимальный размер главного окна снижен до 520×340 (MinSize/FitToScreen/панель деталей), проверка запуска на 520×340 без обрезки в smoke-сценарии | `ui/main_window.py`, `ui/theme.py`, `ui/torrents_view.py`, `tests/` |
+| CHAT-01 | P1 | ✅ Удаление последнего чата больше не создаёт новый: `ChatView` стартует с черновиком `ChatSession(id="")` и не сохраняет сессию при открытии/удалении; сессия создаётся только по первому сообщению (`_ensure_session`) или явной кнопке «Новый чат»; после удаления последнего чата список остаётся пустым, а ввод показывает черновик. Смена модели обновляет черновик без записи в БД. Критерии: регрессия в `tests/smoke_ui.py` (удалить последний чат → `sessions() == []`), unit-тест черновика, smoke зелёный | `ui/chat_view.py`, `tests/smoke_ui.py`, `tests/test_all.py` |
 
 ### M5. Доверие и кредиты (P2)
 
@@ -278,7 +280,7 @@
 | TEST-01 | P2 | ✅ Два сервиса E2E одной машины: `tests/simulate_two_services.py` — сервис A импортирует GGUF, публикует релиз (хеши слоёв) и слои в DHT (FakeDhtSession), сервис B (отдельный data_dir, пин ключа A) докачивает все слои, файл сходится побайтно, куски сверены, чат отвечает; сценарий exit 0. Попутно исправлены: `SwarmService.add` затирал VERIFIED куски импорта, `LayerInfo.offset` (слои одного куска перезаписывали друг друга), пометка куска VERIFIED только при полной побайтной комплектности, устаревший список квантов DIST-09. Оговорка: одна машина/процесс, физические машины не проверялись | `tests/`, `swarm/service.py`, `app/service.py`, `inference/node.py`, `storage/cache.py`, `core/models.py` |
 | TEST-02 | P2 | ✅ Рефреш верификации после докачки: `download_from_dht`/`download_from_webseeds` после полной загрузки кусков пересчитывают `entry.verification` через `_refresh_verification_after_download` (иначе integrity=False с момента add_torrent блокирует R13-run при STATUS READY); критерий выполнен — в двухсервисном сценарии `Verified/integrity=True` после докачки + тест `test_verification_refreshed_after_full_dht_download` | `app/service.py`, `tests/` |
 | TEST-03 | P2 | ✅ Web-seed диапазон по offset слоя: `WebSeedClient.candidates()` запрашивает `[layer.offset, +size)` вместо диапазона кусков (слои одного куска больше не получают чужие байты); двухсервисный E2E `tests/simulate_webseed_services.py` (A отдаёт файл по HTTP Range, B докачивает все слои через web-seed, файл сходится побайтно, верификация рефрешится) + юнит-тест диапазона; сценарий добавлен в CI вместе с `simulate_two_services.py` | `swarm/webseed.py`, `tests/`, `.github/workflows/ci.yml` |
-| TEST-04 | P2 | ✅ Аудит переходов по режимам: поток №11 в `tests/simulate_process.py` гоняет demo/openai/llama-server/distributed туда-обратно на одном сервисе (готовый/неготовый релиз → `model_not_ready`, мёртвый сервер → чистый error-чанк, отсутствие бинаря → `runtime_unavailable`, fake-процесс llama, отмена стрима ровно один терминальный чанк, pause/resume/seed/publish/recheck/remove); попутный фикс — ошибка токенизатора в distributed-real forward становится чистым чанком `tokenizer_error` вместо общего крэша стрима (регрессия в `RealForwardTests`). Все 11 потоков зелёные в CI на обеих ОС | `tests/`, `inference/adapters.py` |
+| TEST-04 | P2 | ✅ Аудит переходов по режимам: поток №11 в `tests/simulate_process.py` гоняет openai/llama-server/distributed туда-обратно на одном сервисе (готовый/неготовый релиз → `model_not_ready`, мёртвый сервер → чистый error-чанк, отсутствие бинаря → `runtime_unavailable`, fake-процесс llama, отмена стрима ровно один терминальный чанк, pause/resume/seed/publish/recheck/remove); попутный фикс — ошибка токенизатора в distributed-real forward становится чистым чанком `tokenizer_error` вместо общего крэша стрима (регрессия в `RealForwardTests`). Все 11 потоков зелёные в CI на обеих ОС | `tests/`, `inference/adapters.py` |
 | TEST-05 | P2 | ✅ Кросс-процессный wide-RPC: `tests/simulate_two_nodes.py --wide` — та же двухпроцессная схема (primary kill → clone-down → reroute) на фикстуре hidden=64/ff=128/2 блока, где RPC-активации шире старого лимита 256; критерий выполнен — exit 0 локально и в CI на обеих ОС (прогон `ed1fabe`, шаг E2E `completed/success` ×2) | `tests/`, `.github/workflows/ci.yml` |
 | TEST-06 | P2 | ✅ Проверка SmolLM2-360M из каталога: локальный первый шаг против llama.cpp b12977 — токенизация совпала, top-1 «Paris» и множество топ-5 совпали (префилл ~18 с); статус в `docs/MODELS.*.md` поднят со «ссылка жива» до «проверено локально» | `docs/MODELS.*.md` |
 | TEST-07 | P2 | ✅ Проверка Qwen2.5-1.5B из каталога: файл скачан (1.04 ГиБ), токенизация совпала, top-1 «Paris» и топ-4 совпали с llama.cpp b12977 (префилл ~116 с на CPU-ядре); статус в каталоге поднят до «проверено локально» | `docs/MODELS.*.md` |
@@ -286,9 +288,9 @@
 | TEST-09 | P2 | ✅ Sparse-кусочек по тензорным диапазонам: частичный URL-импорт сохраняет заголовок + embedding/output/output_norm + блоки в пределах лимита разрежённым файлом (`partial_keep_ranges`, стриминг с пробным парсингом заголовка); на Qwen2.5-0.5B: лимит 0.26 ГБ → диапазоны 264 МиБ, embedding побайтно совпал, распределённая генерация с отдельным процессом-узлом дала тот же «Paris.»; каталог обновлён | `storage/cache.py`, `app/service.py`, `tests/` |
 | TEST-10 | P2 | ✅ Sparse-кусочек для остальных моделей каталога: SmolLM2-360M (лимит 0.09 ГБ → 89 МиБ диапазонов, текст совпал с локальным «Paris,») и Qwen2.5-1.5B (лимит 0.45 ГБ → 449 МиБ диапазонов, текст «Paris.» совпал) — частичный URL-импорт + распределённая генерация с отдельным процессом-узлом; каталог обновлён | `docs/MODELS.*.md` |
 | TEST-11 | P2 | ✅ Лимит места и для локального файла: `import_local_model_file` принимает `max_size_gb`/`allow_partial` и делает sparse-кусочек как URL-путь; воркеры мастера и URL-диалога передают лимит и `allow_partial=True` (foreground URL-импорт раньше отклонял превышение вместо partial); регрессия тестом локального sparse-импорта | `app/service.py`, `ui/dialogs.py`, `tests/` |
-| TEST-12 | P2 | ✅ UI-переключение режимов в smoke: `tests/smoke_ui.py` гоняет demo → openai → llama-server → distributed → demo на живом окне (тип адаптера gateway, текст подсказки режима, доступность ввода без бинаря llama-server, real/fallback-подсказка для distributed) в CI на обеих ОС | `tests/smoke_ui.py` |
+| TEST-12 | P2 | ✅ UI-переключение режимов в smoke: `tests/smoke_ui.py` гоняет openai → llama-server → distributed на живом окне (тип адаптера gateway, текст подсказки режима, доступность ввода без бинаря llama-server, подсказка real/unavailable для distributed) в CI на обеих ОС | `tests/smoke_ui.py` |
 | TEST-13 | P2 | ✅ LAN-IP путь нодового RPC: probe + fetch_layer по не-loopback IPv4 этого же компьютера (ближайшая к двум физическим машинам проверка, достижимая на одном хосте) — TLS с pinned-сертификатом и `check_hostname=False` проходит по LAN-адресу, бинд 0.0.0.0; тест скипается только при отсутствии не-loopback интерфейса; локально по 192.168.x.x — probe/fetch OK; оговорка: вторая физическая машина по-прежнему не проверялась | `tests/test_all.py` (LayerNodeTests) |
-| TEST-14 | P2 | ✅ Стресс переключения моделей в UI-smoke: вторая демо-запись, 12 циклов `selectRow` между моделями + вкладка «Пиры» при живом таймере главного окна (регрессия ERR-11: до фикса offscreen это зависало в processEvents, на оконном бэкенде — нативный краш) — smoke ×2 локально зелёный | `tests/smoke_ui.py` |
+| TEST-14 | P2 | ✅ Стресс переключения моделей в UI-smoke: второй синтетический релиз, 12 циклов `selectRow` между моделями + вкладка «Пиры» при живом таймере главного окна (регрессия ERR-11: до фикса offscreen это зависало в processEvents, на оконном бэкенде — нативный краш) — smoke ×2 локально зелёный | `tests/smoke_ui.py` |
 | TEST-15 | P2 | ✅ Клик-стресс в UI-smoke: настоящие клики мыши (QTest) по строкам таблицы и вкладкам деталей — путь пользователя из-под оконного бэкенда (soak на реальных данных: 15 циклов кликов, таймер включён, выживает). Критерий выполнен — smoke ×2 локально и прогон `41716fd` (UI smoke success на обеих ОС, jobs API) | `tests/smoke_ui.py` |
 | ERR-01 | P2 | ✅ Ошибки эксплуатации из реального `~/.torrai`: (1) отменённый/упавший URL-импорт оставляет многогигабайтный `.part` в downloads — уборка в finally (найденный в пользовательских данных `.part` на 4.52 ГБ не удалён автоматически — решение за владельцем); (2) sparse-partial после перезапуска помечался UNVERIFIED вместо PARTIAL (размер файла = полный, size-проверка не видела частичности) — фоновая верификация пересчитывает куски по хешам и возвращает PARTIAL при частичной комплектности; регрессии тестами (cleanup на cancel, restart partial) | `app/service.py`, `tests/` |
 | ERR-02 | P2 | ✅ Ошибки эксплуатации из реального `~/.torrai`: (1) фоновый URL-импорт писал placeholder-манифест (total_size=0, без файлов) в БД до загрузки — после ошибки воркера запись оставалась навсегда («призрачный» релиз `local/url/qwen4…` в БД при пустом каталоге): placeholder не персистится, а на старте такие записи вычищаются; (2) стартовая загрузка уже скачанных релизов падала по квоте R5 (17+17 повторов «Не удалось загрузить торрент… квота исчерпана» в events): `reserve()` считал свои же файлы дважды (без исключения release_id), а `add_torrent` при загрузке из БД проверял полный размер вместо недостающих байтов — загрузка существующих записей квотой не гейтится, `reserve` считает только недостающие байты без учёта своих; регрессии тестами (failed background import не персистится, purge ghost на старте, повторный reserve без double-count, старт при крошечной квоте) — все зелёные, полный набор 293 теста | `app/service.py`, `storage/cache.py`, `tests/` |
@@ -311,7 +313,7 @@
 
 ### 5.1. Принципы
 
-1. **Честность.** Пользователь всегда видит, что реально, а что демо/имитация.
+1. **Честность.** Пользователь всегда видит, что реально, а что нет; имитаций нет.
 2. **Обратимость.** Любое долгое действие можно остановить; удаление — с подтверждением.
 3. **Предсказуемость.** Одинаковые состояния выглядят и называются одинаково.
 4. **Прогресс.** Долгая операция показывает этап, проценты, скорость и ETA.
@@ -352,7 +354,7 @@
 
 #### Главное окно
 
-- Пустое состояние: «Нет релизов» + «Добавить модель» + «Демо-модель».
+- Пустое состояние: «Нет релизов» + «Добавить модель».
 - Загрузка: скелетон/прогресс, а не пустой экран.
 - Ошибка: баннер с текстом, кодом и кнопкой «Повторить».
 
@@ -364,7 +366,7 @@
 - Сортировка по любой колонке, сохранение раскладки.
 - Контекстное меню: открыть, пауза, перепроверить, докачать, опубликовать, удалить.
 - Массовые действия для выбранных строк.
-- Бейджи: «демо», «частично», «карантин», «проверено», «сидинг».
+- Бейджи: «частично», «карантин», «проверено», «сидинг».
 
 #### Детали релиза
 
@@ -389,11 +391,11 @@
 
 #### Чат
 
-- Левая колонка: сессии и модели; поиск, переименование, удаление с подтверждением.
+- Левая колонка: сессии и модели; поиск, переименование, удаление с подтверждением. Удаление последнего чата оставляет пустой черновик и не создаёт новую сессию.
 - Центр: диалог, потоковый вывод, Stop, повтор, редактирование последнего сообщения.
 - Правая колонка: параметры (Auto/ручной), метрики, маршрут слоёв.
 - Вложения: drag&drop, предпросмотр, лимит размера, понятная ошибка.
-- Баннеры: «модель не готова», «демо-режим», «нет связи с узлом», «остановлено».
+- Баннеры: «модель не готова», «реальный forward недоступен», «нет связи с узлом», «остановлено».
 - Экспорт `.md` и копирование ответа.
 
 #### Настройки
@@ -486,7 +488,7 @@
 
 | Риск | Вероятность | Влияние | Мера |
 |---|---|---|---|
-| Реальные веса нельзя хранить в репозитории | Высокая | Среднее | Скачивание/импорт, демо без весов, лицензии |
+| Реальные веса нельзя хранить в репозитории | Высокая | Среднее | Скачивание/импорт, модели с лицензией, тестовые GGUF-фикстуры |
 | libtorrent недоступен на машине | Средняя | Высокое | Симуляция + явный статус, интеграционные тесты опциональны |
 | Распределённый forward сложнее, чем кажется | Высокая | Высокое | Сначала токенизатор/сэмплер, эталон llama.cpp, маленькая модель |
 | NAT/файрвол мешает DHT/LAN | Средняя | Среднее | LAN fallback, web-seeds, понятные ошибки |
@@ -528,7 +530,7 @@
 7. Запустить `python tools/check_docs.py` и релевантные тесты (W6).
 8. Сделать атомарный коммит `feat|fix|docs|test|refactor|chore: ... (ID)` и push в `origin/main` (W2/W3).
 9. Не маскировать сбой: если задача заблокирована, поставить ⛔ и указать причину.
-10. Не ослаблять R1–R33 и не выдавать демо/имитацию за реальный результат.
+10. Не ослаблять R1–R33 и не выдавать имитацию за реальный результат.
 
 ---
 
@@ -646,5 +648,6 @@
 | 2.09 | 2026-12-12 | TEST-15 ✅: клик-стресс переключения моделей во smoke (QTest, путь пользователя) |
 | 2.10 | 2026-12-13 | ERR-13 ✅: старт не падает на demo-bootstrap при превышенной квоте; add_demo переиспользует демо; старт предупреждает о сиротах кэша |
 | 2.11 | 2026-12-13 | ERR-13 ✅ (UI): кнопка «Очистить кэш без записей» в настройках; корректное определение сирот по `models--<release>` (живые релизы не задеваются) |
+| 2.12 | 2026-12-14 | DEMO-01 ✅: демо-режим удалён полностью (адаптер, настройки, релиз, медиа, фолбэки, API-поле); `inference_mode` по умолчанию `distributed`, легаси `"demo"` мигрирует; старые записи статистики фильтруются. CHAT-01 ✅: удаление последнего чата не создаёт новый — черновик сохраняется только при первом сообщении/явном «Новый чат» |
 | 1.82 | 2026-12-10 | TEST-10 ✅: sparse-кусочек доказан для SmolLM2-360M и Qwen2.5-1.5B (кросс-процессно, текст совпал с локальным) |
 | 1.83 | 2026-12-10 | TEST-11 ✅: лимит места работает и для локального файла (sparse); wizard/URL-воркеры прокидывают `allow_partial` |

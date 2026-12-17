@@ -157,11 +157,18 @@ class StateStore:
             return []
         return [ChatAttachment.from_dict(item) for item in items if isinstance(item, dict)]
 
+    @staticmethod
+    def _normalize_stats(raw: dict) -> dict:
+        """ERR-14: старый JSON со статистикой может содержать поля удалённых
+        версий (например, demo); фильтруем, чтобы GenerationStats(**raw) не падал."""
+        allowed = {field.name for field in dataclass_fields(GenerationStats)}
+        return {key: value for key, value in raw.items() if key in allowed}
+
     def load_messages(self, session_id: str) -> list[ChatMessage]:
         rows = self.conn.execute("SELECT * FROM messages WHERE session_id=? ORDER BY id", (session_id,)).fetchall()
         result = []
         for row in rows:
-            stats = GenerationStats(**json.loads(row["stats"])) if row["stats"] else None
+            stats = GenerationStats(**self._normalize_stats(json.loads(row["stats"]))) if row["stats"] else None
             if stats and "route" in stats.__dict__ and stats.route and isinstance(stats.route[0], dict):
                 from ..core.models import RouteHop
 

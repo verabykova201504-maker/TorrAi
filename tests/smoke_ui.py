@@ -33,6 +33,31 @@ def main() -> int:
     service.start()
     window = MainWindow(service)
     window.show()
+    # Signed synthetic manifests for table/selection tests (no demo bootstrap).
+    from torr_ai.core.models import FileInfo, Manifest
+    from torr_ai.storage.cache import build_synthetic_layer_map
+    from torr_ai.trust.signing import sign_manifest
+
+    def _smoke_manifest(release_id, name):
+        size = 4 * 1024 * 1024
+        return sign_manifest(
+            Manifest(
+                release_id=release_id,
+                name=name,
+                total_size=size,
+                piece_size=1024 * 1024,
+                files=[FileInfo("model.gguf", size)],
+                layers=build_synthetic_layer_map(size, 1024 * 1024, 4),
+            ),
+            service.signer,
+        )
+
+    service.add_torrent(
+        _smoke_manifest("local/smoke-first", "Smoke first"), defer_verify=True
+    )
+    service.add_torrent(
+        _smoke_manifest("local/smoke-second", "Smoke second"), defer_verify=True
+    )
     # UI-01: смена языка главного окна и кнопок чата без перезапуска.
     from torr_ai.ui import i18n as _i18n
 
@@ -67,7 +92,7 @@ def main() -> int:
     app.processEvents()
     assert window.torrents.table.accessibleName() == "Release table", window.torrents.table.accessibleName()
     # TEST-12: переключение режимов вживую — адаптер, подсказка, доступность.
-    from torr_ai.inference.adapters import DemoAdapter, DistributedAdapter, OpenAICompatAdapter
+    from torr_ai.inference.adapters import DistributedAdapter, OpenAICompatAdapter
 
     def _switch_mode(mode):
         service.settings.inference_mode = mode
@@ -85,12 +110,13 @@ def main() -> int:
     _switch_mode("distributed")
     assert isinstance(service.gateway.adapter, DistributedAdapter)
     _is_real, _why = service.gateway.real_forward_probe(window.chat.current_entry())
-    _expected_hint = _i18n.t("chat.mode_real") if _is_real else _i18n.t("chat.mode_fallback", why=_why)
+    _expected_hint = (
+        _i18n.t("chat.mode_real")
+        if _is_real
+        else _i18n.t("chat.mode_unavailable", why=_why)
+    )
     assert window.chat.lbl_mode_hint.text() == _expected_hint
-    _switch_mode("demo")
-    assert isinstance(service.gateway.adapter, DemoAdapter)
-    assert window.chat.lbl_mode_hint.text() == _i18n.t("chat.mode_demo")
-    assert window.chat.input.isEnabled()
+    assert not window.chat.input.isEnabled()  # без готовой модели чат закрыт
     # UI-06: поиск по настройкам прячет неподходящие строки.
     window.settings.chk_auto.setChecked(False)
     app.processEvents()
@@ -125,8 +151,6 @@ def main() -> int:
     window.torrents.status_combo.setCurrentIndex(0)
     app.processEvents()
     # ERR-11/TEST-14: стресс переключения моделей при живом таймере окна.
-    second = service.catalog.sample_manifest("hf/demo/smoke-second")
-    service.add_torrent(second)
     window.torrents.refresh()
     app.processEvents()
     assert window.torrents.proxy.rowCount() >= 2, window.torrents.proxy.rowCount()
@@ -182,7 +206,32 @@ def main() -> int:
     assert len(service.gateway.sessions()) == sessions_before, "startup created extra chat session"
     second_chat.close()
     app.processEvents()
+    # CHAT-01: удаление последнего чата не создаёт новый.
+    from PySide6.QtWidgets import QMessageBox as _QMessageBox
+
+    assert service.gateway.sessions() == []
+    chat = ChatView(service)
+    assert chat.session.id == ""
+    chat.new_chat()
+    assert len(service.gateway.sessions()) == 1
+    _sid = chat.session.id
+    _orig_question = _QMessageBox.question
+    _QMessageBox.question = staticmethod(
+        lambda *args, **kwargs: _QMessageBox.StandardButton.Yes
+    )
+    try:
+        chat._delete_session(_sid)
+    finally:
+        _QMessageBox.question = _orig_question
+    assert service.gateway.sessions() == [], service.gateway.sessions()
+    assert chat.session.id == ""
+    chat.close()
+    app.processEvents()
     # UI-05: drag&drop файл становится вложением.
+    # Для отправки нужен доступный рантайм: OpenAI-совместимый режим не
+    # требует локальных весов и честно покажет ошибку недоступного сервера.
+    _switch_mode("openai")
+    assert window.chat.input.isEnabled()
     from pathlib import Path as _Path
 
     from PySide6.QtCore import QMimeData, QPoint, Qt as _Qt, QUrl as _QUrl

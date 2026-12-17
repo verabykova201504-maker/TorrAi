@@ -1,8 +1,7 @@
-"""Runtime adapters: demo stream, OpenAI-compatible HTTP, distributed RPC, runtime lifecycle."""
+"""Runtime adapters: OpenAI-compatible HTTP, distributed real forward, runtime lifecycle."""
 from __future__ import annotations
 
 import base64
-import hashlib
 import json
 import re
 import subprocess
@@ -22,8 +21,6 @@ from ..core.multimodal import (
     ChatAttachment,
     MediaKind,
     attachment_to_content_part,
-    make_demo_audio,
-    make_demo_image,
     prompt_with_attachments,
 )
 from .node import KVState, MAX_KV_TOKENS, RemoteLayerClient, ensure_layer_kernel, layer_transform_with_kv
@@ -70,129 +67,6 @@ class BaseAdapter:
 
     def close(self) -> None:
         pass
-
-
-class DemoAdapter(BaseAdapter):
-    """Deterministic offline generator so the full chat flow works without weights."""
-
-    def stream(
-        self,
-        prompt,
-        params,
-        settings,
-        cancel,
-        route,
-        plan=None,
-        attachments=None,
-        task="chat",
-        history=None,
-    ):
-        started = time.perf_counter()
-        request_text = prompt_with_attachments(prompt, attachments)
-        if task == "image":
-            yield GenerationChunk(
-                text="Демо-режим: сгенерирована тестовая картинка.",
-                done=True,
-                stats=GenerationStats(tokens=0, route=list(route), demo=True),
-                media=[
-                    ChatAttachment(
-                        MediaKind.IMAGE,
-                        "torr-ai-demo.png",
-                        "image/png",
-                        data=make_demo_image(request_text),
-                    )
-                ],
-            )
-            return
-        if task == "audio":
-            yield GenerationChunk(
-                text="Демо-режим: сгенерирован тестовый звуковой файл.",
-                done=True,
-                stats=GenerationStats(tokens=0, route=list(route), demo=True),
-                media=[
-                    ChatAttachment(
-                        MediaKind.AUDIO,
-                        "torr-ai-demo.wav",
-                        "audio/wav",
-                        data=make_demo_audio(),
-                    )
-                ],
-            )
-            return
-        if task == "transcribe":
-            names = ", ".join(item.name for item in attachments or []) or "аудиофайл"
-            yield GenerationChunk(
-                text=f"Демо-режим: транскрипция «{names}» недоступна без модели распознавания речи.",
-                done=True,
-                stats=GenerationStats(tokens=0, route=list(route), demo=True),
-                error=True,
-                error_code="bad_request",
-            )
-            return
-        prefill_ms = int(min(len(request_text), params.context) * 0.55) + 80
-        ttft_ms = prefill_ms + min(len(route) * 12, 500)
-        time.sleep(min(ttft_ms, 1200) / 1000.0)
-        if cancel.is_set():
-            # INFER-05: отмена в prefill всё равно завершается финальным чанком с метриками.
-            yield GenerationChunk(
-                text="",
-                done=True,
-                stats=GenerationStats(
-                    ttft_ms=int((time.perf_counter() - started) * 1000),
-                    prefill_ms=prefill_ms,
-                    tokens=0,
-                    route=list(route),
-                    demo=True,
-                ),
-            )
-            return
-        answer = self._answer(request_text)
-        words = answer.replace("\n", " \n ").split(" ")
-        delay = 1.0 / max(settings.demo_tokens_per_sec, 1.0)
-        emitted = 0
-        generation_started = time.perf_counter()
-        for word in words:
-            if cancel.is_set():
-                break
-            if word:
-                emitted += 1
-                yield GenerationChunk(text=word + " ")
-            time.sleep(delay)
-        elapsed = time.perf_counter() - generation_started
-        yield GenerationChunk(
-            text="",
-            done=True,
-            stats=GenerationStats(
-                ttft_ms=ttft_ms,
-                prefill_ms=prefill_ms,
-                tokens=emitted,
-                tokens_per_sec=emitted / max(elapsed, 0.001),
-                route=list(route),
-                demo=True,
-            ),
-        )
-
-    @staticmethod
-    def _answer(prompt: str) -> str:
-        text = prompt.strip()
-        if not text:
-            return (
-                "[Демо-режим] Это не ответ реальной модели. "
-                "Для обычной генерации переключите режим на llama-server или OpenAI-совместимый API в настройках."
-            )
-        if "?" in text or text.endswith("?"):
-            return (
-                "[Демо-режим] Это диагностический ответ, а не ответ реальной языковой модели. "
-                "Модель/маршрут проверены, но чтобы получить настоящий ответ на «"
-                f"{text[:70]}», переключите режим инференса на llama-server "
-                "(локальный GGUF через llama.cpp) или OpenAI-совместимый API (Ollama/LM Studio) в настройках."
-            )
-        return (
-            "[Демо-режим] Это диагностический ответ, а не ответ реальной языковой модели. "
-            f"Запрос «{text[:70]}» прошёл через проверку маршрута/слоёв, но текст сгенерирован заглушкой. "
-            "Для нормальной генерации откройте Настройки и выберите режим llama-server "
-            "(нужен llama-server и путь к GGUF) или OpenAI-совместимый API (например Ollama)."
-        )
 
 
 class OpenAICompatAdapter(BaseAdapter):
@@ -439,7 +313,7 @@ class OpenAICompatAdapter(BaseAdapter):
                         "[ошибка рантайма: Base URL указывает на собственный API TorrAi "
                         f"({settings.api_host}:{settings.api_port}), запрос зациклился. "
                         "Укажите внешний llama-server/Ollama/OpenAI endpoint или "
-                        "переключите режим на demo/distributed.]"
+                        "переключите режим на distributed.]"
                     ),
                     done=True,
                 )
@@ -532,20 +406,13 @@ class OpenAICompatAdapter(BaseAdapter):
 
 
 class DistributedAdapter(BaseAdapter):
-    """Deterministic distributed forward: local layers locally, remote layers via signed RPC.
-
-    This is a protocol-level stand-in: each layer applies a deterministic transform
-    to a small activation vector. Replacing ``layer_transform`` with real tensor code
-    keeps the HMAC/RPC/routing layer unchanged.
-    """
-
-    ACTIVATION_DIM = 8
+    """Real distributed forward: local layers locally, remote layers via signed RPC."""
 
     def __init__(self, remote: RemoteLayerClient, discovery=None, orchestrator=None, model_path_resolver=None) -> None:
         self.remote = remote
         self.discovery = discovery
         self.orchestrator = orchestrator
-        # DIST-04: release_id -> (gguf_path, manifest_layers) для реального forward.
+        # DIST-04: release_id -> (gguf_path, manifest_layers) ??? ????????? forward.
         self.model_path_resolver = model_path_resolver
 
     def stream(
@@ -561,132 +428,37 @@ class DistributedAdapter(BaseAdapter):
         history=None,
     ):
         if task in ("image", "audio", "transcribe"):
-            # Распределённый прототип пока не умеет генерировать медиа через RPC:
-            # используем детерминированный демо-генератор, чтобы UI работал без весов.
-            yield from DemoAdapter().stream(
-                prompt, params, settings, cancel, route, plan, attachments, task, history
+            yield GenerationChunk(
+                text="[?????????????? ????? ?? ?????????? ?????: ????? ??????? ??????????????? ??????]",
+                done=True,
+                error=True,
+                error_code="unsupported_task",
             )
             return
         prompt = prompt_with_attachments(prompt, attachments)
-        started = time.perf_counter()
         if plan is None or not hasattr(plan, "local_layers"):
-            yield GenerationChunk(text="[распределённый режим требует план слоёв]", done=True)
+            yield GenerationChunk(
+                text="[?????????????? ????? ??????? ???? ?????]",
+                done=True,
+                error=True,
+                error_code="plan_required",
+            )
             return
         layers = sorted(set(plan.local_layers) | set(plan.remote_layers)) or [0]
         setup = self._real_setup(plan)
-        if setup is not None:
-            yield from self._stream_real(setup, prompt, params, settings, cancel, route, plan, layers)
-            return
-        session_id = f"{plan.entry_id}:{uuid.uuid4().hex}"
-        remote_nodes = self._node_map(route, plan.remote_layers, plan)
-        window = max(1, min(params.context, MAX_KV_TOKENS))
-        # R14: KV живёт только внутри одной генерации и не утекает в другие сессии.
-        kv_cache: dict[int, KVState] = {index: [] for index in layers}
-        prefill_ms = int(min(len(prompt), 256) * 0.5) + 20 + int(plan.estimated_rtt_ms)
-
-        def apply_layers(state: list[float]) -> tuple[list[float], int]:
-            calls = 0
-            for index in layers:
-                if cancel.is_set():
-                    break
-                if index in plan.remote_layers:
-                    # Маршрут может быть перестроен watcher'ом на лету:
-                    # читаем актуальный узел, а не снимок начала генерации.
-                    address = (
-                        plan.remote_node(index)
-                        or remote_nodes.get(index)
-                        or self._discovered_node(index, plan.entry_id)
-                    )
-                    if not address:
-                        raise RuntimeError(f"нет узла для слоя {index}")
-                    try:
-                        state, kv_cache[index] = self._forward_remote(
-                            address, plan.entry_id, index, state, kv_cache[index], window, session_id, cancel
-                        )
-                    except Exception as exc:
-                        if self.orchestrator is not None:
-                            self.orchestrator.mark_failure(address, str(exc))
-                        raise
-                    if self.orchestrator is not None:
-                        self.orchestrator.mark_success(address)
-                    calls += 1
-                    continue
-                state, kv_cache[index] = layer_transform_with_kv(
-                    plan.entry_id, index, state, kv_cache[index], window
-                )
-            return state, calls
-
-        activation = self._seed_activation(prompt, params.system_prompt, 0)
-        prefill_tokens = prompt.split()[: min(8, window)]
-        try:
-            for token_number, token in enumerate(prefill_tokens):
-                activation, _ = apply_layers(self._seed_activation(token, params.system_prompt, token_number))
-        except Exception as exc:
-            yield GenerationChunk(text=f"\n[ошибка RPC слоя: {exc}]", done=True, error=True, error_code="layer_rpc_error")
-            return
-
-        def _cancelled_chunk() -> GenerationChunk:
-            # INFER-05: отмена до первого токена — финальный чанк с метриками, не голый return.
-            return GenerationChunk(
-                text="",
-                done=True,
-                stats=GenerationStats(
-                    ttft_ms=prefill_ms,
-                    prefill_ms=prefill_ms,
-                    tokens=0,
-                    route=list(route),
-                    demo=True,
+        if setup is None:
+            yield GenerationChunk(
+                text=(
+                    "[???????? forward ??????????: ????? GGUF-???? ? ????????????? "
+                    "? ?????????? ?????]"
                 ),
+                done=True,
+                error=True,
+                error_code="real_forward_unavailable",
             )
-
-        if cancel.is_set():
-            yield _cancelled_chunk()
             return
-        time.sleep(min(prefill_ms, settings.remote_layer_timeout_ms + 500) / 1000.0)
-        if cancel.is_set():
-            yield _cancelled_chunk()
-            return
-
-        digest = hashlib.sha256(json.dumps(activation).encode("utf-8")).hexdigest()[:12]
-        answer = (
-            f"KV-окно {window}. Распределённый forward (прототип протокола, без реальных весов LLM): "
-            f"{len(plan.local_layers)} слоёв локально, {len(plan.remote_layers)} через RPC. "
-            f"Контрольная сумма активации {digest}. " + DemoAdapter._answer(prompt)
-        )
-        words = answer.replace("\n", " \n ").split(" ")
-        delay = 1.0 / max(settings.demo_tokens_per_sec, 1.0)
-        limit = max(1, min(len(words), params.max_tokens))
-        emitted = 0
-        first_token_ms = 0
-        generation_started = time.perf_counter()
-        state = activation
-        for word in words[:limit]:
-            if cancel.is_set():
-                break
-            try:
-                state, _ = apply_layers(self._seed_activation(word or ".", params.system_prompt, emitted + len(prefill_tokens)))
-            except Exception as exc:
-                yield GenerationChunk(text=f"\n[ошибка RPC слоя: {exc}]", done=True, error=True, error_code="layer_rpc_error")
-                return
-            if word:
-                if not emitted:
-                    first_token_ms = int((time.perf_counter() - generation_started) * 1000) + prefill_ms
-                emitted += 1
-                yield GenerationChunk(text=word + " ")
-            time.sleep(delay)
-        elapsed = time.perf_counter() - generation_started
-        yield GenerationChunk(
-            text="",
-            done=True,
-            stats=GenerationStats(
-                ttft_ms=first_token_ms or prefill_ms,
-                prefill_ms=prefill_ms,
-                tokens=emitted,
-                tokens_per_sec=emitted / max(elapsed, 0.001),
-                route=list(route),
-                # INFER-04: текст ответа берётся из DemoAdapter._answer — помечаем честно.
-                demo=True,
-            ),
+        yield from self._stream_real(
+            setup, prompt, params, settings, cancel, route, plan, layers
         )
 
     def _forward_remote(self, address, entry_id, index, state, kv, window, session=None, cancel=None):
@@ -806,7 +578,6 @@ class DistributedAdapter(BaseAdapter):
                     tokens=tokens,
                     tokens_per_sec=tokens / max(elapsed, 0.001),
                     route=list(route),
-                    demo=False,
                 ),
             )
 
@@ -890,10 +661,6 @@ class DistributedAdapter(BaseAdapter):
                     first_token_ms = int((time.perf_counter() - generation_started) * 1000) + prefill_ms
                 yield GenerationChunk(text=visible[len(emitted_text) :])
         yield final_chunk(len(generated), first_token_ms or prefill_ms, generation_started)
-
-    def _seed_activation(self, prompt: str, system_prompt: str, salt: int = 0) -> list[float]:
-        digest = hashlib.sha256(f"{system_prompt}\n{prompt}\n{salt}".encode("utf-8")).digest()
-        return [round((byte / 255.0) * 2 - 1, 6) for byte in digest[: self.ACTIVATION_DIM]]
 
     def _discovered_node(self, index: int, release_id: str) -> str:
         if not self.discovery or not hasattr(self.discovery, "nodes"):

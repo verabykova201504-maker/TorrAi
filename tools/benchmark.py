@@ -3,7 +3,7 @@
 По умолчанию — синтетическая фикстура (импорт, forward ядра tiny-модели,
 RPC RTT); веса поддельные, цифры НЕ сравнительные с llama.cpp.
 С ``--model PATH.gguf`` — реальный forward на настоящей модели через
-DistributedAdapter (жадная генерация, ``demo=False`` обязателен): время,
+DistributedAdapter (жадная генерация, ``real-forward`` обязателен): время,
 токены/с и образец текста; скорость голого Python-ядра на mmap планируется
 намного ниже llama.cpp, это честный ориентир локальной машины.
 Добавка ``--distributed --remote-start/--remote-count`` (PERF-02) выносит
@@ -75,7 +75,7 @@ def benchmark_forward(tmp: str) -> dict:
         adapter.stream(
             "hi",
             params,
-            Settings(demo_tokens_per_sec=1000.0),
+            Settings(),
             threading.Event(),
             [],
             plan=plan,
@@ -86,7 +86,6 @@ def benchmark_forward(tmp: str) -> dict:
     return {
         "elapsed_s": round(elapsed, 3),
         "tokens": int(stats.tokens) if stats else 0,
-        "demo": bool(stats and stats.demo),
     }
 
 
@@ -155,7 +154,7 @@ def benchmark_real_forward(model_path: str, tokens: int = 4, prompt: str = "The 
             adapter.stream(
                 prompt,
                 params,
-                Settings(demo_tokens_per_sec=1000.0),
+                Settings(),
                 threading.Event(),
                 [],
                 plan=plan,
@@ -171,7 +170,6 @@ def benchmark_real_forward(model_path: str, tokens: int = 4, prompt: str = "The 
         "elapsed_s": round(elapsed, 3),
         "tokens": generated,
         "tok_per_s": round(generated / max(elapsed, 1e-9), 3) if generated else 0.0,
-        "demo": bool(stats and stats.demo),
         "text_sample": text.strip()[:160],
         "prompt": prompt,
         "file_bytes": path.stat().st_size,
@@ -246,7 +244,7 @@ def benchmark_distributed_forward(
             adapter.stream(
                 prompt,
                 params,
-                Settings(demo_tokens_per_sec=1000.0),
+                Settings(),
                 threading.Event(),
                 [],
                 plan=plan,
@@ -267,7 +265,6 @@ def benchmark_distributed_forward(
         "tokens": generated,
         "tok_per_s": round(generated / max(elapsed, 1e-9), 3) if generated else 0.0,
         "generation_tok_per_s": round(float(stats.tokens_per_sec), 3) if stats else 0.0,
-        "demo": bool(stats and stats.demo),
         "errors": errors,
         "text_sample": text.strip()[:160],
         "prompt": prompt,

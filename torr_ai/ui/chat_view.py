@@ -35,7 +35,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.autoconfig import context_for
-from ..core.models import ChatParams, ModelStatus, TorrentEntry
+from ..core.models import ChatParams, ChatSession, ModelStatus, TorrentEntry
 from ..core.multimodal import ChatAttachment, MediaKind, ModelCapabilities, load_attachment
 from ..inference.adapters import GenerationChunk
 from ..inference.planner import build_plan
@@ -59,7 +59,9 @@ class ChatView(QWidget):
             loaded = service.gateway.session(sessions[0].id)
             self.session = loaded or sessions[0]
         else:
-            self.session = service.gateway.new_session()
+            # CHAT-01: без чатов не создаём скрытую сессию — показываем пустой
+            # черновик и сохраняем его только при первом сообщении/«Новом чате».
+            self.session = ChatSession(id="", title="", release_id="")
         self.handle = None
         self._pending_done = None
         self._answer = ""
@@ -657,7 +659,7 @@ class ChatView(QWidget):
             and selected.verification is not None
             and selected.verification.ok
         )
-        if mode in ("demo", "distributed"):
+        if mode == "distributed":
             enabled = bool(ready)
             if selected is None:
                 reason = i18n.t("chat.avail_no_model")
@@ -699,9 +701,7 @@ class ChatView(QWidget):
         if not enabled:
             self.lbl_no_model.setText(reason)
         # DIST-08: режим виден до отправки, а не только по ответу.
-        if mode == "demo":
-            mode_text = i18n.t("chat.mode_demo")
-        elif mode == "distributed":
+        if mode == "distributed":
             probe = getattr(self.service.gateway, "real_forward_probe", None)
             try:
                 is_real, why = probe(selected) if probe else (False, i18n.t("det.fd_noprobe"))
@@ -710,7 +710,7 @@ class ChatView(QWidget):
             mode_text = (
                 i18n.t("chat.mode_real")
                 if is_real
-                else i18n.t("chat.mode_fallback", why=why)
+                else i18n.t("chat.mode_unavailable", why=why)
             )
         elif mode == "llama-server":
             mode_text = i18n.t("chat.mode_llama")
@@ -903,8 +903,9 @@ class ChatView(QWidget):
             if remaining:
                 self._open_session(remaining[0].id)
             else:
-                release_id = self.session.release_id
-                self.session = self.service.gateway.new_session(release_id)
+                # CHAT-01: удаление последнего чата не должно создавать новый.
+                keep_release = self.session.release_id
+                self.session = ChatSession(id="", title="", release_id=keep_release)
                 self.reload_models()
                 self._render_messages()
                 self._load_params()
@@ -916,9 +917,22 @@ class ChatView(QWidget):
         self._load_params()
         self._render_messages()
 
+    def _ensure_session(self) -> None:
+        """CHAT-01: пустой черновик становится чатом только при первом действии."""
+        if self.session.id:
+            return
+        release_id = self.session.release_id or (self.model_combo.currentData() or "")
+        self.session = self.service.gateway.new_session(release_id)
+        self.reload_sessions()
+
     def _on_model_changed(self) -> None:
         rid = self.model_combo.currentData()
         if rid and rid != self.session.release_id:
+            if not self.session.id:
+                # Нет сохранённого чата — просто запоминаем выбор для черновика.
+                self.session.release_id = rid
+                self.reload_models()
+                return
             # R17: changing model starts a new session
             self.session = self.service.gateway.new_session(rid)
             self.session.release_id = rid
@@ -1088,14 +1102,12 @@ class ChatView(QWidget):
         for attachment in media or []:
             inner.addWidget(self._media_widget(attachment, role))
         if stats:
-            demo_note = i18n.t("chat.demo_note") if getattr(stats, "demo", False) else ""
             details = QLabel(
                 i18n.t(
                     "chat.stats_line",
                     ttft=stats.ttft_ms,
                     tps=stats.tokens_per_sec,
                     tokens=stats.tokens,
-                    demo=demo_note,
                 )
             )
             details.setObjectName("hint")
@@ -1147,6 +1159,7 @@ class ChatView(QWidget):
         self.input.clear()
         self._attachments.clear()
         self._render_attachments()
+        self._ensure_session()
         self.service.gateway.update_params(self.session, self._params())
         self._add_bubble("user", prompt, attachments=attachments)
         self._bubble = self._add_bubble("assistant", "")
@@ -1220,14 +1233,12 @@ class ChatView(QWidget):
             self.lbl_tps.setText(f"{chunk.stats.tokens_per_sec:.1f}")
             self.lbl_tokens.setText(str(chunk.stats.tokens))
             if self._bubble:
-                demo_note = i18n.t("chat.demo_note") if getattr(chunk.stats, "demo", False) else ""
                 details = QLabel(
                     i18n.t(
                         "chat.stats_line",
                         ttft=chunk.stats.ttft_ms,
                         tps=chunk.stats.tokens_per_sec,
                         tokens=chunk.stats.tokens,
-                        demo=demo_note,
                     )
                 )
                 details.setObjectName("hint")

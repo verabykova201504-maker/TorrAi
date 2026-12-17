@@ -306,7 +306,6 @@ class GenerationStats:
     tokens: int = 0
     tokens_per_sec: float = 0.0
     route: list[RouteHop] = field(default_factory=list)
-    demo: bool = False  # INFER-04: токены сгенерированы демо-заглушкой, не моделью
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -401,7 +400,7 @@ class Settings:
     api_port: int = 8080
     api_host: str = "127.0.0.1"
     llama_port: int = 8081
-    inference_mode: str = "demo"  # demo | distributed | openai | llama-server
+    inference_mode: str = "distributed"  # distributed | openai | llama-server
     inference_base_url: str = "http://127.0.0.1:11434/v1"
     inference_model: str = "llama3"
     # Отдельный таймаут HTTP-запроса к OpenAI-совместимому рантайму.
@@ -436,7 +435,6 @@ class Settings:
     gpu_layers: int = -1
     vram_budget_gb: float = 0.0  # 0 = использовать весь объём выбранной GPU
     tensor_split: str = ""  # например "0.5,0.5" для нескольких GPU
-    demo_tokens_per_sec: float = 28.0
     unload_idle_minutes: int = 15
     remote_layer_timeout_ms: int = 3000
     max_remote_hops: int = 3

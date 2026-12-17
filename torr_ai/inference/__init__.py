@@ -1,4 +1,4 @@
-from .adapters import DemoAdapter, GenerationChunk, OpenAICompatAdapter, RuntimeManager
+from .adapters import GenerationChunk, OpenAICompatAdapter, RuntimeManager
 from .planner import InferencePlan, build_plan
 from .gateway import ChatGateway, GenerationHandle
 from .gguf import GGUFLayerKernel, GgufFile
@@ -30,7 +30,6 @@ __all__ = [
     "clear_layer_kernels",
     "ensure_layer_kernel",
     "register_layer_kernel",
-    "DemoAdapter",
     "GenerationChunk",
     "OpenAICompatAdapter",
     "RuntimeManager",

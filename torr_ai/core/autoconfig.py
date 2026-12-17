@@ -274,7 +274,7 @@ def apply_auto_settings(
     quota_gb: int | None = None,
     speed: str = "auto",
     resources: str = "auto",
-    mode: str = "demo",
+    mode: str = "distributed",
     remote: bool = True,
     api: bool = True,
 ) -> str:
@@ -290,7 +290,9 @@ def apply_auto_settings(
         settings, context=context, ngl=ngl, base=""
     )
     settings.unload_idle_minutes = idle
-    settings.inference_mode = mode if mode in ("demo", "openai", "llama-server", "distributed") else "demo"
+    settings.inference_mode = (
+        mode if mode in ("openai", "llama-server", "distributed") else "distributed"
+    )
     settings.capability_mode = "auto"
     settings.max_attachment_mb = 32
     settings.remote_nodes_allowed = bool(remote)

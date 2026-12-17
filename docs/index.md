@@ -38,8 +38,8 @@ python -m pip install -r requirements.txt
 python run.py
 ```
 
-Python 3.10+. A synthetic demo release is created automatically, so no weights are required to
-explore the UI and API.
+Python 3.10+. The release list starts empty: add a model via "+ Add" (URL, file, `.torrent` or
+magnet). Chat and API answer only via real forward; no demo or imitation answers exist.
 
 ## Documentation · Документация
 

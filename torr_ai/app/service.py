@@ -309,17 +309,7 @@ class ApplicationService:
                 continue
             valid_manifests.append(manifest)
         manifests = valid_manifests
-        if not manifests:
-            demo = self.catalog.sample_manifest()
-            self.catalog.save([demo])
-            try:
-                self.add_torrent(demo, initial_progress=self._initial_progress(demo))
-            except Exception as exc:
-                # ERR-13: необработанная ошибка bootstrap рушила весь старт
-                # (окно не открывалось) при превышенной квоте из-за
-                # осиротевших файлов кэша. Приложение стартует и без демо.
-                self.log(f"Не удалось добавить демо-релиз: {exc}")
-        else:
+        if manifests:
             for manifest in manifests:
                 try:
                     self.add_torrent(
@@ -443,19 +433,8 @@ class ApplicationService:
             return candidate
         return manifest
 
-    @staticmethod
-    def _is_demo_manifest(manifest) -> bool:
-        text = f"{manifest.name} {manifest.description}".lower()
-        return (
-            "демо" in text
-            or str(manifest.release_id).startswith("hf/demo/")
-            or "demo" in str(manifest.release_id).lower()
-        )
-
     def _initial_progress(self, manifest) -> float:
-        """Демо без весов не должно заставлять ждать симуляцию скачивания."""
-        if self.settings.inference_mode == "demo" and self._is_demo_manifest(manifest):
-            return 1.0
+        """Начальный прогресс нового релиза: 0, проверка поднимет его по файлам."""
         return 0.0
 
     def _has_partial_local_files(self, manifest, root: str | Path) -> bool:
@@ -693,15 +672,6 @@ class ApplicationService:
             self.log(f"BEP19: добавлено web-seeds из торрента: {len(summary.webseeds)}")
         self.bus.publish("torrents", self.entries)
         return entry
-
-    def add_demo(self) -> TorrentEntry:
-        # ERR-13: повторные клики «демо» плодили новые random-id релизы,
-        # каждый со своим файлом 2.1 ГБ в кэше; сироты съедали квоту.
-        for entry in self.entries:
-            if self._is_demo_manifest(entry.manifest):
-                return entry
-        manifest = self.catalog.sample_manifest(f"hf/demo/{uuid.uuid4().hex[:8]}")
-        return self.add_torrent(manifest, initial_progress=self._initial_progress(manifest))
 
     def orphan_cache_dirs(self) -> list[tuple[Path, int]]:
         """ERR-13: каталоги кэша без записи в БД невидимы в UI, но учитываются квотой.

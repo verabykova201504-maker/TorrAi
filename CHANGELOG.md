@@ -12,24 +12,31 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ## [Unreleased]
 
+### Removed
+
+- Demo mode is gone entirely (DEMO-01): there is no `DemoAdapter`, `demo`
+  inference mode, automatic demo release/bootstrap, demo button, sample
+  manifest, demo image/audio generation, demo fallbacks, `GenerationStats.demo`
+  or `demo` field in the API. `inference_mode` now defaults to `distributed`;
+  legacy `"demo"` values in `settings.json` migrate to `"distributed"` on load,
+  and old stats rows containing the `demo` key are filtered instead of raising.
+  Distributed inference answers only via real forward; when the GGUF, a layer
+  or a node is unavailable, the stream ends with an explicit
+  `real_forward_unavailable` / `tokenizer_error` chunk.
+
 ### Fixed
 
-- Program fails to start after deleting all releases (ERR-13): the demo
-  bootstrap in `service.start()` called `add_torrent(demo)` unguarded, so
-  an R5 quota error killed startup before any window appeared. The cache
-  had also accumulated orphaned demo files (each "demo" click created a
-  new random-id release with its own 2.1 GB file; removing the entry
-  without files left the directory counting against the quota). The
-  bootstrap is now wrapped (startup continues without demo, error
-  logged), `add_demo` reuses an existing demo release, and startup logs
-  a warning listing unreferenced cache directories with their total
-  logical size.
-- Reclaim quota from unreferenced cache directories without touching the
-  file manager: the "Disk and download queue" settings block gained a
-  "Clean unreferenced cache" button (service methods
-  `orphan_cache_dirs` / `cleanup_orphan_cache`). Orphans are matched by
-  the `models--<release>` parent of `snapshots`, so live releases are
-  never flagged or deleted.
+- Deleting the last chat no longer recreates a chat (CHAT-01): `ChatView`
+  starts with an unsaved draft `ChatSession(id="")` and does not persist a
+  session on startup or after deletion. A session is created only by the first
+  message or an explicit "New chat"; changing the model updates the draft
+  without writing to SQLite.
+- Startup after deleting all releases (ERR-13): startup no longer bootstraps
+  any release, so a quota or cache problem cannot kill it. Startup still warns
+  about unreferenced cache directories, and the "Clean unreferenced cache"
+  button (`orphan_cache_dirs` / `cleanup_orphan_cache`) reclaims their space
+  without touching live releases (matched by the `models--<release>` parent of
+  `snapshots`).
 
 ## [0.4.3] - 2026-12-11
 

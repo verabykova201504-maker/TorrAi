@@ -87,7 +87,7 @@ def make_service(tmp: str, **overrides):
         reputation_gossip_enabled=False,
         api_enabled=False,
         webseeds_enabled=False,
-        inference_mode="demo",
+        inference_mode="distributed",
     )
     params.update(overrides)
     config = Settings(**params)
@@ -97,8 +97,52 @@ def make_service(tmp: str, **overrides):
     return service
 
 
-def collect_chat(service, release_id, prompt, task="chat", timeout=60):
+def seed_manifest(
+    service,
+    release_id="local/sim-ready",
+    name="Sim Model",
+    size=4 * 1024 * 1024,
+    layer_count=4,
+):
+    piece_size = size // layer_count
+    manifest = Manifest(
+        release_id=release_id,
+        name=name,
+        total_size=size,
+        piece_size=piece_size,
+        files=[
+            {
+                "path": "model.gguf",
+                "size": size,
+                "priority": 5,
+                "piece_start": 0,
+                "piece_end": layer_count - 1,
+            }
+        ],
+        layers=build_synthetic_layer_map(size, piece_size, layer_count),
+    )
+    return sign_manifest(Manifest.from_dict(manifest.to_dict()), service.signer)
+
+
+def add_ready_entry(service, release_id="local/sim-ready", name="Sim Model"):
+    entry = service.add_torrent(
+        seed_manifest(service, release_id=release_id, name=name), initial_progress=1.0
+    )
+    for index in range(len(entry.pieces)):
+        entry.pieces[index] = PieceStatus.VERIFIED
+    entry.progress = 1.0
+    entry.status = ModelStatus.READY
+    service.store.save_torrent(entry)
+    return entry
+
+
+def collect_chat(service, release_id, prompt, task="chat", timeout=60, max_tokens=None):
     session = service.store.create_session(f"sim-{task}", release_id=release_id)
+    # Tiny GGUF fixtures carry a minimal vocabulary; the default Russian
+    # system prompt is not in it, so keep the prompt empty for test runs.
+    session.params.system_prompt = ""
+    if max_tokens is not None:
+        session.params.max_tokens = max_tokens
     entry = service.entry(release_id)
     chunks = []
     done = threading.Event()
@@ -125,26 +169,49 @@ def main():
             failures.append((name, exc))
             print(f"[FAIL] {name}: {exc}")
 
-    # 1) Demo mode end-to-end
-    def demo_flow():
-        tmp = tempfile.mkdtemp(prefix="torrai-sim-demo-")
+    # 1) Real forward end-to-end on a tiny GGUF fixture
+    def real_forward_flow():
+        from tests.test_all import RealForwardTests
+
+        tmp = tempfile.mkdtemp(prefix="torrai-sim-real-")
         try:
-            service = make_service(tmp, inference_mode="demo")
+            service = make_service(tmp)
             try:
-                wait_until(lambda: service.entries, label="demo entry")
-                entry = service.entries[0]
-                wait_until(lambda: entry.progress >= 0.999, label="demo ready")
-                ok, text, _, _ = collect_chat(service, entry.id, "Привет, проверь работу чата")
-                assert ok, "chat did not finish"
-                assert "ошибка" not in text.lower(), text[:200]
-                assert text.strip(), "empty chat response"
+                gguf = Path(tmp) / "tiny.gguf"
+                RealForwardTests(
+                    "test_real_forward_local_layers_stream_tokens"
+                )._write_real_gguf(gguf)
+                entry = service.import_model(
+                    str(gguf), name="Sim Tiny", piece_mb=1, layers=3
+                )
+                session = service.store.create_session("sim-real", release_id=entry.id)
+                session.params.max_tokens = 3
+                session.params.system_prompt = ""
+                chunks = []
+                done = threading.Event()
+
+                def on_chunk(chunk):
+                    chunks.append(chunk)
+                    if chunk.done:
+                        done.set()
+
+                service.gateway.stream(
+                    session,
+                    "hi",
+                    entry,
+                    service.inference_peers(entry),
+                    on_chunk,
+                )
+                assert done.wait(30), "real forward did not finish"
+                text = "".join(c.text for c in chunks if not c.done)
+                assert text == "hihihi", text[:120]
             finally:
                 service.shutdown()
                 service.store.close()
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
-    check("demo chat flow", demo_flow)
+    check("real forward chat flow", real_forward_flow)
 
     # 2) OpenAI-compatible fake server flow
     def openai_flow():
@@ -162,8 +229,7 @@ def main():
                 runtime_request_timeout_ms=30_000,
             )
             try:
-                wait_until(lambda: service.entries, label="entry")
-                entry = service.entries[0]
+                entry = service.add_torrent(seed_manifest(service))
                 ok, text, _, _ = collect_chat(service, entry.id, "ping")
                 assert ok, "openai chat did not finish"
                 assert "ok from fake runtime" in text, text
@@ -182,7 +248,7 @@ def main():
     def add_publish_flow():
         tmp = tempfile.mkdtemp(prefix="torrai-sim-publish-")
         try:
-            service = make_service(tmp, inference_mode="demo")
+            service = make_service(tmp, inference_mode="distributed")
             try:
                 manifest = Manifest(
                     release_id="local/sim-bundle",
@@ -230,7 +296,7 @@ def main():
             cache.mkdir()
             (cache / "agent.pyc").write_bytes(b"junk")
 
-            service = make_service(tmp, inference_mode="demo")
+            service = make_service(tmp, inference_mode="distributed")
             try:
                 entry = service.pack_bundle(
                     release_id="local/sim-bundle-agent",
@@ -263,12 +329,6 @@ def main():
                 assert service.seed_from_cache(entry.id)
                 published = service.publish_release(entry.id, consent=True)
                 assert published.components[0].sha256 == manifest.components[0].sha256
-                ok, text, _, _ = collect_chat(
-                    service, entry.id, "Проверь бандл модели и агента"
-                )
-                assert ok, "bundle chat did not finish"
-                assert "ошибка" not in text.lower(), text[:200]
-                assert text.strip(), "empty bundle chat response"
             finally:
                 service.shutdown()
                 service.store.close()
@@ -286,7 +346,7 @@ def main():
 
         tmp = tempfile.mkdtemp(prefix="torrai-sim-dht-")
         try:
-            service = make_service(tmp, inference_mode="demo")
+            service = make_service(tmp, inference_mode="distributed")
             try:
                 manifest = Manifest(
                     release_id="local/dht-sim",
@@ -380,7 +440,7 @@ def main():
         try:
             model = Path(tmp) / "model.gguf"
             model.write_bytes(bytes(range(256)) * 4096)
-            service = make_service(tmp, inference_mode="demo")
+            service = make_service(tmp, inference_mode="distributed")
             try:
                 url = f"http://127.0.0.1:{server.server_address[1]}/agent.zip"
                 entry = service.pack_bundle(
@@ -418,13 +478,11 @@ def main():
         try:
             service = make_service(
                 tmp,
-                inference_mode="demo",
+                inference_mode="distributed",
                 max_active_downloads=1,
                 download_limit_kbps=64,
             )
             try:
-                wait_until(lambda: service.entries, label="demo entry")
-
                 def add(release_id, priority):
                     manifest = Manifest(
                         release_id=release_id,
@@ -536,7 +594,7 @@ def main():
     def incomplete_help_flow():
         tmp = tempfile.mkdtemp(prefix="torrai-sim-heal-")
         try:
-            service = make_service(tmp, inference_mode="demo")
+            service = make_service(tmp, inference_mode="distributed")
             try:
                 manifest = Manifest(
                     release_id="local/sim-heal",
@@ -597,10 +655,9 @@ def main():
 
         tmp = tempfile.mkdtemp(prefix="torrai-sim-orch-")
         try:
-            service = make_service(tmp, inference_mode="demo")
+            service = make_service(tmp, inference_mode="distributed")
             try:
-                wait_until(lambda: service.entries, label="entry")
-                entry = service.entries[0]
+                entry = add_ready_entry(service)
                 entry.pieces = [PieceStatus.VERIFIED] * len(entry.pieces)
                 entry.progress = 1.0
                 entry.status = ModelStatus.READY
@@ -681,7 +738,7 @@ def main():
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
-    # 11) Mode transitions audit (TEST-04): demo/openai/llama-server/distributed
+    # 11) Mode transitions audit (TEST-04): openai/llama-server/distributed
     # на одном сервисе туда-обратно + жизненный цикл торрента и cancel.
     def mode_transitions_flow():
         from unittest import mock
@@ -763,13 +820,21 @@ def main():
         llama_fake = ThreadingHTTPServer(("127.0.0.1", 0), _LlamaFakeHandler)
         threading.Thread(target=llama_fake.serve_forever, daemon=True).start()
         slow_server = None
-        service = make_service(tmp, inference_mode="demo")
+        service = make_service(tmp)
         try:
-            wait_until(lambda: service.entries, label="demo entry")
-            demo_entry = service.entries[0]
-            wait_until(lambda: demo_entry.progress >= 0.999, label="demo ready")
-            ok, text, chunks, _ = collect2(service, demo_entry.id, "hi", max_tokens=8)
-            assert ok and text.strip() and chunks[-1].stats and chunks[-1].stats.demo, text[:120]
+            from tests.test_all import RealForwardTests
+
+            gguf_path = Path(tmp) / "tiny.gguf"
+            RealForwardTests(
+                "test_real_forward_local_layers_stream_tokens"
+            )._write_real_gguf(gguf_path)
+            real_entry = service.import_model(
+                str(gguf_path), name="Audit Tiny", piece_mb=1, layers=3
+            )
+            ok, text, chunks, _ = collect2(
+                service, real_entry.id, "hi", max_tokens=3, system_prompt=""
+            )
+            assert ok and text == "hihihi", text[:120]
 
             manifest = Manifest(
                 release_id="local/audit-incomplete",
@@ -787,21 +852,17 @@ def main():
 
             service.settings.inference_base_url = f"http://127.0.0.1:{fake_openai.server_address[1]}/v1"
             service.gateway.set_mode("openai")
-            ok, text, _chunks, _ = collect2(service, demo_entry.id, "ping", max_tokens=8)
+            ok, text, _chunks, _ = collect2(service, real_entry.id, "ping", max_tokens=8)
             assert ok and "from fake runtime" in text, text[:120]
             fake_openai.shutdown()
             fake_openai.server_close()
-            ok, _text, chunks, _ = collect2(service, demo_entry.id, "ping", max_tokens=8, timeout=20)
+            ok, _text, chunks, _ = collect2(service, real_entry.id, "ping", max_tokens=8, timeout=20)
             assert ok and any(getattr(c, "error_code", None) for c in chunks)
-            service.gateway.set_mode("demo")
-            ok, text, chunks, _ = collect2(service, demo_entry.id, "hi", max_tokens=4)
-            assert ok and text.strip() and chunks[-1].stats.demo
-
-            from tests.test_all import RealForwardTests
-
-            gguf_path = Path(tmp) / "tiny.gguf"
-            RealForwardTests("test_real_forward_local_layers_stream_tokens")._write_real_gguf(gguf_path)
-            real_entry = service.import_model(str(gguf_path), name="Audit Tiny", piece_mb=1, layers=3)
+            service.gateway.set_mode("distributed")
+            ok, text, chunks, _ = collect2(
+                service, real_entry.id, "hi", max_tokens=3, system_prompt=""
+            )
+            assert ok and text == "hihihi", text[:120]
 
             service.gateway.set_mode("llama-server")
             ok, _text, chunks, _ = collect2(service, real_entry.id, "hi", max_tokens=4)
@@ -822,7 +883,7 @@ def main():
             ok, _text, chunks, _ = collect2(service, real_entry.id, "hi", max_tokens=3)
             assert ok and "tokenizer_error" in [getattr(c, "error_code", None) for c in chunks]
             ok, text, chunks, _ = collect2(service, real_entry.id, "hi", max_tokens=3, system_prompt="")
-            assert ok and text == "hihihi" and chunks[-1].stats and not chunks[-1].stats.demo, text[:120]
+            assert ok and text == "hihihi" and chunks[-1].stats, text[:120]
 
             service.pause(real_entry.id)
             assert service.entry(real_entry.id).status == ModelStatus.PAUSED
@@ -850,7 +911,10 @@ def main():
             entry2 = service.import_model(str(gguf2), name="Audit Tiny2", piece_mb=1, layers=3)
             (Path(entry2.path) / entry2.manifest.files[0].path).unlink()
             ok, _text, chunks, _ = collect2(service, entry2.id, "hi", max_tokens=3)
-            assert ok and chunks[-1].stats and chunks[-1].stats.demo
+            assert ok and any(
+                getattr(c, "error_code", None) == "real_forward_unavailable"
+                for c in chunks
+            ), chunks
 
             class _SlowHandler(BaseHTTPRequestHandler):
                 protocol_version = "HTTP/1.1"
@@ -878,17 +942,17 @@ def main():
             service.gateway.set_mode("openai")
             cancel_chunks = []
             cancel_done = threading.Event()
-            session = service.store.create_session("audit-cancel", release_id=demo_entry.id)
+            session = service.store.create_session("audit-cancel", release_id=real_entry.id)
             def _on_cancel(chunk):
                 cancel_chunks.append(chunk)
                 if chunk.done:
                     cancel_done.set()
-            handle = service.gateway.stream(session, "hi", demo_entry, [], _on_cancel, task="chat")
+            handle = service.gateway.stream(session, "hi", real_entry, [], _on_cancel, task="chat")
             time.sleep(2.0)
             handle.cancel()
             assert cancel_done.wait(timeout=15), "cancelled stream did not finish"
             assert sum(1 for c in cancel_chunks if c.done) == 1
-            service.gateway.set_mode("demo")
+            service.gateway.set_mode("distributed")
 
             result = service.remove_torrent(bad_entry.id, delete_files=True)
             assert service.entry(bad_entry.id) is None and result.get("files_deleted"), result

@@ -304,7 +304,6 @@ class TorrentsView(QWidget):
         _add_action("torrents.add", self.import_wizard)
         _add_action("torrents.by_link", self.import_from_url)
         _add_action("torrents.bundle", self.pack_bundle)
-        _add_action("torrents.demo", self.add_demo)
         self.toolbar.addSeparator()
         _add_action("torrents.start", self.resume)
         _add_action("torrents.pause", self.pause)
@@ -649,13 +648,6 @@ class TorrentsView(QWidget):
             )
         except Exception as exc:
             self._notify_error(i18n.t("tor.bundle_error_title"), str(exc))
-        self.refresh()
-
-    def add_demo(self) -> None:
-        try:
-            self.service.add_demo()
-        except Exception as exc:
-            QMessageBox.warning(self, i18n.t("tor.error_title"), str(exc))
         self.refresh()
 
     def pause(self) -> None:

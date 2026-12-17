@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 2.11 · 2026-12-13
+**Plan version:** 2.12 · 2026-12-14
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -142,7 +142,7 @@ The prototype is "fully working" only when all of the following hold.
 |---|---|---|---|
 | **M0. Stabilisation** | Remove P0 defects and cover them with tests | URL import and `llama-server` work; no mojibake; tests green | P0 |
 | **M1. Model lifecycle** | Real import, verification, layout, healing, seeding | A model goes file/URL → verify → torrent → second node | P0/P1 |
-| **M2. Local inference** | Reliable `llama-server`/`openai`, honest `demo` | Real tokens, streaming, Stop, errors, metrics | P1 |
+| **M2. Local inference** | Reliable `llama-server`/`openai` and real forward only | Real tokens, streaming, Stop, errors, metrics | P1 |
 | **M3. Distributed inference** | Real layer forward | Tokenizer + embeddings + LM head + sampler + RPC | P1 |
 | **M4. Interface and UX** | Complete, clear, localised UI | Definition of Done §1.2 | P1 |
 | **M5. Trust and credits** | Honest limits and robustness | No false promises; critical flows covered | P2 |
@@ -176,7 +176,7 @@ The prototype is "fully working" only when all of the following hold.
 | MODEL-01 | P0 | ✅ `ImportWizardDialog` wizard (source → details → review; Next blocked until the source validates): URL opens the existing progress dialog (field preset), local `.gguf` imports in a background worker with progress, `.torrent`/magnet synchronously; one validation path and dispatcher `ApplicationService.import_model` + `validate_import_source` (+ hex/base32 `parse_magnet_infohash`); legacy dialogs kept | `ui/dialogs.py`, `ui/torrents_view.py`, `app/service.py`, `swarm/bep19.py`, `tests/` |
 | MODEL-02 | P1 | ✅ Hugging Face import: `normalise_huggingface_url` (`blob`/`raw` → `resolve`, `hf.co` → `huggingface.co`) applied in source validation, URL import and agent fetch; bare repo pages rejected with a clear error; file name taken from the direct link | `pack/fetch.py`, `service.py`, `tests/` |
 | MODEL-03 | P1 | ✅ Layer map from GGUF tensors (shared `_read_gguf_tensor_index` with dtypes); offsets within `[data_offset, total)` and positive layer sizes validated with a clear error (synthetic fallback is logged); `gguf_tensor_summary` counts tensor types and import logs a warning for unknown dtype codes | `storage/cache.py`, `inference/gguf.py`, `tests/` |
-| MODEL-04 | P0 | ✅ Layout: release directory (`.../models--<id>/snapshots`) + `model/<name>` is the single source of truth (`torr_ai/core/paths.py`: `model_relative_path`, `torrent_root_name`, `torrent_save_path`; shared `build_torrent_bytes` in `swarm/bep19.py`) for manifest, torrent and `save_path`; demo and magnet manifests also under `model/`; URL-import integration test | `core/models.py`, `core/paths.py`, `pack/bundle.py`, `swarm/backend.py`, `swarm/bep19.py`, `tests/` |
+| MODEL-04 | P0 | ✅ Layout: release directory (`.../models--<id>/snapshots`) + `model/<name>` is the single source of truth (`torr_ai/core/paths.py`: `model_relative_path`, `torrent_root_name`, `torrent_save_path`; shared `build_torrent_bytes` in `swarm/bep19.py`) for manifest, torrent and `save_path`; magnet manifests also under `model/`; URL-import integration test | `core/models.py`, `core/paths.py`, `pack/bundle.py`, `swarm/backend.py`, `swarm/bep19.py`, `tests/` |
 | MODEL-05 | P1 | ✅ Healing: after restart the background check syncs hash-verified pieces (`verify_piece_map`, PARTIAL with "pieces N/M", on-disk progress) and re-arms `_wait_for_peers` for auto-resume; `heal_incomplete` runs as HEALING and finishes PARTIAL/READY; details show ready-piece counts | `service.py`, `swarm/`, `trust/signing.py`, `ui/details_panel.py`, `tests/` |
 | MODEL-06 | P1 | ✅ Verify/recheck: structured `ApplicationService.recheck_report` (signature/verdict, file SHA-256, per-piece `verify_piece_map`, per-layer `layer_integrity_map`) and a multiline report in the "Проверка" dialog instead of a truncated error list | `trust/signing.py`, `app/service.py`, `ui/torrents_view.py`, `tests/` |
 | MODEL-07 | P1 | ✅ Seeding: publishing requires explicit consent (`publish_release(consent=...)`, otherwise PermissionError R3; UI consent dialog, auto-publish checkbox); NC/gated licenses blocked in `can_seed` (R12); hardlink view sets read-only on fallback copies (hardlinks share the inode with the cache); upload limit applied to the live libtorrent session without restart (`set_upload_limit` + settings hook) | `service.py`, `core/rules.py`, `storage/cache.py`, `swarm/backend.py`, `ui/`, `tests/` |
@@ -191,29 +191,30 @@ The prototype is "fully working" only when all of the following hold.
 | INFER-01 | P1 | ✅ `llama-server`: start with settings args (`-m/--host/--port`, GPU override), `GET /health` polling until `llama_health_timeout_s` (503 = loading), port as `Settings.llama_port` field, stdout/stderr to `logs/llama-server.log` with last-line tail in early-exit errors, terminate/kill stop and unhealthy-active restart; process stopped on health timeout | `inference/adapters.py`, `core/models.py`, `tests/` |
 | INFER-02 | P1 | ✅ `llama-server`: crash/timeout yields clear errors (early exit with log tail, timeout with port/log path, refused connection in stream with a log hint); `llama_auto_restart` flag enables one retry, `restarts` counter, public `restart()`; unhealthy active process restarted by `ensure()` | `inference/adapters.py`, `core/models.py`, `tests/` |
 | INFER-03 | P1 | ✅ `openai`: self-loop guard and timeouts (existing), retry before first byte (refused/reset/timeout/502/503/504, no stream duplication), `list_models()` via `GET /models`, image/audio/transcribe modalities (existing) | `inference/adapters.py`, `tests/` |
-| INFER-04 | P1 | ✅ `demo`: answer text always starts with "[Демо-режим]… not a real model answer"; `GenerationStats.demo=True` for demo and distributed (demo text) adapters, "· демо (не модель)" UI note, `demo` field in non-streaming API responses | `inference/adapters.py`, `ui/chat_view.py`, `inference/api.py`, `tests/` |
-| INFER-05 | P1 | ✅ Streaming: Stop/cancel in every adapter ends with a final chunk carrying metrics (demo/distributed prefill cancel no longer bare-returns; OpenAI yields final stats after break); TTFT and tok/s in final stats | `gateway.py`, `api.py`, `chat_view.py`, `inference/adapters.py`, `tests/` |
+| INFER-04 | P1 | ✅ Was: `demo` answers were honestly marked (`GenerationStats.demo`, UI/API). Closed by DEMO-01: demo mode is fully removed, `GenerationStats.demo` and the API `demo` field no longer exist; legacy stats rows with the `demo` key are filtered on load | `inference/adapters.py`, `ui/chat_view.py`, `inference/api.py`, `app/state.py`, `tests/` |
+| INFER-05 | P1 | ✅ Streaming: Stop/cancel in every adapter ends with a final chunk carrying metrics (distributed/OpenAI no longer bare-return without final stats); TTFT and tok/s in final stats | `gateway.py`, `api.py`, `chat_view.py`, `inference/adapters.py`, `tests/` |
 | INFER-06 | P1 | ✅ Errors: `GenerationChunk.error/error_code` (`runtime_timeout`, `runtime_unavailable`, `runtime_http_<code>`, `layer_rpc_error`, `model_not_ready`, `route_lost`, `inference_error`…), hints in text, chat "↻ Повторить" retry button, `error{code,message}` in SSE API | `inference/`, `ui/chat_view.py`, `tests/` |
 | INFER-07 | P1 | ✅ GGUF kernel: `SUPPORTED_DTYPES`/`is_supported_dtype` (F32/F16/BF16/Q4_0/Q4_1/Q5_0/Q5_1/Q8_0/Q4_K/Q5_K/Q6_K), per-call mmap tensor reads with seek/read fallback, `supports()` requires supported dtypes for all layer tensors, `ensure_layer_kernel` logs a warning instead of silently swallowing failures into the stub | `inference/gguf.py`, `node.py`, `tests/` |
 | INFER-08 | P2 | ✅ GPU layer offload by VRAM: `llama_server_args` forwards `-ngl/--main-gpu/--tensor-split` from GPU/VRAM settings; applied by RuntimeManager on llama-server start | `core/autoconfig.py`, `inference/adapters.py`, `tests/` |
 | INFER-09 | P2 | ✅ OpenAI multimodality: image_url/input_audio content parts, image/audio generation and transcription in the adapter, attachment size limit `max_attachment_mb` in `load_attachment` | `core/multimodal.py`, `inference/adapters.py`, `tests/` |
+| DEMO-01 | P1 | ✅ Full demo removal: no `DemoAdapter`, `demo` mode, demo release/button/bootstrap, `Catalog.sample_manifest`, `ApplicationService.add_demo`, `GenerationStats.demo`, `Settings.demo_tokens_per_sec`, demo media or demo fallbacks; `inference_mode` defaults to `distributed`, legacy `"demo"` in `settings.json` migrates to `"distributed"`; `ChatGateway.set_mode` rejects unknown modes; `StateStore.load_messages` ignores the legacy `demo` stats key; distributed without a real GGUF/layers returns explicit `real_forward_unavailable`/`tokenizer_error` instead of an imitation. Acceptance: `grep -ri demo torr_ai/` is empty (except migration/comments), 316 unit/integration tests, UI smoke and all simulate-* green, RU/EN docs updated | `inference/`, `app/`, `ui/`, `tools/`, `tests/`, `docs/` |
 
 ### M3. Distributed inference (P1)
 
 Target path: pipeline parallelism over layer ranges. The coordinator owns the tokenizer,
 embeddings, LM head and sampler; nodes apply their layer ranges and return activations and
-the updated KV. The demo imitation stays only in `demo` and is never disguised as a real answer.
+the updated KV. If layers or weights are unavailable, an explicit error is returned, not an imitation.
 
 | ID | P | Task and acceptance criterion | Files |
 |---|---|---|---|
 | DIST-01 | P1 | ✅ Load the tokenizer from GGUF (`GgufTokenizer.from_gguf`: vocab, merges, scores, special/bos/eos/unk), byte-level BPE encode/decode with llama pre-tokenisation, SentencePiece fallback without merges, `tokenizer_for_model` | `inference/tokenizer.py` (new), `inference/gguf.py`, `tests/` |
 | DIST-02 | P1 | ✅ Embeddings and LM head: `GgufFile.embedding_info` (2D/dtype/hidden/vocab checks, tied embeddings, expected vocab), `GGUFLayerKernel.embedding_vector/logits`, `ensure_layer_kernel` rejects mismatched embedding/output with a warning | `inference/gguf.py`, `node.py`, `tests/` |
 | DIST-03 | P1 | ✅ Sampler `inference/sampler.py`: `SamplingParams.from_chat_params` (ChatParams gains top_k/repetition_penalty/stop), temperature→top-k→top-p, repetition penalty, seeded determinism, `truncate_at_stop`/`partial_stop_suffix_len` for streaming | `inference/sampler.py` (new), `core/models.py`, `tests/` |
-| DIST-04 | P1 | ✅ Real forward: with a GGUF tokenizer+kernel the coordinator runs encode → embedding lookup → planned layers (local kernel / remote RPC) → LM-head → sampler → streamed decoded tokens with stop handling; embed/output layers are not applied twice; without a real GGUF the previous stub path remains (`demo=True`) | `inference/adapters.py`, `inference/node.py`, `inference/gateway.py`, `tests/` |
+| DIST-04 | P1 | ✅ Real forward: with a GGUF tokenizer+kernel the coordinator runs encode → embedding lookup → planned layers (local kernel / remote RPC) → LM-head → sampler → streamed decoded tokens with stop handling; embed/output layers are not applied twice; without a real GGUF/layers an explicit `real_forward_unavailable` error is returned instead of a stub | `inference/adapters.py`, `inference/node.py`, `inference/gateway.py`, `tests/` |
 | DIST-05 | P1 | ✅ KV cache on the range owner: server-side LRU session store (`session` in RPC, KV no longer carried in the body), sliding window on load/store, client `kv_sha256` verification; stateless mode retained without a session | `inference/node.py`, `inference/adapters.py`, `tests/` |
 | DIST-06 | P1 | ✅ RPC hardening: TLS+HMAC (existing), timeouts (existing), transient-failure retries with per-attempt re-signing, HTTP errors with response body, cancel parameter (checked before each attempt), R10/R16 hop limits in planner/gateway (existing) | `inference/node.py`, `inference/adapters.py`, `tests/` |
 | DIST-07 | P1 | ✅ Correctness test: fixed-seed determinism (two identical runs), an independent block reference at position 0, and comparison against a real llama.cpp b12977 binary (`tools/compare_llama.py`): greedy token ids matched for 6 steps, first-step probabilities within 4e-4. Fixed along the way: ggml tensor layout, SwiGLU, interleaved RoPE and the final norm; no binary in CI, comparison stays a manual step | `tests/`, `inference/gguf.py`, `tools/compare_llama.py` |
-| DIST-08 | P1 | ✅ UI shows the mode before sending: `ChatGateway.real_forward_probe` (cached by path/mtime) → chat label ("real forward" / "demo protocol (fallback): reason") and a line in the release details "Инференс" tab | `inference/gateway.py`, `ui/chat_view.py`, `ui/details_panel.py`, `tests/` |
+| DIST-08 | P1 | ✅ UI shows the mode before sending: `ChatGateway.real_forward_probe` (cached by path/mtime) → chat label ("real forward" / "real forward unavailable: reason") and a line in the release details "Инференс" tab | `inference/gateway.py`, `ui/chat_view.py`, `ui/details_panel.py`, `tests/` |
 | DIST-09 | P2 | ✅ Clear refusal for unsupported quants: the shared import tail checks GGUF tensor types and rejects Q2_K/Q3_K/IQ etc. with a clear message (supported: F32/F16/BF16/Q4_0/Q4_1/Q5_0/Q5_1/Q8_0/Q4_K/Q5_K/Q6_K); unknown dtype codes stay a warning | `app/service.py`, `storage/cache.py`, `tests/` |
 | DIST-10 | P2 | ✅ Distributed-path benchmark: `tools/benchmark.py` measures forward tokens/s and RPC RTT; a dedicated two-process run `tests/simulate_two_nodes.py` — generation via RPC to the primary node, process kill, stream error, clone-down telemetry → reroute to the backup clone → identical text; unit test `DistributedRerouteTests`. Caveat: two processes on one machine, two physical machines were not tested | `tools/benchmark.py`, `tests/`, `ui/statistics_view.py` |
 | DIST-11 | P2 | ✅ RPC activations at real hidden sizes: `MAX_ACTIVATION_DIM` 256 → 16384 (matching `GGUFLayerKernel.MAX_DIM`), `MAX_FORWARD_BODY` 2 → 16 MB. Before the fix distributed SmolLM2 generation died with "activation must contain 1..256 numbers"; after — the same text " Paris." as local in 4.0 s; validation and wide-RPC tests green. Stateless KV at huge hidden sizes is still bounded by the request body — session KV (DIST-05) is the intended path | `inference/node.py`, `tests/` |
@@ -239,6 +240,7 @@ the updated KV. The demo imitation stays only in `demo` and is never disguised a
 | UI-12 | P2 | ✅ Statistics: per-release CSV export (UTF-8 BOM for Excel); speed bars live in the details Speed tab, no separate trend charts | `ui/statistics_view.py`, `tests/` |
 | UI-13 | P2 | ✅ Log: level filter (all/errors/warnings) plus text search, copy to clipboard, save to file; lines are buffered for re-filtering | `ui/main_window.py`, `tests/` |
 | UI-14 | P2 | ✅ Narrow window and high DPI: main window minimum lowered to 520×340 (minimum size/fit/details panel), verified by launching at 520×340 without clipping | `ui/main_window.py`, `ui/theme.py`, `ui/torrents_view.py`, `tests/` |
+| CHAT-01 | P1 | ✅ Deleting the last chat no longer recreates one: `ChatView` starts with a draft `ChatSession(id="")` and does not persist a session on open/delete; a session is created only by the first message (`_ensure_session`) or an explicit **New chat**; after deleting the last chat the list stays empty and the input shows the draft. Changing the model updates the draft without a DB write. Acceptance: regression in `tests/smoke_ui.py` (delete the last chat → `sessions() == []`), a draft unit test, smoke green | `ui/chat_view.py`, `tests/smoke_ui.py`, `tests/test_all.py` |
 
 ### M5. Trust and credits (P2)
 
@@ -278,7 +280,7 @@ the updated KV. The demo imitation stays only in `demo` and is never disguised a
 | TEST-01 | P2 | ✅ Two-service E2E on one machine: `tests/simulate_two_services.py` — service A imports a GGUF, publishes the release (layer hashes) and layers to DHT (FakeDhtSession), service B (separate data dir, pins A's key) downloads all layers, the assembled file matches byte-for-byte, pieces verify, chat answers; scenario exits 0. Fixed along the way: `SwarmService.add` clobbering VERIFIED import pieces, `LayerInfo.offset` (layers sharing a piece overwrote each other), piece VERIFIED marking only on full byte completeness, and the stale DIST-09 quant list. Caveat: one machine/process, physical machines were not tested | `tests/`, `swarm/service.py`, `app/service.py`, `inference/node.py`, `storage/cache.py`, `core/models.py` |
 | TEST-02 | P2 | ✅ Verification refresh after download: `download_from_dht`/`download_from_webseeds` recompute `entry.verification` via `_refresh_verification_after_download` once all pieces are fetched (otherwise integrity stays False from add time and R13 blocks runs despite READY status); criterion met — `Verified/integrity=True` after download in the two-service scenario plus `test_verification_refreshed_after_full_dht_download` | `app/service.py`, `tests/` |
 | TEST-03 | P2 | ✅ Web-seed byte range by layer offset: `WebSeedClient.candidates()` requests `[layer.offset, +size)` instead of the whole piece span (layers sharing a piece no longer receive each other's bytes); two-service E2E `tests/simulate_webseed_services.py` (A serves the file over HTTP Range, B downloads all layers via web-seed, file matches byte-for-byte, verification refreshed) plus a range unit test; scenario wired into CI together with `simulate_two_services.py` | `swarm/webseed.py`, `tests/`, `.github/workflows/ci.yml` |
-| TEST-04 | P2 | ✅ Mode-transition audit: flow #11 in `tests/simulate_process.py` drives demo/openai/llama-server/distributed back and forth on one service (ready/not-ready release → `model_not_ready`, dead server → a clean error chunk, missing binary → `runtime_unavailable`, fake llama process, stream cancel finishing exactly once, pause/resume/seed/publish/recheck/remove); along the way, a tokenizer failure in distributed real forward becomes a clean `tokenizer_error` chunk instead of a generic stream crash (regression in `RealForwardTests`). All 11 flows green in CI on both OSes | `tests/`, `inference/adapters.py` |
+| TEST-04 | P2 | ✅ Mode-transition audit: flow #11 in `tests/simulate_process.py` drives openai/llama-server/distributed back and forth on one service (ready/not-ready release → `model_not_ready`, dead server → a clean error chunk, missing binary → `runtime_unavailable`, fake llama process, stream cancel finishing exactly once, pause/resume/seed/publish/recheck/remove); along the way, a tokenizer failure in distributed real forward becomes a clean `tokenizer_error` chunk instead of a generic stream crash (regression in `RealForwardTests`). All 11 flows green in CI on both OSes | `tests/`, `inference/adapters.py` |
 | TEST-05 | P2 | ✅ Cross-process wide RPC: `tests/simulate_two_nodes.py --wide` — the same two-process scheme (primary kill → clone-down → reroute) on a hidden=64/ff=128/2-block fixture, where RPC activations exceed the old 256 limit; criterion met — exit 0 locally and in CI on both OSes (run `ed1fabe`, E2E step `completed/success` ×2) | `tests/`, `.github/workflows/ci.yml` |
 | TEST-06 | P2 | ✅ SmolLM2-360M catalog verification: local first step against llama.cpp b12977 — tokenization matched, top-1 "Paris" and the top-5 set matched (prefill ~18 s); catalog status raised from "link live" to "verified locally" | `docs/MODELS.*.md` |
 | TEST-07 | P2 | ✅ Qwen2.5-1.5B catalog verification: file downloaded (1.04 GiB), tokenization matched, top-1 "Paris" and top-4 matched llama.cpp b12977 (prefill ~116 s on the CPU kernel); catalog status raised to "verified locally" | `docs/MODELS.*.md` |
@@ -286,9 +288,9 @@ the updated KV. The demo imitation stays only in `demo` and is never disguised a
 | TEST-09 | P2 | ✅ Sparse piece by tensor ranges: partial URL import keeps header + embedding/output/output_norm + blocks within the limit as a sparse file (`partial_keep_ranges`, streaming with probe header parsing); on Qwen2.5-0.5B: 0.26 GB limit → 264 MiB of ranges, embedding matched byte-for-byte, distributed generation against a separate node process gave the same "Paris."; catalog updated | `storage/cache.py`, `app/service.py`, `tests/` |
 | TEST-10 | P2 | ✅ Sparse piece for the remaining catalog models: SmolLM2-360M (0.09 GB limit → 89 MiB of ranges, text matched local "Paris,") and Qwen2.5-1.5B (0.45 GB limit → 449 MiB of ranges, "Paris." matched) — partial URL import + distributed generation against a separate node process; catalog updated | `docs/MODELS.*.md` |
 | TEST-11 | P2 | ✅ Space limit for local files too: `import_local_model_file` accepts `max_size_gb`/`allow_partial` and makes the same sparse piece as the URL path; wizard and URL-dialog workers pass the limit and `allow_partial=True` (the foreground URL worker previously rejected over-limit files instead of going partial); regression test for local sparse import | `app/service.py`, `ui/dialogs.py`, `tests/` |
-| TEST-12 | P2 | ✅ Live UI mode switching in smoke: `tests/smoke_ui.py` cycles demo → openai → llama-server → distributed → demo on a live window (gateway adapter type, mode hint text, input availability without a llama-server binary, real/fallback hint for distributed) in CI on both OSes | `tests/smoke_ui.py` |
+| TEST-12 | P2 | ✅ Live UI mode switching in smoke: `tests/smoke_ui.py` cycles openai → llama-server → distributed on a live window (gateway adapter type, mode hint text, input availability without a llama-server binary, real/unavailable hint for distributed) in CI on both OSes | `tests/smoke_ui.py` |
 | TEST-13 | P2 | ✅ LAN-IP path of the node RPC: probe + fetch_layer over this machine's non-loopback IPv4 (closest single-host approximation of two physical machines) — the pinned-cert TLS with `check_hostname=False` works over a LAN address, bind 0.0.0.0; the test skips only when no non-loopback interface exists; locally over 192.168.x.x — probe/fetch OK; caveat: a second physical machine is still not covered | `tests/test_all.py` (LayerNodeTests) |
-| TEST-14 | P2 | ✅ Model-switching stress in UI smoke: a second demo entry, 12 `selectRow` cycles between models plus the Peers tab with the main-window timer running (ERR-11 regression: before the fix this hung in processEvents offscreen and crashed natively on the windowed backend) — smoke green twice locally | `tests/smoke_ui.py` |
+| TEST-14 | P2 | ✅ Model-switching stress in UI smoke: a second synthetic release, 12 `selectRow` cycles between models plus the Peers tab with the main-window timer running (ERR-11 regression: before the fix this hung in processEvents offscreen and crashed natively on the windowed backend) - smoke green twice locally | `tests/smoke_ui.py` |
 | TEST-15 | P2 | ✅ Click stress in UI smoke: real mouse clicks (QTest) on table rows and details tabs — the user's windowed-backend path (soak on real data: 15 click cycles with the timer on, survives). Criterion met — smoke green twice locally and run `41716fd` (UI smoke success on both OSes, jobs API) | `tests/smoke_ui.py` |
 | ERR-01 | P2 | ✅ Operational errors from a real `~/.torrai`: (1) a cancelled/failed URL import leaves a multi-GB `.part` in downloads — cleanup in `finally` (the 4.52 GB `.part` found in user data was not auto-deleted — owner's call); (2) a sparse partial entry came back UNVERIFIED instead of PARTIAL after restart (file size looks complete, so the size-based partial check missed it) — the background verification now recounts pieces by hash and restores PARTIAL on partial completeness; regression tests (cancel cleanup, restart partial) | `app/service.py`, `tests/` |
 | ERR-02 | P2 | ✅ Operational errors from a real `~/.torrai`: (1) a background URL import persisted a placeholder manifest (total_size=0, no files) to the DB before downloading — after a worker failure the row stayed forever (a ghost `local/url/qwen4…` release in the DB with an empty cache): placeholders are no longer persisted, and startup purges such rows; (2) the startup load of already-downloaded releases failed on the R5 quota (17+17 repeated "Не удалось загрузить торрент… квота исчерпана" events): `reserve()` double-counted its own files (no release_id exclusion) and `add_torrent` quota-checked the full size instead of missing bytes when restoring from DB — restoring existing entries is no longer quota-gated, and `reserve` counts only missing bytes excluding its own release; regression tests (failed background import not persisted, ghost purge at startup, repeated reserve without double-count, startup under a tiny quota) — all green, full suite 293 tests | `app/service.py`, `storage/cache.py`, `tests/` |
@@ -311,7 +313,7 @@ the updated KV. The demo imitation stays only in `demo` and is never disguised a
 
 ### 5.1. Principles
 
-1. **Honesty.** The user always sees what is real and what is demo/imitation.
+1. **Honesty.** The user always sees what is real and what is not; there are no imitations.
 2. **Reversibility.** Every long action can be stopped; deletion requires confirmation.
 3. **Predictability.** The same state looks and is named the same way.
 4. **Progress.** A long operation shows the stage, percentage, speed and ETA.
@@ -352,7 +354,7 @@ Main window
 
 #### Main window
 
-- Empty state: "No releases" + "Add model" + "Demo model".
+- Empty state: "No releases" + "Add model".
 - Loading: skeleton/progress, never a blank screen.
 - Error: banner with text, code and a "Retry" button.
 
@@ -364,7 +366,7 @@ Main window
 - Sort by any column; layout is saved.
 - Context menu: open, pause, recheck, heal, publish, delete.
 - Bulk actions for selected rows.
-- Badges: "demo", "partial", "quarantine", "verified", "seeding".
+- Badges: "partial", "quarantine", "verified", "seeding".
 
 #### Release details
 
@@ -389,11 +391,11 @@ Main window
 
 #### Chat
 
-- Left column: sessions and models; search, rename, delete with confirmation.
+- Left column: sessions and models; search, rename, delete with confirmation. Deleting the last chat leaves an empty draft and does not create a new session.
 - Centre: dialogue, streaming output, Stop, retry, edit the last message.
 - Right column: parameters (Auto/manual), metrics, layer route.
 - Attachments: drag&drop, preview, size limit, clear error.
-- Banners: "model not ready", "demo mode", "node connection lost", "stopped".
+- Banners: "model not ready", "real forward unavailable", "node connection lost", "stopped".
 - Export `.md` and copy the answer.
 
 #### Settings
@@ -486,7 +488,7 @@ Main window
 
 | Risk | Likelihood | Impact | Mitigation |
 |---|---|---|---|
-| Real weights cannot live in the repository | High | Medium | Download/import, demo without weights, licenses |
+| Real weights cannot live in the repository | High | Medium | Download/import, licensed models, tiny GGUF test fixtures |
 | libtorrent is unavailable on a machine | Medium | High | Simulation + explicit status, optional integration tests |
 | Distributed forward is harder than it looks | High | High | Tokenizer/sampler first, llama.cpp reference, a small model |
 | NAT/firewall blocks DHT/LAN | Medium | Medium | LAN fallback, web-seeds, clear errors |
@@ -528,7 +530,7 @@ file and a URL on a real model.
 7. Run `python tools/check_docs.py` and the relevant tests (W6).
 8. Make an atomic `feat|fix|docs|test|refactor|chore: ... (ID)` commit and push to `origin/main` (W2/W3).
 9. Never hide a failure: if blocked, set ⛔ and state the reason.
-10. Do not weaken R1–R33 and never present a demo/imitation as a real result.
+10. Do not weaken R1-R33 and never present an imitation as a real result.
 
 ---
 
@@ -646,5 +648,6 @@ file and a URL on a real model.
 | 2.09 | 2026-12-12 | TEST-15 ✅: mouse-click model-switching stress in smoke (QTest, user path) |
 | 2.10 | 2026-12-13 | ERR-13 ✅: startup no longer dies on the demo bootstrap when the quota is exhausted; add_demo reuses the demo release; startup warns about cache orphans |
 | 2.11 | 2026-12-13 | ERR-13 ✅ (UI): "Clean unreferenced cache" button in settings; orphans matched by `models--<release>` so live releases are never touched |
+| 2.12 | 2026-12-14 | DEMO-01 ✅: demo mode fully removed (adapter, settings, release, media, fallbacks, API field); `inference_mode` defaults to `distributed`, legacy `"demo"` migrates; old stats rows are filtered. CHAT-01 ✅: deleting the last chat no longer recreates one — the draft is saved only on the first message or explicit "New chat" |
 | 1.82 | 2026-12-10 | TEST-10 ✅: sparse piece proven for SmolLM2-360M and Qwen2.5-1.5B (cross-process, text matched local) |
 | 1.83 | 2026-12-10 | TEST-11 ✅: space limit works for local files too (sparse); wizard/URL workers pass `allow_partial` |

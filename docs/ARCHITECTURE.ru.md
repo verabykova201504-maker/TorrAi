@@ -23,7 +23,7 @@ flowchart TB
         ORCH["Каталог · настройки · SQLite"]
         GW["ChatGateway<br/>сессии · стриминг · очередь"]
         PLAN["Планировщик слоёв<br/>R7 · R8"]
-        RT["RuntimeManager<br/>demo · openai · llama-server · distributed"]
+        RT["RuntimeManager<br/>openai · llama-server · distributed"]
     end
 
     subgraph TRUST["Доверие"]

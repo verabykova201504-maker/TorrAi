@@ -38,7 +38,6 @@ from torr_ai.core.paths import UnsafePathError, is_safe_relative, safe_relative_
 from torr_ai.core.pieces import piece_indices
 from torr_ai.core.rules import can_run, download_order, quota_ok
 from torr_ai.inference import adapters as adapters_module
-from torr_ai.inference.adapters import DemoAdapter
 from torr_ai.inference.planner import build_plan
 from torr_ai.storage.cache import StorageManager, build_synthetic_layer_map, parse_gguf_layers
 from torr_ai.swarm.backend import SimulatedSwarm
@@ -892,42 +891,81 @@ class LayerNodeTests(unittest.TestCase):
                 node.stop()
 
     def test_distributed_adapter_uses_remote_rpc(self) -> None:
+        from types import SimpleNamespace
+
         from torr_ai.core.models import VerificationVerdict
         from torr_ai.inference.adapters import DistributedAdapter
         from torr_ai.inference.node import LayerNodeServer, LayerSource, RemoteLayerClient
 
+        helper = RealForwardTests("test_real_forward_local_layers_stream_tokens")
         with tempfile.TemporaryDirectory() as tmp:
-            settings = Settings(mesh_secret="adapter-secret", demo_tokens_per_sec=200)
+            settings = Settings(mesh_secret="adapter-secret", layer_node_tls=False)
+            path = Path(tmp) / "real.gguf"
+            layers = helper._write_real_gguf(path)
+            size = path.stat().st_size
             signer = Signer(Path(tmp) / "key.key")
-            manifest = small_manifest(signer)
-            node = LayerNodeServer(settings, "node-adapter", {manifest.release_id: LayerSource(manifest)})
+            manifest = sign_manifest(
+                Manifest(
+                    release_id="test/adapter-rpc",
+                    name="adapter-rpc",
+                    total_size=size,
+                    piece_size=1024 * 1024,
+                    files=[FileInfo("model.gguf", size)],
+                    layers=layers,
+                ),
+                signer,
+            )
+            node = LayerNodeServer(settings, "node-adapter", {})
+            node.add_source(LayerSource(manifest, str(path)))
             address = node.start(port=0)
             client = RemoteLayerClient(settings)
+
+            class CountingRemote:
+                def __init__(self, inner) -> None:
+                    self.inner = inner
+                    self.layers: list[int] = []
+
+                def forward_state(self, addr, entry_id, index, state, kv, window, **kwargs):
+                    self.layers.append(index)
+                    return self.inner.forward_state(
+                        addr, entry_id, index, state, kv, window, **kwargs
+                    )
+
+            remote = CountingRemote(client)
             try:
                 entry = TorrentEntry(
                     manifest=manifest,
-                    pieces=[PieceStatus.VERIFIED, PieceStatus.MISSING, PieceStatus.MISSING, PieceStatus.MISSING]
-                    + [PieceStatus.VERIFIED] * 4,
-                    verification=VerificationVerdict("Verified", signer.public_hex[:12], True, True),
+                    pieces=[PieceStatus.VERIFIED] * len(layers),
+                    verification=VerificationVerdict(
+                        "Verified", signer.public_hex[:12], True, True
+                    ),
                 )
-                peer = PeerInfo(address, layers=[1, 2, 3], latency_ms=1.0)
-                plan = build_plan(entry, [peer], settings)
-                self.assertIn(1, plan.remote_layers)
-                adapter = DistributedAdapter(client)
+                plan = SimpleNamespace(
+                    entry_id=manifest.release_id,
+                    local_layers=[0, 2],
+                    remote_layers=[1],
+                    remote_nodes={1: address},
+                    estimated_rtt_ms=0.0,
+                    remote_node=lambda index: address,
+                )
+                adapter = DistributedAdapter(
+                    remote,
+                    model_path_resolver=lambda release_id: (str(path), layers),
+                )
                 chunks = list(
                     adapter.stream(
-                        "тест",
-                        ChatParams(max_tokens=3),
+                        "hi",
+                        ChatParams(max_tokens=3, system_prompt=""),
                         settings,
                         threading.Event(),
-                        plan.route,
+                        [],
                         plan,
                     )
                 )
-                text = "".join(chunk.text for chunk in chunks)
-                self.assertIn("KV-окно", text)
+                text = "".join(chunk.text for chunk in chunks if not chunk.done)
+                self.assertEqual(text, "hihihi")
+                self.assertTrue(remote.layers and set(remote.layers) == {1})
                 self.assertTrue(chunks[-1].stats and chunks[-1].stats.tokens >= 1)
-                self.assertIn(address, [hop.node for hop in chunks[-1].stats.route])
             finally:
                 node.stop()
 
@@ -4044,6 +4082,50 @@ class ApiTests(unittest.TestCase):
             service.settings.api_port = 0
             service.settings.capability_mode = "all"
             service.start()
+            entry = service.add_torrent(small_manifest(service.signer), defer_verify=True)
+            service.settings.inference_mode = "openai"
+            service.gateway.set_mode("openai")
+
+            class MediaAdapter:
+                """Тестовый адаптер: проверяет проводку медиа-эндпоинтов API."""
+
+                def stream(self, prompt, params, settings, cancel, route, plan=None, attachments=None, task="chat", history=None):
+                    from torr_ai.core.models import GenerationStats
+                    from torr_ai.core.multimodal import ChatAttachment, MediaKind
+                    from torr_ai.inference.adapters import GenerationChunk
+
+                    if task == "image":
+                        yield GenerationChunk(
+                            text="",
+                            done=True,
+                            media=[
+                                ChatAttachment(
+                                    MediaKind.IMAGE,
+                                    "image.png",
+                                    "image/png",
+                                    data=b"\x89PNG\r\n\x1a\n" + b"\0" * 8,
+                                )
+                            ],
+                        )
+                    elif task == "audio":
+                        yield GenerationChunk(
+                            text="",
+                            done=True,
+                            media=[
+                                ChatAttachment(
+                                    MediaKind.AUDIO,
+                                    "speech.wav",
+                                    "audio/wav",
+                                    data=b"RIFF" + b"\0" * 16,
+                                )
+                            ],
+                        )
+                    else:
+                        yield GenerationChunk(
+                            text="ok", done=True, stats=GenerationStats(tokens=1)
+                        )
+
+            service.gateway.adapter = MediaAdapter()
             server = ApiServer(service.settings, service.gateway, lambda: service.entries)
             server.start()
             port = server.server.server_address[1]
@@ -4119,7 +4201,7 @@ class AutoConfigTests(unittest.TestCase):
                 quota_gb=42,
                 speed="moderate",
                 resources="low",
-                mode="demo",
+                mode="distributed",
                 remote=False,
                 api=False,
             )
@@ -4151,15 +4233,6 @@ class AutoConfigTests(unittest.TestCase):
 
 
 class ChatTests(unittest.TestCase):
-    def test_demo_stream_and_cancel(self) -> None:
-        settings = Settings(demo_tokens_per_sec=100)
-        cancel = threading.Event()
-        chunks = list(DemoAdapter().stream("привет?", ChatParams(), settings, cancel, []))
-        self.assertTrue(any(c.text for c in chunks))
-        self.assertTrue(chunks[-1].done)
-        self.assertIsNotNone(chunks[-1].stats)
-        self.assertGreater(chunks[-1].stats.tokens, 0)
-
     def test_gateway_blocks_unverified(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             service = ApplicationService(data_dir=tmp)
@@ -4186,32 +4259,47 @@ class ChatTests(unittest.TestCase):
         from torr_ai.inference.adapters import RuntimeManager
         from torr_ai.inference.gateway import ChatGateway
 
+        helper = RealForwardTests("test_real_forward_local_layers_stream_tokens")
         with tempfile.TemporaryDirectory() as tmp:
             service = ApplicationService(data_dir=tmp)
-            service.settings.demo_tokens_per_sec = 1000
+            source = Path(tmp) / "real.gguf"
+            layers = helper._write_real_gguf(source)
+            size = source.stat().st_size
+            manifest = sign_manifest(
+                Manifest(
+                    release_id="test/ready-real",
+                    name="Готовая реальная модель",
+                    total_size=size,
+                    piece_size=size,
+                    files=[FileInfo("model.gguf", size)],
+                    layers=layers,
+                ),
+                service.signer,
+            )
+            entry = service.add_torrent(manifest, defer_verify=True)
+            target = Path(entry.path) / manifest.files[0].path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(source.read_bytes())
+            service._verify_queue = [entry.id]
+            service._background_verify_loop()
+            self.assertTrue(entry.verification.ok, entry.verification.reasons)
+
             store = StateStore(service.storage.state_db)
             gateway = ChatGateway(
                 service.settings, store, RuntimeManager(service.settings)
             )
-            manifest = small_manifest(service.signer)
-            entry = TorrentEntry(
-                manifest=manifest,
-                progress=1.0,
-                pieces=[PieceStatus.VERIFIED] * 8,
-                verification=VerificationVerdict(
-                    "Verified", service.signer.public_hex[:12], True, True
-                ),
-            )
             session = gateway.new_session(entry.id)
+            session.params.max_tokens = 3
+            session.params.system_prompt = ""
             chunks: list = []
             handle = gateway.stream(
-                session, "привет", entry, [], chunks.append
+                session, "hi", entry, [], chunks.append
             )
             deadline = time.time() + 5
             while time.time() < deadline and not any(c.done for c in chunks):
                 time.sleep(0.02)
-            answer = "".join(chunk.text for chunk in chunks)
-            self.assertTrue(answer.strip())
+            answer = "".join(chunk.text for chunk in chunks if not chunk.done)
+            self.assertEqual(answer, "hihihi")
             self.assertNotIn("запуск заблокирован", answer)
             self.assertFalse(handle.cancel_event.is_set())
             self.assertTrue(any(chunk.done for chunk in chunks))
@@ -4298,11 +4386,25 @@ class ChatTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             service = ApplicationService(data_dir=tmp)
             settings = service.settings
-            settings.demo_tokens_per_sec = 4
             store = StateStore(service.storage.state_db)
             gateway = ChatGateway(settings, store, RuntimeManager(settings))
             discovery = FakeDiscovery()
             gateway.set_discovery(discovery)
+
+            class SlowAdapter:
+                """Медленный адаптер: даёт watcher'у время заметить потерю узла."""
+
+                def stream(self, prompt, params, settings, cancel, route, plan=None, attachments=None, task="chat", history=None):
+                    from torr_ai.inference.adapters import GenerationChunk
+
+                    for _ in range(40):
+                        if cancel.is_set():
+                            break
+                        time.sleep(0.05)
+                        yield GenerationChunk(text="t")
+                    yield GenerationChunk(text="", done=True)
+
+            gateway.adapter = SlowAdapter()
             signer = service.signer
             manifest = small_manifest(signer)
             entry = TorrentEntry(
@@ -4372,9 +4474,15 @@ class ChatTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             service = ApplicationService(data_dir=tmp)
-            service.settings.demo_tokens_per_sec = 2
             store = StateStore(service.storage.state_db)
             gateway = ChatGateway(service.settings, store, RuntimeManager(service.settings))
+
+            class CancelAwareAdapter:
+                def stream(self, prompt, params, settings, cancel, route, plan=None, attachments=None, task="chat", history=None):
+                    cancel.wait(2)
+                    return
+
+            gateway.adapter = CancelAwareAdapter()
             session = gateway.new_session("x")
             handle = gateway.stream(session, "тест", None, [], lambda chunk: None)
             self.assertTrue(gateway.delete_session(session.id))
@@ -4507,20 +4615,18 @@ class MultimodalTests(unittest.TestCase):
             self.assertEqual(len(parts), 2)
             self.assertTrue(all(Path(item.path).exists() for item in parts))
 
-    def test_demo_media_generation(self) -> None:
-        from torr_ai.core.multimodal import MediaKind
+    def test_distributed_adapter_rejects_media_tasks(self) -> None:
+        from torr_ai.inference.adapters import DistributedAdapter
 
-        settings = Settings(demo_tokens_per_sec=100)
-        image_chunks = list(
-            DemoAdapter().stream("кот", ChatParams(), settings, threading.Event(), [], task="image")
+        chunks = list(
+            DistributedAdapter(None).stream(
+                "картинка", ChatParams(), Settings(), threading.Event(), [], task="image"
+            )
         )
-        self.assertTrue(image_chunks[-1].media)
-        self.assertEqual(image_chunks[-1].media[0].kind, MediaKind.IMAGE)
-        self.assertTrue(image_chunks[-1].media[0].data.startswith(b"\x89PNG"))
-        audio_chunks = list(
-            DemoAdapter().stream("привет", ChatParams(), settings, threading.Event(), [], task="audio")
-        )
-        self.assertTrue(audio_chunks[-1].media[0].data.startswith(b"RIFF"))
+        self.assertEqual(len(chunks), 1)
+        self.assertTrue(chunks[0].done)
+        self.assertTrue(chunks[0].error)
+        self.assertEqual(chunks[0].error_code, "unsupported_task")
 
     def test_state_roundtrip_with_media(self) -> None:
         from torr_ai.core.models import ChatMessage
@@ -4724,7 +4830,7 @@ class BundlePackTests(unittest.TestCase):
         agent = source / "agent-code"
         agent.mkdir()
         (agent / "agent.py").write_text("print('agent')\n", encoding="utf-8")
-        (agent / "config.json").write_text('{"name": "demo"}\n', encoding="utf-8")
+        (agent / "config.json").write_text('{"name": "local"}\n', encoding="utf-8")
         (agent / ".env").write_text("SECRET=1\n", encoding="utf-8")
         cache = agent / "__pycache__"
         cache.mkdir()
@@ -6356,18 +6462,6 @@ class ModelLayoutTests(unittest.TestCase):
             )
             self.assertEqual(landed, entry_path / files[0].path)
 
-    def test_demo_manifest_uses_model_layout(self) -> None:
-        from torr_ai.trust.signing import Signer
-
-        with tempfile.TemporaryDirectory() as tmp:
-            signer = Signer(Path(tmp) / "key.key")
-            manifest = Catalog(Path(tmp) / "catalog.json", signer).sample_manifest(
-                "hf/demo/layout"
-            )
-            self.assertTrue(
-                manifest.files[0].path.startswith("model/"), manifest.files[0].path
-            )
-
     def test_url_import_torrent_matches_manifest_layout(self) -> None:
         from torr_ai.swarm.bep19 import torrent_summary
 
@@ -7289,91 +7383,77 @@ class OpenAiRetryTests(unittest.TestCase):
             self._restore(original)
 
 
-class DemoHonestyTests(unittest.TestCase):
-    """INFER-04: демо-генерация честно помечена в тексте, статистике и сериализации."""
+class LegacyStatsTests(unittest.TestCase):
+    """ERR-14: старая статистика с удалённым полем demo не роняет загрузку чата."""
 
-    def test_demo_chat_stats_marked_demo(self) -> None:
-        from torr_ai.inference.adapters import DemoAdapter
-
-        adapter = DemoAdapter()
-        settings = Settings(demo_tokens_per_sec=1000.0)
-        chunks = list(adapter.stream("привет?", ChatParams(), settings, threading.Event(), []))
-        text = "".join(c.text for c in chunks)
-        self.assertIn("[Демо-режим]", text)
-        self.assertIn("не ответ реальной", text)
-        final = chunks[-1]
-        self.assertTrue(final.done)
-        self.assertIsNotNone(final.stats)
-        self.assertTrue(final.stats.demo)
-        self.assertTrue(final.stats.to_dict()["demo"])
-
-    def test_demo_image_stats_marked_demo(self) -> None:
-        from torr_ai.inference.adapters import DemoAdapter
-
-        chunks = list(
-            DemoAdapter().stream(
-                "картинка", ChatParams(), Settings(), threading.Event(), [], task="image"
+    def test_legacy_demo_key_is_ignored(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = StateStore(Path(tmp) / "state.sqlite3")
+            session = store.create_session("legacy", "x")
+            store.conn.execute(
+                "INSERT INTO messages (session_id, role, content, created_at, stats, incomplete, attachments, media) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                (
+                    session.id,
+                    "assistant",
+                    "ok",
+                    time.time(),
+                    json.dumps({"tokens": 3, "demo": True}),
+                    0,
+                    None,
+                    None,
+                ),
             )
-        )
-        self.assertEqual(len(chunks), 1)
-        self.assertTrue(chunks[0].stats.demo)
-        self.assertTrue(chunks[0].media)
+            store.conn.commit()
+            messages = store.load_messages(session.id)
+            self.assertEqual(messages[0].stats.tokens, 3)
+            self.assertNotIn("demo", messages[0].stats.to_dict())
+            store.close()
 
-    def test_real_stats_default_not_demo(self) -> None:
+    def test_generation_stats_has_no_demo_field(self) -> None:
         from torr_ai.core.models import GenerationStats
 
-        stats = GenerationStats(tokens=3)
-        self.assertFalse(stats.demo)
-        self.assertFalse(stats.to_dict()["demo"])
+        self.assertNotIn("demo", GenerationStats(tokens=1).to_dict())
 
 
 class StreamingCancelTests(unittest.TestCase):
     """INFER-05: отмена стриминга всегда завершается финальным чанком с метриками."""
-
-    def test_demo_cancel_in_prefill_yields_final_stats(self) -> None:
-        from torr_ai.inference.adapters import DemoAdapter
-
-        cancel = threading.Event()
-        cancel.set()
-        chunks = list(
-            DemoAdapter().stream(
-                "привет", ChatParams(), Settings(demo_tokens_per_sec=1000.0), cancel, []
-            )
-        )
-        self.assertEqual(len(chunks), 1)
-        self.assertTrue(chunks[0].done)
-        self.assertIsNotNone(chunks[0].stats)
-        self.assertEqual(chunks[0].stats.tokens, 0)
-        self.assertTrue(chunks[0].stats.demo)
 
     def test_distributed_cancel_in_prefill_yields_final_stats(self) -> None:
         from types import SimpleNamespace
 
         from torr_ai.inference.adapters import DistributedAdapter
 
-        cancel = threading.Event()
-        cancel.set()
-        plan = SimpleNamespace(
-            local_layers=[0],
-            remote_layers=[],
-            entry_id="test/distributed-cancel",
-            estimated_rtt_ms=0,
-        )
-        chunks = list(
-            DistributedAdapter(None).stream(  # type: ignore[arg-type]
-                "привет",
-                ChatParams(),
-                Settings(demo_tokens_per_sec=1000.0),
-                cancel,
-                [],
-                plan=plan,
+        helper = RealForwardTests("test_real_forward_local_layers_stream_tokens")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "real.gguf"
+            layers = helper._write_real_gguf(path)
+            cancel = threading.Event()
+            cancel.set()
+            plan = SimpleNamespace(
+                local_layers=[0, 1, 2],
+                remote_layers=[],
+                entry_id="test/distributed-cancel",
+                estimated_rtt_ms=0,
             )
-        )
+            adapter = DistributedAdapter(
+                None,
+                model_path_resolver=lambda release_id: (str(path), layers),
+            )
+            chunks = list(
+                adapter.stream(
+                    "hi",
+                    ChatParams(system_prompt=""),
+                    Settings(),
+                    cancel,
+                    [],
+                    plan=plan,
+                )
+            )
         self.assertEqual(len(chunks), 1)
         self.assertTrue(chunks[0].done)
         self.assertIsNotNone(chunks[0].stats)
         self.assertEqual(chunks[0].stats.tokens, 0)
-        self.assertTrue(chunks[0].stats.demo)
 
     def test_openai_cancel_midstream_yields_final_stats(self) -> None:
         from torr_ai.inference.adapters import OpenAICompatAdapter
@@ -8047,7 +8127,7 @@ class RealForwardTests(unittest.TestCase):
             adapter.stream(
                 "hi",
                 params,
-                Settings(demo_tokens_per_sec=1000.0),
+                Settings(),
                 threading.Event(),
                 [],
                 plan=plan,
@@ -8073,7 +8153,6 @@ class RealForwardTests(unittest.TestCase):
         final = chunks[-1]
         self.assertTrue(final.done)
         self.assertIsNotNone(final.stats)
-        self.assertFalse(final.stats.demo)
         self.assertEqual(final.stats.tokens, 3)
 
     def test_real_forward_remote_layer_via_rpc_client(self) -> None:
@@ -8093,7 +8172,6 @@ class RealForwardTests(unittest.TestCase):
         self.assertGreater(remote.calls, 0)
         text = "".join(c.text for c in chunks)
         self.assertEqual(text, "hihihi")
-        self.assertFalse(chunks[-1].stats.demo)
 
     def test_block_matches_independent_reference(self) -> None:
         """DIST-07: референс одного блока на позиции 0 посчитан независимо от ядра.
@@ -8224,7 +8302,7 @@ class DistributedRerouteTests(unittest.TestCase):
                     adapter.stream(
                         "hi",
                         params,
-                        Settings(demo_tokens_per_sec=1000.0),
+                        Settings(),
                         threading.Event(),
                         [],
                         plan=plan,
@@ -8259,7 +8337,6 @@ class DistributedRerouteTests(unittest.TestCase):
 
                 text_a, chunks_a = generate(plan_to(addr_a))
                 self.assertEqual(text_a, baseline)
-                self.assertFalse(chunks_a[-1].stats.demo)
 
                 node_a.stop()
                 _text_dead, chunks_dead = generate(plan_to(addr_a))
@@ -8296,7 +8373,6 @@ class DistributedRerouteTests(unittest.TestCase):
 
                 text_b, chunks_b = generate(rebuilt)
                 self.assertEqual(text_b, baseline)
-                self.assertFalse(chunks_b[-1].stats.demo)
 
                 snapshot = orch.snapshot(entry, peers)
                 self.assertGreaterEqual(snapshot["stats"]["reroutes"], 1)
@@ -8354,7 +8430,7 @@ class ReleaseScriptTests(unittest.TestCase):
 
 
 class BenchmarkRealForwardTests(unittest.TestCase):
-    """OPS-05: real-режим tools/benchmark.py идёт настоящим forward (не demo)."""
+    """OPS-05: real-режим tools/benchmark.py идёт настоящим forward (без заглушек)."""
 
     def test_real_forward_on_fixture_file(self) -> None:
         from tools.benchmark import benchmark_real_forward
@@ -8364,7 +8440,6 @@ class BenchmarkRealForwardTests(unittest.TestCase):
             path = Path(tmp) / "real.gguf"
             helper._write_real_gguf(path)
             result = benchmark_real_forward(str(path), tokens=3, prompt="hi")
-        self.assertFalse(result["demo"])
         self.assertEqual(result["tokens"], 3)
         self.assertGreater(result["tok_per_s"], 0.0)
         self.assertIn("hihihi"[:3], result["text_sample"])
@@ -8380,7 +8455,6 @@ class BenchmarkRealForwardTests(unittest.TestCase):
             result = benchmark_distributed_forward(
                 str(path), tokens=2, prompt="hi", remote_start=0, remote_count=1
             )
-        self.assertFalse(result["demo"])
         self.assertEqual(result["tokens"], 2)
         self.assertEqual(result["errors"], 0)
         self.assertEqual(result["remote_layers"], [1])
@@ -8670,15 +8744,34 @@ class DistRpcRetryTests(unittest.TestCase):
 class RealForwardProbeTests(unittest.TestCase):
     """DIST-08: проба реального forward для честного UI-индикатора режима."""
 
-    def test_probe_demo_mode(self) -> None:
+    def test_probe_default_mode_without_entry(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             service = ApplicationService(data_dir=tmp)
             try:
+                self.assertEqual(service.settings.inference_mode, "distributed")
                 ok, reason = service.gateway.real_forward_probe(None)
                 self.assertFalse(ok)
-                self.assertEqual(reason, "demo")
+                self.assertIn("не выбрана", reason)
             finally:
                 service.shutdown()
+
+    def test_set_mode_rejects_unknown_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            service = ApplicationService(data_dir=tmp)
+            try:
+                with self.assertRaises(ValueError):
+                    service.gateway.set_mode("demo")
+                self.assertEqual(service.settings.inference_mode, "distributed")
+            finally:
+                service.shutdown()
+
+    def test_settings_store_migrates_legacy_demo_mode(self) -> None:
+        from torr_ai.app.settings_store import SettingsStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "settings.json"
+            path.write_text('{"inference_mode": "demo"}', encoding="utf-8")
+            self.assertEqual(SettingsStore(path).load().inference_mode, "distributed")
 
     def test_probe_distributed_without_tokenizer_falls_back(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -9235,6 +9328,46 @@ class OrchestratorActionTests(unittest.TestCase):
                 service.store.close()
 
 
+class ChatDraftTests(unittest.TestCase):
+    """CHAT-01: пустой черновик чата и удаление последнего чата."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+
+        cls._app = QApplication.instance() or QApplication([])
+
+    def test_draft_chat_and_last_delete(self) -> None:
+        from unittest import mock
+
+        from PySide6.QtWidgets import QMessageBox
+
+        from torr_ai.ui.chat_view import ChatView
+
+        with tempfile.TemporaryDirectory() as tmp:
+            service = UrlImportTests._service(tmp)
+            chat = ChatView(service)
+            try:
+                self.assertEqual(service.gateway.sessions(), [])
+                self.assertEqual(chat.session.id, "")
+                chat.new_chat()
+                self.assertEqual(len(service.gateway.sessions()), 1)
+                session_id = chat.session.id
+                with mock.patch.object(
+                    QMessageBox,
+                    "question",
+                    return_value=QMessageBox.StandardButton.Yes,
+                ):
+                    chat._delete_session(session_id)
+                self.assertEqual(service.gateway.sessions(), [])
+                self.assertEqual(chat.session.id, "")
+                chat.close()
+            finally:
+                service.shutdown()
+                service.store.close()
+
+
 class ReleaseDeleteTests(unittest.TestCase):
     """MODEL-10: полное удаление релиза с очисткой кэша и истории."""
 
@@ -9507,40 +9640,27 @@ class VerdictBoolTests(unittest.TestCase):
                 service.store.close()
 
 
-class StartupDemoTests(unittest.TestCase):
-    """ERR-13: старт не падает на demo-bootstrap; демо не множится; сироты кэша видны в логе."""
+class StartupLifecycleTests(unittest.TestCase):
+    """ERR-13/CHAT-01: старт не создаёт релизов и чатов; сироты кэша видны в логе."""
 
-    def test_startup_survives_demo_quota_failure(self) -> None:
+    def test_startup_with_tiny_quota_has_no_entries(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             service = UrlImportTests._service(tmp, quota_gb=0.0000001)
             try:
-                service.start()  # раньше: RuntimeError R5 из demo-bootstrap
+                service.start()
                 self.assertEqual(service.entries, [])
+                self.assertEqual(service.gateway.sessions(), [])
             finally:
                 service.shutdown()
-                service.store.close()
-
-    def test_add_demo_reuses_existing(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            service = UrlImportTests._service(tmp)
-            try:
-                first = service.add_demo()
-                second = service.add_demo()
-                self.assertEqual(first.id, second.id)
-                demos = [
-                    e
-                    for e in service.entries
-                    if ApplicationService._is_demo_manifest(e.manifest)
-                ]
-                self.assertEqual(len(demos), 1)
-            finally:
                 service.store.close()
 
     def test_orphan_cache_cleanup_keeps_live_release(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             service = UrlImportTests._service(tmp)
             try:
-                entry = service.add_demo()
+                entry = service.add_torrent(
+                    small_manifest(service.signer), defer_verify=True
+                )
                 live = service.storage.release_dir(entry.manifest.release_id).parent
                 stray = service.storage.model_cache / "models--stray" / "snapshots"
                 stray.mkdir(parents=True)

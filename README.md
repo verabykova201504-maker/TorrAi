@@ -40,7 +40,7 @@ uTorrent — список релизов, пиры, карта слоёв, ск�
 - **ОЗУ + HDD и токены** — вкладка с двумя прогрессами (проверенные слои на диске → загрузка в ОЗУ/VRAM), статус «Готовность ОК», предупреждение об энергозависимости ОЗУ и счётчики «Запрошено из сети / Отдано в сеть (токенов)».
 - **Бандлы** — модель и код агента упаковываются в один подписанный релиз с хешами компонентов и `.torrent`.
 - **Локальный API** — `/v1/models`, `/v1/status`, `/v1/orchestrator/state`, `/v1/chat/completions` (SSE), `/v1/images/generations`, `/v1/audio/speech`.
-- **Демо-режим** — проверка UI, стриминга, API и статистики без настоящих весов.
+- **Только реальный инференс** — ответы в чате и API приходят от настоящей модели (локально, через распределённые слои или внешний OpenAI-совместимый сервер); если модель или слой недоступны, показывается явная ошибка, а не имитация.
 
 - **Параметры генерации в чате** — компактная таблица с флажком «Авто» для температуры, Top-P, длины ответа, контекста и seed; при включённом «Авто» ползунок скрыт, значение подставляется автоматически, описание доступно в подсказке.
 
@@ -56,7 +56,9 @@ python run.py
 Альтернатива для Windows: `run.bat`.
 
 При первом запуске создаётся `~/.torrai` с моделями, торрентами, ключами, каталогом и SQLite.
-Демо-релиз добавляется автоматически, поэтому интерфейс и чат можно проверить сразу.
+Пустой список релизов — нормальное состояние: добавьте модель через «＋ Добавить» (URL, файл,
+`.torrent` или magnet). При первом запуске чат пуст, а удаление последнего чата больше не
+создаёт новый — сессия сохраняется только после первого сообщения или явной кнопки «Новый чат».
 Перед стартапом TorrAi показывает компактное окно о нагрузке на ПК и хранении данных:
 продолжить можно только после согласия, режимы сети вручную не выбираются — по умолчанию
 включён гибридный «LAN + Интернет (DHT/пиры/web-seeds)».
@@ -85,7 +87,8 @@ $env:PYTHONPATH='.'; python tests/simulate_process.py  # end-to-end simulation
 ### Статус
 
 Это работающий сквозной прототип, а не production P2P-сеть. Настоящие веса не входят в
-репозиторий: демо-манифест синтетический и проверяет механику подписи, квот и слоёв.
+репозиторий: модель добавляется импортом, а чат отвечает только реальным forward — при
+недоступной модели или слое показывается ошибка. Имитаций и «демо-ответов» нет.
 Полная криптографическая уникальность узлов и глобальный консенсус каталога остаются
 открытыми задачами. Подробности — в [ограничениях](docs/README.ru.md#ограничения-текущей-версии).
 
@@ -118,7 +121,7 @@ later. Ready-made direct model links: [model catalog](docs/MODELS.en.md).
 - **RAM + HDD and tokens** — a tab with two progress bars (verified layers on disk → load into RAM/VRAM), a "Ready OK" status, a RAM volatility warning and "Requested from network / Served to network (tokens)" counters.
 - **Bundles** — a model plus agent code packed into one signed release with component hashes and a `.torrent`.
 - **Local API** — `/v1/models`, `/v1/status`, `/v1/orchestrator/state`, `/v1/chat/completions` (SSE), `/v1/images/generations`, `/v1/audio/speech`.
-- **Demo mode** — exercise the UI, streaming, API and statistics without real weights.
+- **Real inference only** — chat and API answers come from a real model (locally, via distributed layers, or an external OpenAI-compatible server); if the model or a layer is unavailable, an explicit error is shown instead of an imitation.
 
 - **Chat generation parameters** — a compact table with an **Auto** checkbox for temperature, Top-P, answer length, context, and seed; with Auto on, the slider is hidden and the value is applied automatically, while the description is available as a tooltip.
 
@@ -134,7 +137,9 @@ python run.py
 Windows shortcut: `run.bat`.
 
 The first launch creates `~/.torrai` with models, torrents, keys, the catalog and SQLite.
-A demo release is added automatically, so the UI and chat work immediately. Before startup
+An empty release list is normal: add a model via "+ Add" (URL, file, `.torrent` or magnet).
+Chat starts empty, and deleting the last chat no longer recreates one — a session is saved
+only after the first message or an explicit "New chat". Before startup
 TorrAi shows a compact notice about PC load and data storage: continuing requires consent, and
 network modes are not chosen manually — the default is hybrid "LAN + Internet
 (DHT/peers/web-seeds)".
@@ -163,8 +168,9 @@ $env:PYTHONPATH='.'; python tests/simulate_process.py  # end-to-end simulation
 ### Status
 
 This is a working end-to-end prototype, not a production P2P network. Real weights are not
-included: the demo manifest is synthetic and only exercises signing, quotas and layer
-mechanics. Full cryptographic node uniqueness and global catalog consensus remain open
+included: models are added by import, and chat answers only via real forward — an unavailable
+model or layer surfaces an explicit error. There are no imitations or "demo answers".
+Full cryptographic node uniqueness and global catalog consensus remain open
 problems. See [limitations](docs/README.en.md#limitations-of-the-current-version) for details.
 
 ---

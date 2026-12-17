@@ -329,7 +329,7 @@ def main(wide: bool = False) -> int:
             started = time.perf_counter()
             chunks = list(
                 adapter.stream(
-                    "hi", params, Settings(demo_tokens_per_sec=1000.0),
+                    "hi", params, Settings(),
                     threading.Event(), [], plan=plan,
                 )
             )
@@ -369,7 +369,7 @@ def main(wide: bool = False) -> int:
             check("generation via primary node process", text_a == baseline, repr(text_a))
             check(
                 "primary path is real forward",
-                bool(chunks_a and chunks_a[-1].stats and not chunks_a[-1].stats.demo),
+                bool(chunks_a and chunks_a[-1].stats and not chunks_a[-1].error),
             )
 
             node_a.stop()
@@ -412,7 +412,7 @@ def main(wide: bool = False) -> int:
             check("generation via backup node process", text_b == baseline, repr(text_b))
             check(
                 "backup path is real forward",
-                bool(chunks_b and chunks_b[-1].stats and not chunks_b[-1].stats.demo),
+                bool(chunks_b and chunks_b[-1].stats and not chunks_b[-1].error),
             )
             snapshot = orch.snapshot(entry, peers)
             check(

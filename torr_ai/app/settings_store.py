@@ -22,7 +22,16 @@ class SettingsStore:
                 # не должны ронять загрузку в молчаливый откат ко всем
                 # дефолтам — фильтруем до известных полей Settings.
                 allowed = {field.name for field in dataclass_fields(Settings)}
-                return Settings(**{k: v for k, v in data.items() if k in allowed})
+                filtered = {k: v for k, v in data.items() if k in allowed}
+                # Удалённый демо-режим не должен возвращаться из старых
+                # settings.json: silent migration на реальный forward.
+                if filtered.get("inference_mode") not in (
+                    "distributed",
+                    "openai",
+                    "llama-server",
+                ):
+                    filtered["inference_mode"] = "distributed"
+                return Settings(**filtered)
         return Settings()
 
     def save(self, settings: Settings) -> None:

@@ -72,7 +72,7 @@ def main() -> int:
     dir_b = str(Path(tmp) / "b")
     Path(dir_a).mkdir(parents=True)
     Path(dir_b).mkdir(parents=True)
-    service_a = make_service(dir_a, inference_mode="demo", mesh_secret=SECRET, layer_node_tls=False)
+    service_a = make_service(dir_a, inference_mode="distributed", mesh_secret=SECRET, layer_node_tls=False)
     service_b = None
     httpd = None
     started = time.perf_counter()
@@ -97,7 +97,7 @@ def main() -> int:
 
         service_b = make_service(
             dir_b,
-            inference_mode="demo",
+            inference_mode="distributed",
             mesh_secret=SECRET,
             layer_node_tls=False,
             webseeds_enabled=True,
@@ -131,7 +131,7 @@ def main() -> int:
             str(entry_b.verification),
         )
 
-        chat_ok, text, _chunks, _session = collect_chat(service_b, entry_b.id, "hi")
+        chat_ok, text, _chunks, _session = collect_chat(service_b, entry_b.id, "hi", max_tokens=3)
         check("B answered in chat", chat_ok and bool(text.strip()) and "ошибка" not in text.lower(), text[:160])
     except Exception as exc:
         import traceback

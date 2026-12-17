@@ -434,7 +434,7 @@ class DetailsPanel(QWidget):
                 health=entry.health,
             )
         )
-        # DIST-08: реальный forward или демо-протокол — видно в табе «Инференс».
+        # DIST-08: реальный forward и причина недоступности — в табе «Инференс».
         mode = str(getattr(self.service.settings, "inference_mode", "") or "")
         if mode == "distributed":
             probe = getattr(self.service.gateway, "real_forward_probe", None)
@@ -443,10 +443,8 @@ class DetailsPanel(QWidget):
             except Exception:
                 is_real, why = False, i18n.t("det.fd_probe_error")
             self.lbl_forward_mode.setText(
-                i18n.t("det.fd_real") if is_real else i18n.t("det.fd_fallback", why=why)
+                i18n.t("det.fd_real") if is_real else i18n.t("det.fd_unavailable", why=why)
             )
-        elif mode == "demo":
-            self.lbl_forward_mode.setText(i18n.t("det.fd_demo"))
         else:
             self.lbl_forward_mode.setText(i18n.t("det.fd_mode", mode=mode or "—"))
         verdict = entry.verification

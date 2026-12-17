@@ -141,18 +141,18 @@ class SettingsView(QWidget):
             max(0, self.simple_resources.findData(getattr(s, "resource_profile", "auto")))
         )
         self.simple_mode = QComboBox()
-        self.simple_mode.addItem(i18n.t("set.mode_demo"), "demo")
         self.simple_mode.addItem(i18n.t("set.mode_openai"), "openai")
         self.simple_mode.addItem(i18n.t("set.mode_llama"), "llama-server")
         self.simple_mode.addItem(i18n.t("set.mode_distributed"), "distributed")
         self._combo_items.append(
             (
                 self.simple_mode,
-                [("demo", "set.mode_demo"), ("openai", "set.mode_openai"), ("llama-server", "set.mode_llama"), ("distributed", "set.mode_distributed")],
+                [("openai", "set.mode_openai"), ("llama-server", "set.mode_llama"), ("distributed", "set.mode_distributed")],
             )
         )
+        simple_mode_index = self.simple_mode.findData(s.inference_mode)
         self.simple_mode.setCurrentIndex(
-            max(0, self.simple_mode.findData(s.inference_mode))
+            simple_mode_index if simple_mode_index >= 0 else self.simple_mode.findData("distributed")
         )
         self.simple_remote = QCheckBox(i18n.t("set.simple_remote"))
         self.simple_remote.setChecked(bool(getattr(s, "remote_nodes_allowed", True)))
@@ -328,8 +328,11 @@ class SettingsView(QWidget):
         self._group_titles.append((infer, "set.infer_title"))
         form2 = QFormLayout(infer)
         self.mode = QComboBox()
-        self.mode.addItems(["demo", "distributed", "openai", "llama-server"])
-        self.mode.setCurrentText(s.inference_mode)
+        self.mode.addItems(["distributed", "openai", "llama-server"])
+        if self.mode.findText(s.inference_mode) < 0:
+            self.mode.setCurrentText("distributed")
+        else:
+            self.mode.setCurrentText(s.inference_mode)
         self.ui_language = QComboBox()
         self.ui_language.addItem("Русский", "ru")
         self.ui_language.addItem("English", "en")
@@ -375,7 +378,6 @@ class SettingsView(QWidget):
         btn_path.setMaximumWidth(32)
         row = QHBoxLayout(); row.addWidget(self.server_path); row.addWidget(btn_path)
         btn_path.clicked.connect(self._pick_server)
-        self.tps = QSpinBox(); self.tps.setRange(1, 200); self.tps.setValue(int(s.demo_tokens_per_sec))
         self.idle = QSpinBox(); self.idle.setRange(0, 240); self.idle.setValue(s.unload_idle_minutes)
         self.api_enabled = QCheckBox(); self.api_enabled.setChecked(s.api_enabled)
         self.api_port = QSpinBox(); self.api_port.setRange(1024, 65535); self.api_port.setValue(s.api_port)
@@ -425,7 +427,6 @@ class SettingsView(QWidget):
         self._row(form2, "set.gen_model", self.gen_model)
         self._row(form2, "set.attach_limit", self.max_attach)
         self._row(form2, "set.llama_server", row)
-        self._row(form2, "set.demo_tps", self.tps)
         self._row(form2, "set.idle_unload", self.idle)
         self._row(form2, "set.local_api", self.api_enabled)
         self._row(form2, "set.api_port", self.api_port)
@@ -678,7 +679,7 @@ class SettingsView(QWidget):
     def _sync_advanced(self) -> None:
         """Показать в дополнительных полях то, что выбрано в простой форме.
 
-        Иначе выбор «Демо» в простом режиме теряется, если пользователь открыл
+        Иначе выбор в простом режиме теряется, если пользователь открыл
         дополнительные настройки и нажал «Сохранить» — остаётся старый режим.
         """
         s = self.service.settings
@@ -840,7 +841,7 @@ class SettingsView(QWidget):
                 quota_gb=self.simple_quota.value(),
                 speed=self.simple_speed.currentData() or "auto",
                 resources=self.simple_resources.currentData() or "auto",
-                mode=self.simple_mode.currentData() or "demo",
+                mode=self.simple_mode.currentData() or "distributed",
                 remote=self.simple_remote.isChecked(),
                 api=self.simple_api.isChecked(),
             )
@@ -907,7 +908,6 @@ class SettingsView(QWidget):
         s.generation_model = self.gen_model.text().strip()
         s.max_attachment_mb = self.max_attach.value()
         s.llama_server_path = self.server_path.text()
-        s.demo_tokens_per_sec = self.tps.value()
         s.unload_idle_minutes = self.idle.value()
         s.api_enabled = self.api_enabled.isChecked()
         s.api_port = self.api_port.value()
