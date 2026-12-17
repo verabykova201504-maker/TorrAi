@@ -412,7 +412,7 @@ class DistributedAdapter(BaseAdapter):
         self.remote = remote
         self.discovery = discovery
         self.orchestrator = orchestrator
-        # DIST-04: release_id -> (gguf_path, manifest_layers) ??? ????????? forward.
+        # DIST-04: release_id -> (gguf_path, manifest_layers) для реального forward.
         self.model_path_resolver = model_path_resolver
 
     def stream(
@@ -429,7 +429,7 @@ class DistributedAdapter(BaseAdapter):
     ):
         if task in ("image", "audio", "transcribe"):
             yield GenerationChunk(
-                text="[?????????????? ????? ?? ?????????? ?????: ????? ??????? ??????????????? ??????]",
+                text="[Распределённый адаптер не поддерживает медиа-задачи: доступен только текстовый чат]",
                 done=True,
                 error=True,
                 error_code="unsupported_task",
@@ -438,7 +438,7 @@ class DistributedAdapter(BaseAdapter):
         prompt = prompt_with_attachments(prompt, attachments)
         if plan is None or not hasattr(plan, "local_layers"):
             yield GenerationChunk(
-                text="[?????????????? ????? ??????? ???? ?????]",
+                text="[Распределённый адаптер требует план слоёв для генерации]",
                 done=True,
                 error=True,
                 error_code="plan_required",
@@ -449,8 +449,8 @@ class DistributedAdapter(BaseAdapter):
         if setup is None:
             yield GenerationChunk(
                 text=(
-                    "[???????? forward ??????????: ????? GGUF-???? ? ????????????? "
-                    "? ?????????? ?????]"
+                    "[Реальный forward недоступен: нужен GGUF-файл с токенизатором "
+                    "и слоями модели]"
                 ),
                 done=True,
                 error=True,
