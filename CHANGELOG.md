@@ -42,6 +42,18 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Fixed
 
+- Qt worker-dialog crash and DHT alert race (ERR-14):
+  `PublicCatalogDialog` / `_CatalogSearchWorker` (and `ImportModelUrlDialog` /
+  `_ImportUrlWorker` / `_LocalImportWorker`) could leave a running `QThread`
+  alive after the dialog closed, causing Qt to abort the process
+  (`QThread: Destroyed while thread is still running`, `0xC0000409`). Running
+  workers are now kept alive until `finished`, cancelled by dialogs on close
+  (with cancellation checked between catalog slots), disconnected from late
+  signals, and awaited before application exit. `LibtorrentDhtSession` now
+  serializes `put`/`get`/`add_node`/`stop` with an `RLock`, so UI catalog search
+  and the background catalog publisher no longer steal each other's libtorrent
+  alerts via `pop_alerts()`. Covered by a subprocess dialog-close regression,
+  a concurrent put/get serialization test and a catalog-cancel test.
 - Public catalog DHT publication honesty (PUB-02): `LibtorrentDhtSession.put()` no
   longer treats a `dht_put_complete` alert with `num_success=0` as success
   (zero remote nodes now returns False), and `_publish_catalog_entry()` no

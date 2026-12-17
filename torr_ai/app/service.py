@@ -8,6 +8,7 @@ import shutil
 import uuid
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from ..core.events import EventBus
@@ -1715,11 +1716,20 @@ class ApplicationService:
             self.log(f"PUB-01: не удалось поставить релиз в публичный каталог DHT: {exc}")
         return signed
 
-    def search_public_catalog(self, *, timeout: float = 2.0) -> list[dict]:
+    def search_public_catalog(
+        self,
+        *,
+        timeout: float = 2.0,
+        cancel: Callable[[], bool] | None = None,
+    ) -> list[dict]:
         """PUB-01: найти опубликованные релизы в публичном каталоге DHT."""
         if not getattr(self.settings, "layer_node_dht", False):
             return []
-        entries = self.dht.search_catalog(timeout=timeout)
+        if cancel is not None and cancel():
+            return []
+        entries = self.dht.search_catalog(timeout=timeout, cancel=cancel)
+        if cancel is not None and cancel():
+            return []
         local = {entry.id for entry in self.entries}
         for item in entries:
             item["local"] = item.get("release_id") in local

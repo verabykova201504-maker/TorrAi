@@ -4,7 +4,11 @@ import hashlib
 import json
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, Signal
+import inspect
+import threading
+import time
+
+from PySide6.QtCore import QObject, Qt, QThread, Signal, Slot
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -36,6 +40,68 @@ from ..core.paths import model_relative_path
 from ..storage.cache import build_synthetic_layer_map
 from . import i18n
 from .theme import fit_to_screen, human_size, human_time, make_scroll_area
+
+
+class _ThreadKeeper(QObject):
+    """ERR-14: держать запущенный QThread живым до реального finished.
+
+    Диалог может закрыться раньше фонового поиска/импорта. Если Python
+    уничтожит объект QThread до остановки потока, Qt аварийно завершит
+    процесс (``QThread: Destroyed while thread is still running``).
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._workers: set[QThread] = set()
+
+    def track(self, worker: QThread) -> None:
+        if worker in self._workers:
+            return
+        if worker.isFinished():
+            worker.deleteLater()
+            return
+        self._workers.add(worker)
+        worker.finished.connect(self._release)
+
+    @Slot()
+    def _release(self) -> None:
+        worker = self.sender()
+        if isinstance(worker, QThread):
+            self._workers.discard(worker)
+            worker.deleteLater()
+
+
+_THREAD_KEEPER: _ThreadKeeper | None = None
+
+
+def keep_qthread_alive(worker: QThread) -> None:
+    """Удерживать UI-воркер до завершения потока (см. ``_ThreadKeeper``)."""
+    global _THREAD_KEEPER
+    if _THREAD_KEEPER is None:
+        _THREAD_KEEPER = _ThreadKeeper()
+    _THREAD_KEEPER.track(worker)
+
+
+def shutdown_qthread_workers(timeout_ms: int = 5000) -> None:
+    """ERR-14: отменить и дождаться UI-воркеров перед выходом процесса."""
+    keeper = _THREAD_KEEPER
+    if keeper is None:
+        return
+    workers = list(keeper._workers)
+    for worker in workers:
+        cancel = getattr(worker, "cancel", None)
+        if callable(cancel):
+            try:
+                cancel()
+            except Exception:
+                pass
+    deadline = time.monotonic() + max(0.0, timeout_ms / 1000.0)
+    for worker in workers:
+        remaining_ms = max(0, int((deadline - time.monotonic()) * 1000))
+        try:
+            worker.wait(remaining_ms)
+        except RuntimeError:
+            pass
 
 
 class AddTorrentDialog(QDialog):
@@ -130,12 +196,16 @@ class _ImportUrlWorker(QThread):
         super().__init__()
         self.service = service
         self.options = options
-        self._cancelled = False
+        self._cancel_event = threading.Event()
         self._paused = False
 
     def cancel(self) -> None:
-        self._cancelled = True
+        self._cancel_event.set()
         self._paused = False
+
+    @property
+    def cancelled(self) -> bool:
+        return self._cancel_event.is_set()
 
     def set_paused(self, paused: bool) -> None:
         """UI-02: пауза/возобновление между чанками загрузки."""
@@ -159,12 +229,14 @@ class _ImportUrlWorker(QThread):
                 # диалог без опции — прежнее TEST-11 поведение True).
                 allow_partial=bool(self.options.get("allow_partial", True)),
                 progress_cb=lambda data: self.progress.emit(data),
-                cancel_cb=lambda: self._cancelled,
+                cancel_cb=self._cancel_event.is_set,
                 pause_cb=lambda: self._paused,
             )
-            self.finished_ok.emit(entry)
+            if not self.cancelled:
+                self.finished_ok.emit(entry)
         except Exception as exc:  # pragma: no cover - UI thread boundary
-            self.failed.emit(str(exc))
+            if not self.cancelled:
+                self.failed.emit(str(exc))
 
 
 class ImportModelUrlDialog(QDialog):
@@ -266,6 +338,31 @@ class ImportModelUrlDialog(QDialog):
         buttons.addWidget(self.close_btn)
         root.addLayout(buttons)
 
+    def _detach_worker(self) -> None:
+        """ERR-14: отменить импорт и отвязать сигналы при закрытии диалога."""
+        worker = self.worker
+        self.worker = None
+        if worker is None:
+            return
+        worker.cancel()
+        for signal, slot in (
+            (worker.progress, self._on_progress),
+            (worker.finished_ok, self._on_done),
+            (worker.failed, self._on_failed),
+        ):
+            try:
+                signal.disconnect(slot)
+            except (RuntimeError, TypeError):
+                pass
+
+    def done(self, result: int) -> None:
+        self._detach_worker()
+        super().done(result)
+
+    def closeEvent(self, event) -> None:
+        self._detach_worker()
+        super().closeEvent(event)
+
     def _options(self) -> dict | None:
         url = self.url.text().strip()
         if not url:
@@ -300,6 +397,7 @@ class ImportModelUrlDialog(QDialog):
         self.worker.progress.connect(self._on_progress)
         self.worker.finished_ok.connect(self._on_done)
         self.worker.failed.connect(self._on_failed)
+        keep_qthread_alive(self.worker)
         self.worker.start()
 
     def start_background(self) -> None:
@@ -406,10 +504,14 @@ class _LocalImportWorker(QThread):
         super().__init__()
         self.service = service
         self.options = options
-        self._cancelled = False
+        self._cancel_event = threading.Event()
 
     def cancel(self) -> None:
-        self._cancelled = True
+        self._cancel_event.set()
+
+    @property
+    def cancelled(self) -> bool:
+        return self._cancel_event.is_set()
 
     def run(self) -> None:
         try:
@@ -422,13 +524,15 @@ class _LocalImportWorker(QThread):
                 layers=int(self.options.get("layers", 24) or 24),
                 auto_publish=bool(self.options.get("auto_publish", False)),
                 progress_cb=lambda data: self.progress.emit(data),
-                cancel_cb=lambda: self._cancelled,
+                cancel_cb=self._cancel_event.is_set,
                 max_size_gb=float(self.options.get("max_size_gb", 0.0) or 0.0),
                 allow_partial=bool(self.options.get("allow_partial", True)),
             )
-            self.finished_ok.emit(entry)
+            if not self.cancelled:
+                self.finished_ok.emit(entry)
         except Exception as exc:  # pragma: no cover - UI thread boundary
-            self.failed.emit(str(exc))
+            if not self.cancelled:
+                self.failed.emit(str(exc))
 
 
 class _ImportSourcePage(QWizardPage):
@@ -1452,12 +1556,41 @@ class _CatalogSearchWorker(QThread):
         super().__init__()
         self.service = service
         self.timeout = timeout
+        self._cancel_event = threading.Event()
+        self._supports_cancel = True
+        try:
+            parameters = inspect.signature(
+                service.search_public_catalog
+            ).parameters.values()
+            self._supports_cancel = any(
+                parameter.name == "cancel"
+                or parameter.kind == inspect.Parameter.VAR_KEYWORD
+                for parameter in parameters
+            )
+        except (TypeError, ValueError):
+            pass
+
+    def cancel(self) -> None:
+        self._cancel_event.set()
+
+    def cancelled(self) -> bool:
+        return self._cancel_event.is_set()
 
     def run(self) -> None:  # pragma: no cover - UI thread boundary
         try:
-            self.done.emit(self.service.search_public_catalog(timeout=self.timeout))
+            if self.cancelled():
+                return
+            if self._supports_cancel:
+                entries = self.service.search_public_catalog(
+                    timeout=self.timeout, cancel=self.cancelled
+                )
+            else:
+                entries = self.service.search_public_catalog(timeout=self.timeout)
+            if not self.cancelled():
+                self.done.emit(entries)
         except Exception as exc:
-            self.failed.emit(str(exc))
+            if not self.cancelled():
+                self.failed.emit(str(exc))
 
 
 class PublicCatalogDialog(QDialog):
@@ -1519,6 +1652,30 @@ class PublicCatalogDialog(QDialog):
         buttons.addWidget(btn_close)
         root.addLayout(buttons)
 
+    def _detach_worker(self) -> None:
+        """ERR-14: отменить поиск и отвязать сигналы при закрытии диалога."""
+        worker = self._worker
+        self._worker = None
+        if worker is None:
+            return
+        worker.cancel()
+        for signal, slot in (
+            (worker.done, self._on_results),
+            (worker.failed, self._on_failed),
+        ):
+            try:
+                signal.disconnect(slot)
+            except (RuntimeError, TypeError):
+                pass
+
+    def done(self, result: int) -> None:
+        self._detach_worker()
+        super().done(result)
+
+    def closeEvent(self, event) -> None:
+        self._detach_worker()
+        super().closeEvent(event)
+
     def start_search(self) -> None:
         if self._worker is not None and self._worker.isRunning():
             return
@@ -1529,6 +1686,7 @@ class PublicCatalogDialog(QDialog):
         self._worker = worker
         worker.done.connect(self._on_results)
         worker.failed.connect(self._on_failed)
+        keep_qthread_alive(worker)
         worker.start()
 
     def _on_failed(self, error: str) -> None:

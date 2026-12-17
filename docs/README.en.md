@@ -153,7 +153,9 @@ secret), public DHT enabled (`layer_node_dht`), an external address/domain in **
 port (`layer_node_dht_port`, default 6884). If a local IP is advertised with no external host,
 startup logs a warning. Without port forwarding the catalog entry may be found, but layer
 downloads from the home node over the Internet will not work; use web-seeds or
-`.torrent`/magnet as well.
+`.torrent`/magnet as well. The search dialog can be closed at any time: its background worker is
+cancelled and kept alive until it finishes safely, and accesses to the libtorrent DHT session are
+serialized so a search cannot interfere with background catalog publication.
 
 ## Security and storage
 

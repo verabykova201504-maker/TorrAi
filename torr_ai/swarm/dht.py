@@ -20,6 +20,7 @@ import threading
 import time
 import uuid
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from nacl.exceptions import BadSignatureError
@@ -711,6 +712,11 @@ class LibtorrentDhtSession(DhtSession):
 
         self._lt = lt
         self._log = log
+        # ERR-14: UI-поиск каталога и фоновый публикатор используют одну
+        # libtorrent-сессию; без сериализации их pop_alerts() крадут чужие
+        # dht_put_alert/dht_mutable_item_alert друг у друга.
+        self._lock = threading.RLock()
+        self._closed = False
         port = int(getattr(settings, "layer_node_dht_port", 6884))
         bind_host = str(listen_host or "0.0.0.0").strip() or "0.0.0.0"
         bootstraps = _bootstrap_nodes(getattr(settings, "dht_bootstrap_nodes", ""))
@@ -737,67 +743,75 @@ class LibtorrentDhtSession(DhtSession):
             except Exception:
                 pass
         self._session.pop_alerts()
-        self._closed = False
 
     def _drain(self) -> None:
-        if not self._closed:
-            self._session.pop_alerts()
+        with self._lock:
+            if not self._closed:
+                self._session.pop_alerts()
 
     def add_node(self, host: str, port: int) -> None:
         """Добавить bootstrap-узел DHT после запуска сессии."""
-        if self._closed:
-            return
-        try:
-            self._session.add_dht_node((str(host), int(port)))
-        except Exception:
-            pass
+        with self._lock:
+            if self._closed:
+                return
+            try:
+                self._session.add_dht_node((str(host), int(port)))
+            except Exception:
+                pass
 
     def put(self, keys: DhtKeys, salt: bytes, value: bytes, timeout: float = 5.0) -> bool:
-        if self._closed:
+        with self._lock:
+            if self._closed:
+                return False
+            self._drain()
+            self._session.dht_put_mutable_item(
+                keys.secret_key, keys.public_key, value, salt
+            )
+            deadline = time.monotonic() + max(0.0, timeout)
+            while time.monotonic() < deadline:
+                for alert in self._session.pop_alerts():
+                    if isinstance(alert, self._lt.dht_put_alert):
+                        # libtorrent reports one completion alert with the number of
+                        # remote nodes that accepted the item. A zero count means
+                        # the routing table had no reachable peers and the item was
+                        # not published, even though the alert text starts with
+                        # "DHT put complete".
+                        return int(getattr(alert, "num_success", 0) or 0) > 0
+                if self._closed:
+                    return False
+                time.sleep(0.05)
             return False
-        self._drain()
-        self._session.dht_put_mutable_item(
-            keys.secret_key, keys.public_key, value, salt
-        )
-        deadline = time.monotonic() + max(0.0, timeout)
-        while time.monotonic() < deadline:
-            for alert in self._session.pop_alerts():
-                if isinstance(alert, self._lt.dht_put_alert):
-                    # libtorrent reports one completion alert with the number of
-                    # remote nodes that accepted the item. A zero count means
-                    # the routing table had no reachable peers and the item was
-                    # not published, even though the alert text starts with
-                    # "DHT put complete".
-                    return int(getattr(alert, "num_success", 0) or 0) > 0
-            time.sleep(0.05)
-        return False
 
     def get(self, keys: DhtKeys, salt: bytes, timeout: float = 12.0) -> SignedDhtItem | None:
-        if self._closed:
+        with self._lock:
+            if self._closed:
+                return None
+            self._drain()
+            self._session.dht_get_mutable_item(keys.public_key, salt)
+            deadline = time.monotonic() + max(0.0, timeout)
+            while time.monotonic() < deadline:
+                for alert in self._session.pop_alerts():
+                    if isinstance(alert, self._lt.dht_mutable_item_alert):
+                        data = bytes(alert.item)
+                        if not data:
+                            continue
+                        seq = int(alert.seq)
+                        signature = bytes(alert.signature)
+                        return SignedDhtItem(data, seq, signature)
+                if self._closed:
+                    return None
+                time.sleep(0.05)
             return None
-        self._drain()
-        self._session.dht_get_mutable_item(keys.public_key, salt)
-        deadline = time.monotonic() + max(0.0, timeout)
-        while time.monotonic() < deadline:
-            for alert in self._session.pop_alerts():
-                if isinstance(alert, self._lt.dht_mutable_item_alert):
-                    data = bytes(alert.item)
-                    if not data:
-                        continue
-                    seq = int(alert.seq)
-                    signature = bytes(alert.signature)
-                    return SignedDhtItem(data, seq, signature)
-            time.sleep(0.05)
-        return None
 
     def stop(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
-        try:
-            self._session.stop_dht()
-        except (AttributeError, TypeError):
-            pass
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            try:
+                self._session.stop_dht()
+            except (AttributeError, TypeError):
+                pass
 
 
 class DhtLayerDiscovery:
@@ -1313,15 +1327,24 @@ class DhtLayerDiscovery:
                 label="каталог релизов",
             )
 
-    def search_catalog(self, *, timeout: float = 2.0) -> list[dict]:
+    def search_catalog(
+        self,
+        *,
+        timeout: float = 2.0,
+        cancel: Callable[[], bool] | None = None,
+    ) -> list[dict]:
         """Опросить все слоты публичного каталога и вернуть свежие релизы."""
         if not self.enabled:
+            return []
+        if cancel is not None and cancel():
             return []
         session = self._ensure_session()
         if session is None:
             return []
         found: list[dict] = []
         for slot in range(CATALOG_SLOTS):
+            if cancel is not None and cancel():
+                return []
             salt = catalog_slot_salt(slot)
             try:
                 item = session.get(self.keys, salt, timeout=timeout)
@@ -1338,6 +1361,8 @@ class DhtLayerDiscovery:
                 )
                 continue
             found.extend(parsed)
+        if cancel is not None and cancel():
+            return []
         merged = merge_catalog_entries(found)
         with self._lock:
             self._catalog_cache = {entry["release_id"]: entry for entry in merged}

@@ -6,7 +6,7 @@ from PySide6.QtWidgets import QApplication
 
 from ..app.service import ApplicationService
 from . import i18n
-from .dialogs import WelcomeDialog
+from .dialogs import WelcomeDialog, shutdown_qthread_workers
 from .main_window import MainWindow
 
 
@@ -24,6 +24,7 @@ def main() -> int:
     window = MainWindow(service)
     window.show()
     result = app.exec()
+    shutdown_qthread_workers()
     service.shutdown()
     return result
 

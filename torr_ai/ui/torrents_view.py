@@ -35,6 +35,7 @@ from .dialogs import (
     IncompleteModelsDialog,
     PublicCatalogDialog,
     _LocalImportWorker,
+    keep_qthread_alive,
 )
 from . import i18n
 from .theme import human_size, human_speed, human_time
@@ -631,6 +632,7 @@ class TorrentsView(QWidget):
         worker.progress.connect(_on_progress)
         worker.finished_ok.connect(_on_done)
         worker.failed.connect(_on_failed)
+        keep_qthread_alive(worker)
         worker.start()
 
     def pack_bundle(self) -> None:

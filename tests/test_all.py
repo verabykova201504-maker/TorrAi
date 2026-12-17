@@ -9555,6 +9555,93 @@ class ImportWizardPartialTests(unittest.TestCase):
             dialog.close()
 
 
+class UiWorkerLifetimeTests(unittest.TestCase):
+    """ERR-14: закрытие диалога с фоновым QThread не роняет процесс."""
+
+    def test_closing_dialogs_while_workers_run_does_not_abort(self) -> None:
+        import subprocess
+        import sys
+
+        root = Path(__file__).resolve().parents[1]
+        script = r'''
+import os, sys, time
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, __ROOT__)
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QApplication, QWidget
+from torr_ai.ui import dialogs as dialogs_module
+from torr_ai.ui.dialogs import ImportModelUrlDialog, PublicCatalogDialog
+
+class SlowCatalog:
+    def __init__(self):
+        self.cancelled = False
+    def search_public_catalog(self, timeout=2.0, cancel=None):
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if cancel is not None and cancel():
+                self.cancelled = True
+                return []
+            time.sleep(0.02)
+        return []
+
+class SlowImport:
+    def __init__(self):
+        self.cancelled = False
+    def import_model_from_url(self, url, **kwargs):
+        cancel_cb = kwargs.get("cancel_cb")
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if cancel_cb is not None and cancel_cb():
+                self.cancelled = True
+                raise RuntimeError("cancelled")
+            time.sleep(0.02)
+        raise RuntimeError("still running")
+
+def pump_until(predicate, timeout=1.5):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and not predicate():
+        app.processEvents()
+        time.sleep(0.01)
+    return predicate()
+
+app = QApplication([])
+parent = QWidget()
+catalog_service = SlowCatalog()
+catalog = PublicCatalogDialog(catalog_service, parent)
+catalog.start_search()
+QTimer.singleShot(100, catalog.accept)
+assert catalog.exec() == 1
+assert pump_until(lambda: catalog_service.cancelled), "catalog search was not cancelled"
+assert pump_until(
+    lambda: dialogs_module._THREAD_KEEPER is None
+    or not dialogs_module._THREAD_KEEPER._workers
+), "catalog worker still alive"
+
+import_service = SlowImport()
+url_dialog = ImportModelUrlDialog(import_service, parent)
+url_dialog.url.setText("http://127.0.0.1/model.gguf")
+url_dialog.start()
+QTimer.singleShot(100, url_dialog.accept)
+assert url_dialog.exec() == 1
+assert pump_until(lambda: import_service.cancelled), "url import was not cancelled"
+assert pump_until(
+    lambda: dialogs_module._THREAD_KEEPER is None
+    or not dialogs_module._THREAD_KEEPER._workers
+), "url worker still alive"
+print("workers-ok")
+'''.replace("__ROOT__", repr(str(root)))
+        completed = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=30,
+            cwd=str(root),
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr or completed.stdout)
+        self.assertIn("workers-ok", completed.stdout)
+
+
 class SettingsStoreLoadTests(unittest.TestCase):
     """ERR-07: загрузка настроек терпима к устаревшим/лишним ключам."""
 
@@ -10034,6 +10121,34 @@ class PublicCatalogTests(unittest.TestCase):
             self.assertIsNone(session.get(publisher.keys, catalog_slot_salt(slot)))
             self.assertEqual(publisher.search_catalog(timeout=0.5), [])
 
+    def test_search_catalog_cancels_between_slots(self) -> None:
+        from torr_ai.core.events import EventBus
+        from torr_ai.swarm.dht import DhtLayerDiscovery, FakeDhtSession
+        from torr_ai.swarm.discovery import LayerDiscovery
+
+        class CountingSession(FakeDhtSession):
+            def __init__(self) -> None:
+                super().__init__()
+                self.calls = 0
+
+            def get(self, keys, salt, timeout=12.0):
+                self.calls += 1
+                return super().get(keys, salt, timeout)
+
+        settings = Settings(mesh_secret="catalog-cancel", layer_node_dht=True)
+        session = CountingSession()
+        reader = DhtLayerDiscovery(
+            settings,
+            LayerDiscovery(settings, node_id="reader"),
+            EventBus(),
+            session=session,
+        )
+        def cancel() -> bool:
+            return session.calls >= 1
+
+        self.assertEqual(reader.search_catalog(timeout=0.5, cancel=cancel), [])
+        self.assertEqual(session.calls, 1)
+
     def test_service_publish_registers_catalog_and_imports(self) -> None:
         from torr_ai.swarm.dht import FakeDhtSession
 
@@ -10188,6 +10303,101 @@ class RealDhtCatalogTests(unittest.TestCase):
             )
         finally:
             session.stop()
+
+    def test_session_serializes_concurrent_put_and_get(self) -> None:
+        from types import SimpleNamespace
+
+        from torr_ai.swarm.dht import LibtorrentDhtSession, derive_dht_keys
+
+        class PutAlert:
+            def __init__(self) -> None:
+                self.num_success = 1
+
+        class ItemAlert:
+            def __init__(self) -> None:
+                self.item = b"value"
+                self.seq = 1
+                self.signature = b"s" * 64
+
+        class Core:
+            def __init__(self) -> None:
+                self._guard = threading.Lock()
+                self.active = 0
+                self.max_active = 0
+                self.alerts: list = []
+
+            def _enter(self) -> None:
+                with self._guard:
+                    self.active += 1
+                    self.max_active = max(self.max_active, self.active)
+
+            def _leave(self) -> None:
+                with self._guard:
+                    self.active -= 1
+
+            def _queue(self, alert) -> None:
+                with self._guard:
+                    self.alerts.append(alert)
+
+            def dht_put_mutable_item(self, secret, public, value, salt) -> None:
+                self._enter()
+                try:
+                    time.sleep(0.15)
+                    self._queue(PutAlert())
+                finally:
+                    self._leave()
+
+            def dht_get_mutable_item(self, public, salt) -> None:
+                self._enter()
+                try:
+                    time.sleep(0.15)
+                    self._queue(ItemAlert())
+                finally:
+                    self._leave()
+
+            def pop_alerts(self):
+                with self._guard:
+                    items = list(self.alerts)
+                    self.alerts.clear()
+                    return items
+
+            def stop_dht(self) -> None:
+                pass
+
+        core = Core()
+        session = object.__new__(LibtorrentDhtSession)
+        session._lt = SimpleNamespace(
+            dht_put_alert=PutAlert,
+            dht_mutable_item_alert=ItemAlert,
+        )
+        session._session = core
+        session._log = lambda *args: None
+        session._closed = False
+        session._lock = threading.RLock()
+        keys = derive_dht_keys("real-catalog-secret")
+        results: dict = {}
+        barrier = threading.Barrier(3)
+
+        def do_put() -> None:
+            barrier.wait()
+            results["put"] = session.put(keys, b"salt-put", b"data", timeout=1.0)
+
+        def do_get() -> None:
+            barrier.wait()
+            results["get"] = session.get(keys, b"salt-get", timeout=1.0)
+
+        put_thread = threading.Thread(target=do_put)
+        get_thread = threading.Thread(target=do_get)
+        put_thread.start()
+        get_thread.start()
+        barrier.wait()
+        put_thread.join(3.0)
+        get_thread.join(3.0)
+        self.assertFalse(put_thread.is_alive())
+        self.assertFalse(get_thread.is_alive())
+        self.assertTrue(results.get("put"))
+        self.assertIsNotNone(results.get("get"))
+        self.assertEqual(core.max_active, 1)
 
     def test_public_catalog_roundtrip_over_real_libtorrent_dht(self) -> None:
         from torr_ai.core.events import EventBus
