@@ -699,18 +699,28 @@ def _bootstrap_nodes(raw: str) -> list[tuple[str, int]]:
 class LibtorrentDhtSession(DhtSession):
     """Отдельная сессия libtorrent, чтобы не конфликтовать с torrent swarm."""
 
-    def __init__(self, settings: Settings, log=print) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        log=print,
+        *,
+        listen_host: str = "0.0.0.0",
+        extra_settings: dict | None = None,
+    ) -> None:
         import libtorrent as lt
 
         self._lt = lt
         self._log = log
         port = int(getattr(settings, "layer_node_dht_port", 6884))
+        bind_host = str(listen_host or "0.0.0.0").strip() or "0.0.0.0"
         bootstraps = _bootstrap_nodes(getattr(settings, "dht_bootstrap_nodes", ""))
         params: dict = {
-            "listen_interfaces": f"0.0.0.0:{port}",
+            "listen_interfaces": f"{bind_host}:{port}",
             "connections_limit": 100,
             "enable_dht": True,
         }
+        if extra_settings:
+            params.update(dict(extra_settings))
         if bootstraps:
             params["dht_bootstrap_nodes"] = ",".join(
                 f"{host}:{p}" for host, p in bootstraps
@@ -733,6 +743,15 @@ class LibtorrentDhtSession(DhtSession):
         if not self._closed:
             self._session.pop_alerts()
 
+    def add_node(self, host: str, port: int) -> None:
+        """Добавить bootstrap-узел DHT после запуска сессии."""
+        if self._closed:
+            return
+        try:
+            self._session.add_dht_node((str(host), int(port)))
+        except Exception:
+            pass
+
     def put(self, keys: DhtKeys, salt: bytes, value: bytes, timeout: float = 5.0) -> bool:
         if self._closed:
             return False
@@ -744,9 +763,12 @@ class LibtorrentDhtSession(DhtSession):
         while time.monotonic() < deadline:
             for alert in self._session.pop_alerts():
                 if isinstance(alert, self._lt.dht_put_alert):
-                    return bool(getattr(alert, "num_success", 0)) or str(alert).startswith(
-                        "DHT put complete"
-                    )
+                    # libtorrent reports one completion alert with the number of
+                    # remote nodes that accepted the item. A zero count means
+                    # the routing table had no reachable peers and the item was
+                    # not published, even though the alert text starts with
+                    # "DHT put complete".
+                    return int(getattr(alert, "num_success", 0) or 0) > 0
             time.sleep(0.05)
         return False
 
@@ -1236,7 +1258,7 @@ class DhtLayerDiscovery:
                 digest,
                 chunk,
             )
-            self._put(
+            if not self._put(
                 release_id,
                 self.keys,
                 catalog_manifest_salt(release_id, index),
@@ -1244,7 +1266,13 @@ class DhtLayerDiscovery:
                 timeout=timeout,
                 label=f"манифест каталога {index + 1}/{len(chunks)}",
                 quiet=True,
-            )
+            ):
+                self.bus.publish(
+                    "log",
+                    f"DHT: не опубликован чанк манифеста каталога "
+                    f"{index + 1}/{len(chunks)} для {release_id}",
+                )
+                return False
         slot = catalog_slot_for(release_id)
         salt = catalog_slot_salt(slot)
         with _DIRECTORY_LOCK:

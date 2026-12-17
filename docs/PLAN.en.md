@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 2.13 · 2026-12-17
+**Plan version:** 2.14 · 2026-12-17
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -184,6 +184,7 @@ The prototype is "fully working" only when all of the following hold.
 | MODEL-09 | P2 | ✅ Model-aware recommendations: `import_recommendations(total_size)` (piece 1/4/16/32 MB and layers 8/16/32/64 by size); the import wizard auto-applies them for local .gguf/.torrent sources until the user edits parameters manually | `storage/cache.py`, `ui/dialogs.py`, `tests/` |
 | MODEL-10 | P2 | ✅ Release removal: `remove_torrent(delete_files=...)` — list/DB only by default; with the flag also cache, seed view, .torrent, kernel and chat sessions; delete dialog with a full-delete checkbox and result toast | `service.py`, `app/state.py`, `storage/cache.py`, `inference/node.py`, `ui/torrents_view.py`, `tests/` |
 | PUB-01 | P1 | ✅ Public catalog of published releases in DHT: `publish_release()` queues the signed manifest into BEP44 slots (8 slots × 4 entries, TTL 3600 s) and gzip-compressed manifest chunks (560 bytes, up to 64) under an HMAC derived from `mesh_secret`; `search_public_catalog()` queries all slots and checks HMAC/freshness, `import_catalog_release()` reassembles chunks with SHA-256 verification, verifies the Ed25519 manifest signature, pins the publisher key (R3) and rejects duplicates by release_id/infohash; UI "🌐 Network catalog" button in the torrents toolbar (background search, table, publisher-key confirmation, import + DHT download); startup warning for a local address without `layer_node_host`. Acceptance: `PublicCatalogTests` (chunking/tamper/wrong-secret, publish→search→import→pin→duplicate), two-service E2E through the catalog, dialog smoke. Caveat: cross-Internet visibility requires both machines to share `mesh_secret`, have public DHT enabled, an external address and forwarded TCP/UDP ports for layer downloads | `swarm/dht.py`, `app/service.py`, `ui/dialogs.py`, `ui/torrents_view.py`, `ui/i18n.py`, `tests/` |
+| PUB-02 | P1 | ✅ PUB-01 verification over the real libtorrent DHT transport: `LibtorrentDhtSession.put` is fixed — a `dht_put_alert` with `num_success=0` now returns False (previously the "DHT put complete" text was taken as success); `_publish_catalog_entry` does not write the catalog slot unless every manifest chunk was published; `RealDhtCatalogTests` uses three loopback libtorrent sessions to verify publish→search→fetch of a multi-chunk signed manifest, while `PublicCatalogTests` covers put failure without peers and on a chunk failure. Caveat: physical two-machine Internet runs still require manual NAT/port-forwarding verification | `swarm/dht.py`, `tests/`, `docs/` |
 
 ### M2. Local inference (P1)
 
@@ -651,5 +652,6 @@ file and a URL on a real model.
 | 2.11 | 2026-12-13 | ERR-13 ✅ (UI): "Clean unreferenced cache" button in settings; orphans matched by `models--<release>` so live releases are never touched |
 | 2.12 | 2026-12-14 | DEMO-01 ✅: demo mode fully removed (adapter, settings, release, media, fallbacks, API field); `inference_mode` defaults to `distributed`, legacy `"demo"` migrates; old stats rows are filtered. CHAT-01 ✅: deleting the last chat no longer recreates one — the draft is saved only on the first message or explicit "New chat" |
 | 2.13 | 2026-12-17 | PUB-01 ✅: public release catalog in DHT (BEP44 slots + compressed signed-manifest chunks), service search/import with signature verification and key pinning, "🌐 Network catalog" UI, external-address startup warning; unit/E2E/smoke green |
+| 2.14 | 2026-12-17 | PUB-02 ✅: PUB-01 verified over real libtorrent DHT (3 loopback sessions, publish→search→fetch); put returns False for `num_success=0`; catalog slot is not published unless all manifest chunks succeed |
 | 1.82 | 2026-12-10 | TEST-10 ✅: sparse piece proven for SmolLM2-360M and Qwen2.5-1.5B (cross-process, text matched local) |
 | 1.83 | 2026-12-10 | TEST-11 ✅: space limit works for local files too (sparse); wizard/URL workers pass `allow_partial` |

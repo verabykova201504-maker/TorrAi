@@ -145,6 +145,8 @@ gzip-compressed manifest stored as HMAC-signed chunks. On another machine open
 **🌐 Network catalog** on the Torrents tab: TorrAi queries the slots, lists releases, and after
 you confirm the publisher key imports the manifest, verifies its Ed25519 signature, pins the
 key (R3) and tries to download layers over DHT. Forged or stale catalog entries are rejected.
+The catalog entry appears only after every manifest chunk has been published; when no DHT nodes
+are available, publication is reported as failed.
 For the machines to see each other over the Internet you need: the same `mesh_secret` (network
 secret), public DHT enabled (`layer_node_dht`), an external address/domain in **External host**
 (`layer_node_host`), and forwarded TCP node port (`layer_node_port`, default 6883) and UDP DHT

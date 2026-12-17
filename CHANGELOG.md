@@ -42,6 +42,14 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ### Fixed
 
+- Public catalog DHT publication honesty (PUB-02): `LibtorrentDhtSession.put()` no
+  longer treats a `dht_put_complete` alert with `num_success=0` as success
+  (zero remote nodes now returns False), and `_publish_catalog_entry()` no
+  longer writes the catalog slot when any manifest chunk failed to publish.
+  PUB-01 is now covered by a real libtorrent DHT loopback test with three
+  sessions (publish → search → fetch of a multi-chunk signed manifest) plus
+  failure-path tests; physical two-machine Internet/NAT verification remains
+  manual. See `docs/PLAN.*.md` PUB-02.
 - Deleting the last chat no longer recreates a chat (CHAT-01): `ChatView`
   starts with an unsaved draft `ChatSession(id="")` and does not persist a
   session on startup or after deletion. A session is created only by the first

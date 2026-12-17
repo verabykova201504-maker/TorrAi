@@ -9995,6 +9995,45 @@ class PublicCatalogTests(unittest.TestCase):
                 verify_catalog_slot("catalog-secret", reader.keys, slot, forged)
             )
 
+    def test_catalog_does_not_advertise_release_when_chunk_fails(self) -> None:
+        from torr_ai.core.events import EventBus
+        from torr_ai.swarm.dht import (
+            DhtLayerDiscovery,
+            FakeDhtSession,
+            catalog_manifest_salt,
+            catalog_slot_for,
+            catalog_slot_salt,
+        )
+        from torr_ai.swarm.discovery import LayerDiscovery
+
+        with tempfile.TemporaryDirectory() as tmp:
+            signer = Signer(Path(tmp) / "publisher.key")
+            manifest = small_manifest(signer)
+            settings = Settings(mesh_secret="catalog-fail-secret", layer_node_dht=True)
+            failed_salt = catalog_manifest_salt(manifest.release_id, 0)
+
+            class FlakySession(FakeDhtSession):
+                def put(self, keys, salt, value, timeout=5.0):
+                    if salt == failed_salt:
+                        return False
+                    return super().put(keys, salt, value, timeout)
+
+            session = FlakySession()
+            publisher = DhtLayerDiscovery(
+                settings,
+                LayerDiscovery(settings, node_id="publisher"),
+                EventBus(),
+                session=session,
+            )
+            self.assertFalse(
+                publisher.publish_catalog(
+                    manifest.to_dict(), immediate=True, timeout=0.5
+                )
+            )
+            slot = catalog_slot_for(manifest.release_id)
+            self.assertIsNone(session.get(publisher.keys, catalog_slot_salt(slot)))
+            self.assertEqual(publisher.search_catalog(timeout=0.5), [])
+
     def test_service_publish_registers_catalog_and_imports(self) -> None:
         from torr_ai.swarm.dht import FakeDhtSession
 
@@ -10051,6 +10090,170 @@ class PublicCatalogTests(unittest.TestCase):
             finally:
                 service_a.store.close()
                 service_b.store.close()
+
+
+class RealDhtCatalogTests(unittest.TestCase):
+    """PUB-02: каталог PUB-01 на настоящем транспорте libtorrent DHT."""
+
+    DHT_LOOPBACK_SETTINGS = {
+        "dht_restrict_routing_ips": False,
+        "dht_restrict_search_ips": False,
+        "allow_multiple_connections_per_ip": True,
+        "dht_ignore_dark_internet": False,
+        "dht_enforce_node_id": False,
+        "dht_prefer_verified_node_ids": False,
+    }
+
+    @staticmethod
+    def _free_udp_port() -> int:
+        import socket
+
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.bind(("127.0.0.1", 0))
+            return int(sock.getsockname()[1])
+        finally:
+            sock.close()
+
+    def _start_loopback_dht(self, count: int):
+        import warnings
+
+        from torr_ai.swarm.dht import LibtorrentDhtSession
+
+        ports = [self._free_udp_port() for _ in range(count)]
+        sessions: list[LibtorrentDhtSession] = []
+        try:
+            for port in ports:
+                settings = Settings(
+                    mesh_secret="real-catalog-secret",
+                    layer_node_dht=True,
+                    layer_node_dht_port=port,
+                    dht_bootstrap_nodes="127.0.0.1:1",
+                )
+                sessions.append(
+                    LibtorrentDhtSession(
+                        settings,
+                        listen_host="127.0.0.1",
+                        extra_settings=self.DHT_LOOPBACK_SETTINGS,
+                    )
+                )
+            time.sleep(0.5)
+            for index, session in enumerate(sessions):
+                for other_index, port in enumerate(ports):
+                    if index != other_index:
+                        session.add_node("127.0.0.1", port)
+            deadline = time.time() + 10.0
+            counts: list[int] = []
+            while time.time() < deadline:
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", DeprecationWarning)
+                    counts = [
+                        len(session._session.dht_state().get(b"nodes", []))
+                        for session in sessions
+                    ]
+                if all(value >= count - 1 for value in counts):
+                    break
+                time.sleep(0.1)
+            self.assertTrue(
+                all(value >= count - 1 for value in counts),
+                f"DHT routing table incomplete: {counts}",
+            )
+        except Exception:
+            for session in sessions:
+                session.stop()
+            raise
+        return sessions
+
+    def test_libtorrent_put_without_peers_reports_failure(self) -> None:
+        from torr_ai.swarm.dht import LibtorrentDhtSession, derive_dht_keys
+
+        session = LibtorrentDhtSession(
+            Settings(
+                mesh_secret="real-catalog-secret",
+                layer_node_dht=True,
+                layer_node_dht_port=self._free_udp_port(),
+                dht_bootstrap_nodes="127.0.0.1:1",
+            ),
+            listen_host="127.0.0.1",
+            extra_settings=self.DHT_LOOPBACK_SETTINGS,
+        )
+        try:
+            self.assertFalse(
+                session.put(
+                    derive_dht_keys("real-catalog-secret"),
+                    b"isolated-salt",
+                    b"value",
+                    timeout=3.0,
+                )
+            )
+        finally:
+            session.stop()
+
+    def test_public_catalog_roundtrip_over_real_libtorrent_dht(self) -> None:
+        from torr_ai.core.events import EventBus
+        from torr_ai.storage.cache import build_synthetic_layer_map
+        from torr_ai.swarm.dht import DhtLayerDiscovery
+        from torr_ai.swarm.discovery import LayerDiscovery
+
+        sessions = self._start_loopback_dht(3)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                signer = Signer(Path(tmp) / "publisher.key")
+                manifest = Manifest(
+                    release_id="test/real-libtorrent-catalog",
+                    name="Real DHT Catalog",
+                    total_size=8 * 1024 * 1024,
+                    piece_size=1024 * 1024,
+                    files=[FileInfo("model.gguf", 8 * 1024 * 1024)],
+                    layers=build_synthetic_layer_map(
+                        8 * 1024 * 1024, 1024 * 1024, 4
+                    ),
+                )
+                manifest.description = "".join(
+                    hashlib.sha256(str(index).encode("ascii")).hexdigest()
+                    for index in range(40)
+                )
+                manifest = sign_manifest(manifest, signer)
+                settings = Settings(
+                    mesh_secret="real-catalog-secret",
+                    layer_node_dht=True,
+                    layer_node_host="198.51.100.10",
+                )
+                bus = EventBus()
+                publisher = DhtLayerDiscovery(
+                    settings,
+                    LayerDiscovery(settings, node_id="publisher"),
+                    bus,
+                    session=sessions[0],
+                )
+                reader = DhtLayerDiscovery(
+                    settings,
+                    LayerDiscovery(settings, node_id="reader"),
+                    bus,
+                    session=sessions[1],
+                )
+                self.assertTrue(
+                    publisher.publish_catalog(
+                        manifest.to_dict(), immediate=True, timeout=1.0
+                    )
+                )
+                found = reader.search_catalog(timeout=0.5)
+                self.assertEqual(len(found), 1)
+                self.assertEqual(found[0]["release_id"], manifest.release_id)
+                self.assertEqual(found[0]["name"], manifest.name)
+                self.assertGreater(found[0]["chunks"], 1)
+
+                fetched = reader.fetch_catalog_manifest(
+                    manifest.release_id, timeout=1.0
+                )
+                self.assertIsNotNone(fetched)
+                restored = Manifest.from_dict(fetched)
+                self.assertEqual(restored.description, manifest.description)
+                self.assertEqual(restored.signature, manifest.signature)
+                self.assertTrue(signer.verify(restored, restored.signature))
+        finally:
+            for session in sessions:
+                session.stop()
 
 
 if __name__ == "__main__":
