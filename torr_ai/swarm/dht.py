@@ -36,6 +36,10 @@ from .discovery import LayerDiscovery, LayerNodeInfo
 DHT_ITEM_TTL_SECONDS = 300.0
 DHT_REPUBLISH_SECONDS = 180.0
 DHT_LOOKUP_SECONDS = 60.0
+# OPS-15: libtorrent DHT block_ratelimit по умолчанию — 5 пакетов/с на IP
+# (усреднение за 10 с, бан на 300 с). Одна BEP44-публикация отправляет get+put
+# каждому узлу, поэтому частые повторы быстро банят даже loopback-адрес.
+DHT_PUT_RETRY_SECONDS = 2.0
 DIRECTORY_SLOTS = 16  # R28: число независимых слотов указателей каталога
 DIRECTORY_SLOT_LIMIT = 64
 
@@ -772,7 +776,10 @@ class LibtorrentDhtSession(DhtSession):
                     self._session.dht_put_mutable_item(
                         keys.secret_key, keys.public_key, value, salt
                     )
-                    next_attempt = now + 0.25
+                    # OPS-15: не чаще одного цикла get+put в 2 с — иначе встроенный
+                    # DOS-blocker libtorrent банит общий IP на 300 с и все ответы
+                    # исчезают (Ubuntu CI с тремя loopback-сессиями).
+                    next_attempt = now + DHT_PUT_RETRY_SECONDS
                 for alert in self._session.pop_alerts():
                     if isinstance(alert, self._lt.dht_put_alert):
                         # libtorrent reports one completion alert with the number of

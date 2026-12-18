@@ -45,8 +45,12 @@ Behavior, API and architecture details live in the bilingual documentation:
 - Real-DHT catalog publish on Ubuntu (OPS-15): `LibtorrentDhtSession.put()` no longer
   gives up on the first `dht_put_alert` with `num_success=0`; it retries
   `dht_put_mutable_item` until the deadline and still reports success only when a
-  remote node accepted the item. The loopback round-trip test uses timeouts
-  sufficient on Ubuntu, while the no-peers-failure check is unchanged.
+  remote node accepted the item. Retries are spaced 2 seconds apart: each
+  attempt sends a get+put cycle to every DHT node, and libtorrent's DOS blocker
+  bans an IP above 5 packets/s for 300 s (on Ubuntu the three loopback sessions
+  share one IP, so faster retries made all replies disappear). The loopback
+  round-trip test uses timeouts sufficient on Ubuntu, while the
+  no-peers-failure check is unchanged.
 - Qt worker-dialog crash and DHT alert race (ERR-14):
   `PublicCatalogDialog` / `_CatalogSearchWorker` (and `ImportModelUrlDialog` /
   `_ImportUrlWorker` / `_LocalImportWorker`) could leave a running `QThread`
