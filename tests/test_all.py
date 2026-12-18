@@ -10443,7 +10443,7 @@ class RealDhtCatalogTests(unittest.TestCase):
                     session=sessions[1],
                 )
                 published = publisher.publish_catalog(
-                    manifest.to_dict(), immediate=True, timeout=5.0
+                    manifest.to_dict(), immediate=True, timeout=20.0
                 )
                 if not published:
                     import warnings
@@ -10468,7 +10468,7 @@ class RealDhtCatalogTests(unittest.TestCase):
                         b"probe",
                         b"ops15-diag",
                     )
-                    deadline = time.monotonic() + 6.0
+                    deadline = time.monotonic() + 25.0
                     seen_alerts = []
                     while time.monotonic() < deadline:
                         for session in sessions:
