@@ -12,8 +12,9 @@ python -m pip install -r requirements.txt
 python run.py
 ```
 
-Python 3.10+ is required. The app creates `~/.torrai` on first launch; a synthetic demo release
-is added automatically, so no model weights are needed to explore the UI and API.
+Python 3.10+ is required. The app creates `~/.torrai` on first launch. No synthetic demo release
+is added: import a real model by URL, file, `.torrent` or magnet to use the UI and chat. Without
+a real GGUF the chat reports an explicit error instead of imitating an answer.
 
 ## Checks
 
