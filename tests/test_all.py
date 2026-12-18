@@ -10460,7 +10460,12 @@ class RealDhtCatalogTests(unittest.TestCase):
                             [len(st.get(b"nodes6", [])) for st in states],
                         )
                     )
+                    import libtorrent as lt
+
                     for session in sessions:
+                        with warnings.catch_warnings():
+                            warnings.simplefilter("ignore", DeprecationWarning)
+                            session._session.set_alert_mask(lt.alert_category.all)
                         session._session.pop_alerts()
                     sessions[0]._session.dht_put_mutable_item(
                         publisher.keys.secret_key,
@@ -10469,24 +10474,30 @@ class RealDhtCatalogTests(unittest.TestCase):
                         b"ops15-diag",
                     )
                     deadline = time.monotonic() + 25.0
-                    seen_alerts = []
+                    log_messages: list[str] = []
+                    put_messages: list[tuple] = []
+                    other_alerts: dict[str, int] = {}
                     while time.monotonic() < deadline:
                         for session in sessions:
                             for alert in session._session.pop_alerts():
-                                seen_alerts.append(
-                                    (
-                                        type(alert).__name__,
-                                        alert.message()[:120],
-                                        getattr(alert, "num_success", None),
+                                name = type(alert).__name__
+                                if isinstance(alert, lt.dht_log_alert):
+                                    log_messages.append(alert.message()[:200])
+                                elif isinstance(alert, lt.dht_put_alert):
+                                    put_messages.append(
+                                        (
+                                            int(getattr(alert, "num_success", 0) or 0),
+                                            alert.message()[:120],
+                                        )
                                     )
-                                )
-                        if any(
-                            name == "dht_put_alert" and succ and succ > 0
-                            for name, _, succ in seen_alerts
-                        ):
+                                else:
+                                    other_alerts[name] = other_alerts.get(name, 0) + 1
+                        if any(succ > 0 for succ, _ in put_messages):
                             break
                         time.sleep(0.05)
-                    print("OPS-15 alerts: %s" % (seen_alerts,))
+                    print("OPS-15 dht_log: %s" % (log_messages[:40],))
+                    print("OPS-15 put alerts: %s" % (put_messages[:5],))
+                    print("OPS-15 other alerts: %s" % (other_alerts,))
                 self.assertTrue(published)
                 found = reader.search_catalog(timeout=3.0)
                 self.assertEqual(len(found), 1)
