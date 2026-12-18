@@ -10442,11 +10442,31 @@ class RealDhtCatalogTests(unittest.TestCase):
                     bus,
                     session=sessions[1],
                 )
-                self.assertTrue(
-                    publisher.publish_catalog(
-                        manifest.to_dict(), immediate=True, timeout=5.0
-                    )
+                published = publisher.publish_catalog(
+                    manifest.to_dict(), immediate=True, timeout=5.0
                 )
+                if not published:
+                    direct = []
+                    for index, session in enumerate(sessions):
+                        salt = f"ops15-diag-{index}".encode("ascii")
+                        direct.append(
+                            session.put(publisher.keys, salt, b"probe", timeout=2.0)
+                        )
+                    seen = sessions[1].get(
+                        publisher.keys, b"ops15-diag-0", timeout=2.0
+                    )
+                    import warnings
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore", DeprecationWarning)
+                        nodes = [
+                            len(s._session.dht_state().get(b"nodes", []))
+                            for s in sessions
+                        ]
+                    print(
+                        "OPS-15 debug: direct_put=%s get=%s nodes=%s"
+                        % (direct, seen is not None, nodes)
+                    )
+                self.assertTrue(published)
                 found = reader.search_catalog(timeout=3.0)
                 self.assertEqual(len(found), 1)
                 self.assertEqual(found[0]["release_id"], manifest.release_id)
