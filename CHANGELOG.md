@@ -12,6 +12,8 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-18
+
 ### Added
 
 - Public release catalog in DHT (PUB-01): publishing a release now also places

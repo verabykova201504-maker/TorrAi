@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 2.17 · 2026-12-18
+**Plan version:** 2.18 · 2026-12-18
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -658,5 +658,6 @@ file and a URL on a real model.
 | 2.15 | 2026-12-17 | ERR-14 ✅: closing dialogs with a background QThread no longer aborts the process (keeper until `finished` + worker cancellation + wait on exit); `LibtorrentDhtSession` serializes put/get with an `RLock` so catalog search cannot steal publication alerts |
 | 2.16 | 2026-12-18 | OPS-15 🟨: real-DHT publish on Ubuntu no longer returns False on the first `num_success=0` — `put()` retries until the deadline and the test uses loopback timeouts; waiting for green CI |
 | 2.17 | 2026-12-18 | OPS-15 ✅: Ubuntu failure root cause found — libtorrent's DOS blocker banned the shared loopback IP above 5 packets/s; `put()` retries every 2 s, the real-DHT test is green on Ubuntu and Windows (run `27b399d`), diagnostics removed |
+| 2.18 | 2026-12-18 | Release 0.5.0: `tools/release.py minor` (public catalog PUB-01/02, demo removal DEMO-01, ERR-14, CHAT-01, OPS-15), versions in `__version__`/installer synced, changelog cut as `[0.5.0]` |
 | 1.82 | 2026-12-10 | TEST-10 ✅: sparse piece proven for SmolLM2-360M and Qwen2.5-1.5B (cross-process, text matched local) |
 | 1.83 | 2026-12-10 | TEST-11 ✅: space limit works for local files too (sparse); wizard/URL workers pass `allow_partial` |
