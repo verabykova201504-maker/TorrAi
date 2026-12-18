@@ -10476,7 +10476,7 @@ class RealDhtCatalogTests(unittest.TestCase):
                     deadline = time.monotonic() + 25.0
                     log_messages: list[str] = []
                     put_messages: list[tuple] = []
-                    other_alerts: dict[str, int] = {}
+                    other_messages: list[tuple[str, str]] = []
                     while time.monotonic() < deadline:
                         for session in sessions:
                             for alert in session._session.pop_alerts():
@@ -10490,14 +10490,14 @@ class RealDhtCatalogTests(unittest.TestCase):
                                             alert.message()[:120],
                                         )
                                     )
-                                else:
-                                    other_alerts[name] = other_alerts.get(name, 0) + 1
+                                elif len(other_messages) < 60:
+                                    other_messages.append((name, alert.message()[:200]))
                         if any(succ > 0 for succ, _ in put_messages):
                             break
                         time.sleep(0.05)
                     print("OPS-15 dht_log: %s" % (log_messages[:40],))
                     print("OPS-15 put alerts: %s" % (put_messages[:5],))
-                    print("OPS-15 other alerts: %s" % (other_alerts,))
+                    print("OPS-15 other alerts: %s" % (other_messages,))
                 self.assertTrue(published)
                 found = reader.search_catalog(timeout=3.0)
                 self.assertEqual(len(found), 1)
