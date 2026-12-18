@@ -10446,26 +10446,47 @@ class RealDhtCatalogTests(unittest.TestCase):
                     manifest.to_dict(), immediate=True, timeout=5.0
                 )
                 if not published:
-                    direct = []
-                    for index, session in enumerate(sessions):
-                        salt = f"ops15-diag-{index}".encode("ascii")
-                        direct.append(
-                            session.put(publisher.keys, salt, b"probe", timeout=2.0)
-                        )
-                    seen = sessions[1].get(
-                        publisher.keys, b"ops15-diag-0", timeout=2.0
-                    )
                     import warnings
                     with warnings.catch_warnings():
                         warnings.simplefilter("ignore", DeprecationWarning)
-                        nodes = [
-                            len(s._session.dht_state().get(b"nodes", []))
-                            for s in sessions
-                        ]
+                        states = [s._session.dht_state() for s in sessions]
+                        running = [s._session.is_dht_running() for s in sessions]
                     print(
-                        "OPS-15 debug: direct_put=%s get=%s nodes=%s"
-                        % (direct, seen is not None, nodes)
+                        "OPS-15 state: running=%s keys=%s nodes=%s nodes6=%s"
+                        % (
+                            running,
+                            [list(st.keys()) for st in states],
+                            [len(st.get(b"nodes", [])) for st in states],
+                            [len(st.get(b"nodes6", [])) for st in states],
+                        )
                     )
+                    for session in sessions:
+                        session._session.pop_alerts()
+                    sessions[0]._session.dht_put_mutable_item(
+                        publisher.keys.secret_key,
+                        publisher.keys.public_key,
+                        b"probe",
+                        b"ops15-diag",
+                    )
+                    deadline = time.monotonic() + 6.0
+                    seen_alerts = []
+                    while time.monotonic() < deadline:
+                        for session in sessions:
+                            for alert in session._session.pop_alerts():
+                                seen_alerts.append(
+                                    (
+                                        type(alert).__name__,
+                                        alert.message()[:120],
+                                        getattr(alert, "num_success", None),
+                                    )
+                                )
+                        if any(
+                            name == "dht_put_alert" and succ and succ > 0
+                            for name, _, succ in seen_alerts
+                        ):
+                            break
+                        time.sleep(0.05)
+                    print("OPS-15 alerts: %s" % (seen_alerts,))
                 self.assertTrue(published)
                 found = reader.search_catalog(timeout=3.0)
                 self.assertEqual(len(found), 1)
