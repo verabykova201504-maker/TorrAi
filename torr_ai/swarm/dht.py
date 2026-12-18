@@ -764,19 +764,26 @@ class LibtorrentDhtSession(DhtSession):
             if self._closed:
                 return False
             self._drain()
-            self._session.dht_put_mutable_item(
-                keys.secret_key, keys.public_key, value, salt
-            )
             deadline = time.monotonic() + max(0.0, timeout)
+            next_attempt = 0.0
             while time.monotonic() < deadline:
+                now = time.monotonic()
+                if now >= next_attempt:
+                    self._session.dht_put_mutable_item(
+                        keys.secret_key, keys.public_key, value, salt
+                    )
+                    next_attempt = now + 0.25
                 for alert in self._session.pop_alerts():
                     if isinstance(alert, self._lt.dht_put_alert):
                         # libtorrent reports one completion alert with the number of
                         # remote nodes that accepted the item. A zero count means
-                        # the routing table had no reachable peers and the item was
-                        # not published, even though the alert text starts with
-                        # "DHT put complete".
-                        return int(getattr(alert, "num_success", 0) or 0) > 0
+                        # that attempt reached no peers, even though the alert text
+                        # starts with "DHT put complete". Keep retrying until the
+                        # deadline: on slower loopback networks the first attempt can
+                        # finish before the routing table becomes useful. A positive
+                        # count is the only honest success signal.
+                        if int(getattr(alert, "num_success", 0) or 0) > 0:
+                            return True
                 if self._closed:
                     return False
                 time.sleep(0.05)

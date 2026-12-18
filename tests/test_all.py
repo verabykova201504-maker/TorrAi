@@ -10444,17 +10444,17 @@ class RealDhtCatalogTests(unittest.TestCase):
                 )
                 self.assertTrue(
                     publisher.publish_catalog(
-                        manifest.to_dict(), immediate=True, timeout=1.0
+                        manifest.to_dict(), immediate=True, timeout=5.0
                     )
                 )
-                found = reader.search_catalog(timeout=0.5)
+                found = reader.search_catalog(timeout=3.0)
                 self.assertEqual(len(found), 1)
                 self.assertEqual(found[0]["release_id"], manifest.release_id)
                 self.assertEqual(found[0]["name"], manifest.name)
                 self.assertGreater(found[0]["chunks"], 1)
 
                 fetched = reader.fetch_catalog_manifest(
-                    manifest.release_id, timeout=1.0
+                    manifest.release_id, timeout=5.0
                 )
                 self.assertIsNotNone(fetched)
                 restored = Manifest.from_dict(fetched)
