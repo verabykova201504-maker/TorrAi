@@ -646,6 +646,9 @@ class SettingsView(QWidget):
         if hasattr(self, "btn_clean_orphans"):
             self.btn_clean_orphans.setText(i18n.t("set.clean_orphans"))
             self.btn_clean_orphans.setToolTip(i18n.t("set.clean_orphans_hint"))
+
+        if hasattr(self, "btn_detect_host"):
+            self.btn_detect_host.setText(i18n.t("set.detect_host"))
         if hasattr(self, "_security_text"):
             self._security_text.setText(i18n.t("set.security_text"))
         if hasattr(self, "_btn_security_advanced"):
@@ -740,6 +743,32 @@ class SettingsView(QWidget):
         from .dialogs import HelpDialog
 
         HelpDialog(i18n.t("set.security_help_title"), i18n.t("set.security_help"), self).exec()
+
+    def _detect_external_host(self) -> None:
+        """PUB-01: определить публичный IP и подставить в поле внешнего адреса."""
+        import threading
+        from PySide6.QtCore import QTimer
+
+        self.btn_detect_host.setEnabled(False)
+
+        def work() -> None:
+            from ..core.net import detect_public_ip
+
+            ip = detect_public_ip(timeout=2.0)
+
+            def apply() -> None:
+                self.btn_detect_host.setEnabled(True)
+                self.btn_detect_host.setText(i18n.t("set.detect_host"))
+                if ip:
+                    self.node_host.setText(ip)
+                else:
+                    QMessageBox.information(
+                        self, "TorrAi", i18n.t("set.detect_host_failed")
+                    )
+
+            QTimer.singleShot(0, self, apply)
+
+        threading.Thread(target=work, daemon=True, name="torr-ai-detect-ip").start()
 
     def _pick_server(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, i18n.t("set.pick_server"))

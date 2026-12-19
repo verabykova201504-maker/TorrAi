@@ -3,7 +3,7 @@
 > 🌐 **Language / Язык:** **English** · [Русский](PLAN.md) · [Rules](RULES.en.md) · [Architecture](ARCHITECTURE.en.md) · [Detailed guide](README.en.md)
 
 **Status:** living document. Updated in the same commit as the code (rule W7).
-**Plan version:** 2.19 · 2026-12-19
+**Plan version:** 2.20 · 2026-12-19
 **Goal:** take TorrAi from an end-to-end demo prototype to a fully working local and
 distributed prototype with a clear, predictable interface.
 
@@ -185,6 +185,7 @@ The prototype is "fully working" only when all of the following hold.
 | MODEL-10 | P2 | ✅ Release removal: `remove_torrent(delete_files=...)` — list/DB only by default; with the flag also cache, seed view, .torrent, kernel and chat sessions; delete dialog with a full-delete checkbox and result toast | `service.py`, `app/state.py`, `storage/cache.py`, `inference/node.py`, `ui/torrents_view.py`, `tests/` |
 | PUB-01 | P1 | ✅ Public catalog of published releases in DHT: `publish_release()` queues the signed manifest into BEP44 slots (8 slots × 4 entries, TTL 3600 s) and gzip-compressed manifest chunks (560 bytes, up to 64) under an HMAC derived from `mesh_secret`; `search_public_catalog()` queries all slots and checks HMAC/freshness, `import_catalog_release()` reassembles chunks with SHA-256 verification, verifies the Ed25519 manifest signature, pins the publisher key (R3) and rejects duplicates by release_id/infohash; UI "🌐 Network catalog" button in the torrents toolbar (background search, table, publisher-key confirmation, import + DHT download); startup warning for a local address without `layer_node_host`. Acceptance: `PublicCatalogTests` (chunking/tamper/wrong-secret, publish→search→import→pin→duplicate), two-service E2E through the catalog, dialog smoke. Caveat: cross-Internet visibility requires both machines to share `mesh_secret`, have public DHT enabled, an external address and forwarded TCP/UDP ports for layer downloads | `swarm/dht.py`, `app/service.py`, `ui/dialogs.py`, `ui/torrents_view.py`, `ui/i18n.py`, `tests/` |
 | PUB-02 | P1 | ✅ PUB-01 verification over the real libtorrent DHT transport: `LibtorrentDhtSession.put` is fixed — a `dht_put_alert` with `num_success=0` now returns False (previously the "DHT put complete" text was taken as success); `_publish_catalog_entry` does not write the catalog slot unless every manifest chunk was published; `RealDhtCatalogTests` uses three loopback libtorrent sessions to verify publish→search→fetch of a multi-chunk signed manifest, while `PublicCatalogTests` covers put failure without peers and on a chunk failure. Caveat: physical two-machine Internet runs still require manual NAT/port-forwarding verification | `swarm/dht.py`, `tests/`, `docs/` |
+| PUB-04 | P2 | ✅ Automatic public IP detection for public DHT: when `layer_node_host` is empty, TorrAi tries to detect the external IP on startup via HTTPS (ipify/checkip/ifconfig.me, timeout, `is_global` validation) and uses it for layer/DHT advertisements; on success it logs a clear port-forwarding reminder, on failure it warns and asks for a manual address. Settings get a "Detect" button next to the external address field. Criterion: with internet access and empty external address, DHT advertises the public IP without manual input; manual address/hostname wins; offline startup is not blocked and falls back to LAN IP | `core/net.py`, `app/service.py`, `ui/settings_view.py`, `ui/i18n.py`, `tests/` |
 
 ### M2. Local inference (P1)
 
@@ -661,5 +662,6 @@ file and a URL on a real model.
 | 2.17 | 2026-12-18 | OPS-15 ✅: Ubuntu failure root cause found — libtorrent's DOS blocker banned the shared loopback IP above 5 packets/s; `put()` retries every 2 s, the real-DHT test is green on Ubuntu and Windows (run `27b399d`), diagnostics removed |
 | 2.18 | 2026-12-18 | Release 0.5.0: `tools/release.py minor` (public catalog PUB-01/02, demo removal DEMO-01, ERR-14, CHAT-01, OPS-15), versions in `__version__`/installer synced, changelog cut as `[0.5.0]` |
 | 2.19 | 2026-12-19 | ERR-15 ✅: public catalog dialog no longer crashes on repeated search after the C++ QThread worker was deleted (`RuntimeError: Internal C++ object already deleted`); stale reference is cleared and a subprocess regression is added |
+| 2.20 | 2026-12-19 | PUB-04 ✅: public DHT IP is auto-detected (HTTPS with fallback); Settings adds a Detect button; manual address takes priority |
 | 1.82 | 2026-12-10 | TEST-10 ✅: sparse piece proven for SmolLM2-360M and Qwen2.5-1.5B (cross-process, text matched local) |
 | 1.83 | 2026-12-10 | TEST-11 ✅: space limit works for local files too (sparse); wizard/URL workers pass `allow_partial` |

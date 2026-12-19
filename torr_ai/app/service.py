@@ -25,6 +25,7 @@ from ..inference.planner import local_ready_layers
 from ..storage.cache import StorageManager, hash_layer_bytes, partial_keep_ranges
 from ..swarm.bep19 import parse_magnet_infohash, torrent_summary
 from ..swarm.dht import DhtLayerDiscovery, select_dht_host
+from ..core.net import detect_public_ip
 from ..swarm.discovery import LayerDiscovery
 from ..swarm.service import SwarmService
 from ..swarm.webseed import WebSeedClient
@@ -278,6 +279,7 @@ class ApplicationService:
         self.api.start()
         self.discovery.start()
         self.dht.start()
+        self._autodetect_external_host()
         self._warn_lan_host_for_public_dht()
         if self.settings.layer_node_enabled:
             try:
@@ -336,29 +338,49 @@ class ApplicationService:
             self._verify_thread.start()
         self.log("TorrAi готов. Локальный API: " f"http://{self.settings.api_host}:{self.settings.api_port}/v1")
 
+    def _autodetect_external_host(self) -> None:
+        """PUB-01: автоматически определить публичный IP, если адрес не задан вручную."""
+        if not getattr(self.settings, "layer_node_dht", False):
+            return
+        if str(getattr(self.settings, "layer_node_host", "") or "").strip():
+            return
+        detected = detect_public_ip(timeout=2.5)
+        if not detected:
+            return
+        self.discovery.external_host = detected
+        self._log_once(
+            ("dht_ext_host_auto", detected),
+            f"PUB-01: внешний адрес не задан — автоматически определён публичный IP {detected}. "
+            f"Убедитесь, что TCP-порт {self.settings.layer_node_port} и UDP-порт "
+            f"{self.settings.layer_node_dht_port} проброшены из интернета на эту машину; "
+            f"иначе другие узлы увидят адрес, но не смогут скачать слои.",
+        )
+
     def _warn_lan_host_for_public_dht(self) -> None:
         """Подсказать про внешний адрес: LAN IP из интернета недоступен."""
         if not getattr(self.settings, "layer_node_dht", False):
             return
         if str(getattr(self.settings, "layer_node_host", "") or "").strip():
             return
-        host = select_dht_host(self.settings)
+        # Auto-detected public host is already logged by _autodetect_external_host().
+        current = str(getattr(self.discovery, "external_host", "") or "").strip()
+        host = current or select_dht_host(self.settings)
         try:
             import ipaddress
 
             address = ipaddress.ip_address(host)
-            private = address.is_private or address.is_loopback or address.is_link_local
+            public = address.is_global
         except ValueError:
-            private = False
-        if not private:
+            # Hostname (DDNS) — считаем намеренно заданным/пригодным.
+            public = True
+        if public:
             return
         self._log_once(
             ("dht_ext_host", host),
             f"PUB-01: внешний адрес не задан — в публичном DHT рекламируется "
-            f"локальный адрес {host}; чтобы другие машины в интернете видели "
-            f"релизы и могли скачать слои, укажите внешний IP/hostname в настройках "
-            f"(«Внешний адрес») и пробросьте TCP-порт {self.settings.layer_node_port} "
-            f"и UDP-порт {self.settings.layer_node_dht_port}.",
+            f"локальный адрес {host}; автоматическое определение публичного IP не удалось. "
+            f"Укажите внешний IP/hostname в настройках («Внешний адрес») и пробросьте "
+            f"TCP-порт {self.settings.layer_node_port} и UDP-порт {self.settings.layer_node_dht_port}.",
         )
 
     def log(self, message: str) -> None:

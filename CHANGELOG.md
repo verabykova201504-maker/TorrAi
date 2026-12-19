@@ -20,6 +20,13 @@ Behavior, API and architecture details live in the bilingual documentation:
   `PublicCatalogDialog.start_search()` now ignores stale deleted worker
   references, and the URL import dialog uses the same guard.
 
+### Added
+
+- Automatic public IP detection for public DHT when the external node address
+  is left empty (HTTPS ipify/checkip/ifconfig.me with validation and fallback
+  to the local LAN IP). Settings now include a "Detect" button for the
+  external address field; manual address/hostname still takes priority.
+
 ## [0.5.0] - 2026-12-18
 
 ### Added
