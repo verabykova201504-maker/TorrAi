@@ -9617,6 +9617,19 @@ assert pump_until(
     or not dialogs_module._THREAD_KEEPER._workers
 ), "catalog worker still alive"
 
+# ERR-15: a finished QThread can leave a stale Python wrapper whose C++ object
+# was already deleted; start_search() must ignore it instead of crashing.
+class DeadWorker:
+    def isRunning(self):
+        raise RuntimeError("Internal C++ object (_CatalogSearchWorker) already deleted.")
+dead_worker = DeadWorker()
+catalog2 = PublicCatalogDialog(catalog_service, parent)
+catalog2._worker = dead_worker
+catalog2.start_search()  # must not raise
+assert catalog2._worker is not dead_worker, "stale deleted worker was not replaced"
+QTimer.singleShot(100, catalog2.accept)
+assert catalog2.exec() == 1
+
 import_service = SlowImport()
 url_dialog = ImportModelUrlDialog(import_service, parent)
 url_dialog.url.setText("http://127.0.0.1/model.gguf")

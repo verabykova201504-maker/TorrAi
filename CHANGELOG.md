@@ -12,6 +12,14 @@ Behavior, API and architecture details live in the bilingual documentation:
 
 ## [Unreleased]
 
+### Fixed
+
+- Public catalog dialog no longer crashes when starting a new search after a
+  previous search worker finished and Qt already deleted its C++ thread object
+  (`RuntimeError: Internal C++ object (_CatalogSearchWorker) already deleted`).
+  `PublicCatalogDialog.start_search()` now ignores stale deleted worker
+  references, and the URL import dialog uses the same guard.
+
 ## [0.5.0] - 2026-12-18
 
 ### Added

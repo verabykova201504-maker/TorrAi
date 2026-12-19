@@ -355,6 +355,17 @@ class ImportModelUrlDialog(QDialog):
             except (RuntimeError, TypeError):
                 pass
 
+    def _is_worker_running(self) -> bool:
+        """ERR-15: не проверять QThread, у которого C++-объект уже удалён."""
+        worker = self.worker
+        if worker is None:
+            return False
+        try:
+            return bool(worker.isRunning())
+        except RuntimeError:
+            self.worker = None
+            return False
+
     def done(self, result: int) -> None:
         self._detach_worker()
         super().done(result)
@@ -424,7 +435,7 @@ class ImportModelUrlDialog(QDialog):
 
     def _toggle_pause(self) -> None:
         """UI-02: пауза/возобновление загрузки между чанками."""
-        if not self.worker or not self.worker.isRunning():
+        if not self._is_worker_running():
             return
         paused = not self.worker.paused
         self.worker.set_paused(paused)
@@ -433,7 +444,7 @@ class ImportModelUrlDialog(QDialog):
             self.status.setText(i18n.t("dlg.url.paused"))
 
     def cancel(self) -> None:
-        if self.worker and self.worker.isRunning():
+        if self._is_worker_running():
             self.worker.cancel()
             self.status.setText(i18n.t("dlg.url.canceling"))
             self.cancel_btn.setEnabled(False)
@@ -1676,8 +1687,19 @@ class PublicCatalogDialog(QDialog):
         self._detach_worker()
         super().closeEvent(event)
 
+    def _is_worker_running(self) -> bool:
+        worker = self._worker
+        if worker is None:
+            return False
+        try:
+            return bool(worker.isRunning())
+        except RuntimeError:
+            # ERR-15: C++-объект QThread уже удалён после завершения потока.
+            self._worker = None
+            return False
+
     def start_search(self) -> None:
-        if self._worker is not None and self._worker.isRunning():
+        if self._is_worker_running():
             return
         self.btn_refresh.setEnabled(False)
         self.btn_add.setEnabled(False)
@@ -1690,12 +1712,14 @@ class PublicCatalogDialog(QDialog):
         worker.start()
 
     def _on_failed(self, error: str) -> None:
+        self._worker = None
         self._entries = []
         self.table.setRowCount(0)
         self.btn_refresh.setEnabled(True)
         self.status.setText(i18n.t("dlg.catalog.failed", exc=error))
 
     def _on_results(self, entries: list) -> None:
+        self._worker = None
         self._entries = [dict(item) for item in entries if isinstance(item, dict)]
         self.table.setRowCount(len(self._entries))
         if not self._entries:
