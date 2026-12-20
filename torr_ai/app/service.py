@@ -25,7 +25,7 @@ from ..inference.planner import local_ready_layers
 from ..storage.cache import StorageManager, hash_layer_bytes, partial_keep_ranges
 from ..swarm.bep19 import parse_magnet_infohash, torrent_summary
 from ..swarm.dht import DhtLayerDiscovery, select_dht_host
-from ..core.net import detect_public_ip
+from ..core.net import detect_public_ip, map_port_upnp
 from ..swarm.discovery import LayerDiscovery
 from ..swarm.service import SwarmService
 from ..swarm.webseed import WebSeedClient
@@ -280,6 +280,7 @@ class ApplicationService:
         self.discovery.start()
         self.dht.start()
         self._autodetect_external_host()
+        threading.Thread(target=self._autoconfigure_port_forwarding, name="torr-ai-upnp", daemon=True).start()
         self._warn_lan_host_for_public_dht()
         if self.settings.layer_node_enabled:
             try:
@@ -351,10 +352,30 @@ class ApplicationService:
         self._log_once(
             ("dht_ext_host_auto", detected),
             f"PUB-01: внешний адрес не задан — автоматически определён публичный IP {detected}. "
-            f"Убедитесь, что TCP-порт {self.settings.layer_node_port} и UDP-порт "
-            f"{self.settings.layer_node_dht_port} проброшены из интернета на эту машину; "
-            f"иначе другие узлы увидят адрес, но не смогут скачать слои.",
+            f"Пробую открыть порты через UPnP; если UPnP недоступен, пробросьте TCP-порт "
+            f"{self.settings.layer_node_port} и UDP-порт {self.settings.layer_node_dht_port} вручную.",
         )
+
+    def _autoconfigure_port_forwarding(self) -> None:
+        """PUB-05: best-effort UPnP port mapping for public DHT/layer node."""
+        if not getattr(self.settings, "layer_node_dht", False):
+            return
+        for port, proto in [
+            (int(getattr(self.settings, "layer_node_port", 6883) or 6883), "TCP"),
+            (int(getattr(self.settings, "layer_node_dht_port", 6884) or 6884), "UDP"),
+        ]:
+            result = map_port_upnp(port, protocol=proto, description="TorrAi", lease_seconds=0, timeout=2.0)
+            if result.ok:
+                self._log_once(
+                    ("upnp_map", proto, port),
+                    f"PUB-05: UPnP открыл порт {proto} {port} для {result.local_ip} (автопроброс).",
+                )
+            else:
+                self._log_once(
+                    ("upnp_map_fail", proto, port, result.detail),
+                    f"PUB-05: UPnP не смог открыть порт {proto} {port} ({result.detail}). "
+                    f"Если нужен доступ из интернета, пробросьте порт вручную на роутере.",
+                )
 
     def _warn_lan_host_for_public_dht(self) -> None:
         """Подсказать про внешний адрес: LAN IP из интернета недоступен."""

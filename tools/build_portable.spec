@@ -18,11 +18,24 @@ ROOT = Path(SPECPATH).resolve().parent  # tools/ -> корень репозит�
 USE_UPX = shutil.which("upx") is not None
 ICON = str(ROOT / "tools" / "torrai.ico") if sys.platform == "win32" else None
 
+# Bundle libtorrent native binaries when available (public DHT support).
+_libtorrent_binaries = []
+_libtorrent_datas = []
+_libtorrent_hidden = []
+try:
+    from PyInstaller.utils.hooks import collect_all
+    _lt_datas, _lt_bins, _lt_hidden = collect_all('libtorrent')
+    _libtorrent_datas += _lt_datas
+    _libtorrent_binaries += _lt_bins
+    _libtorrent_hidden += _lt_hidden
+except Exception:
+    pass
+
 a = Analysis(
     [str(ROOT / "run.py")],
     pathex=[str(ROOT)],
-    binaries=[],
-    datas=[],
+    binaries=_libtorrent_binaries,
+    datas=_libtorrent_datas,
     hiddenimports=[
         "torr_ai.ui.app",
         "torr_ai.ui.main_window",
@@ -62,7 +75,7 @@ a = Analysis(
         "libtorrent",
         "nacl.signing",
         "cryptography",
-    ],
+    ] + _libtorrent_hidden,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

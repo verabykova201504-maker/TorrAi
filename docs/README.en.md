@@ -149,7 +149,7 @@ The catalog entry appears only after every manifest chunk has been published; wh
 are available, publication is reported as failed.
 For the machines to see each other over the Internet you need: the same `mesh_secret` (network
 secret), public DHT enabled (`layer_node_dht`), an external address/domain in **External host** (`layer_node_host`) — or leave it empty so TorrAi can auto-detect the public IP — and forwarded TCP node port (`layer_node_port`, default 6883) and UDP DHT
-port (`layer_node_dht_port`, default 6884). If a local IP is advertised with no external host,
+port (`layer_node_dht_port`, default 6884). On startup TorrAi also tries to open these ports automatically via UPnP (when the router supports it); if UPnP is unavailable/CGNAT, manual forwarding is still required. If a local IP is advertised with no external host,
 startup logs a warning. Without port forwarding the catalog entry may be found, but layer
 downloads from the home node over the Internet will not work; use web-seeds or
 `.torrent`/magnet as well. The search dialog can be closed at any time: its background worker is

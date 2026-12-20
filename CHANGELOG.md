@@ -27,6 +27,14 @@ Behavior, API and architecture details live in the bilingual documentation:
   to the local LAN IP). Settings now include a "Detect" button for the
   external address field; manual address/hostname still takes priority.
 
+- Best-effort UPnP IGD automatic port mapping for public DHT/layer node on
+  startup (TCP `layer_node_port` + UDP `layer_node_dht_port`), with clear
+  success/failure log messages. This helps on routers with UPnP enabled; manual
+  port forwarding is still required when UPnP/CGNAT is unavailable.
+
+- Portable/exe PyInstaller build now collects native `libtorrent` files
+  (`collect_all`) so public DHT support can be bundled into the packaged app.
+
 ## [0.5.0] - 2026-12-18
 
 ### Added
