@@ -35,6 +35,11 @@ Behavior, API and architecture details live in the bilingual documentation:
 - Portable/exe PyInstaller build now collects native `libtorrent` files
   (`collect_all`) so public DHT support can be bundled into the packaged app.
 
+- Bundle creation dialog simplified: only model, agent folder, name and
+  description are shown by default; advanced fields (URL/SHA, release id,
+  versions, license, quantization, piece/layer sizing) are hidden behind an
+  "Advanced options" toggle. Selecting a model file auto-fills the bundle name.
+
 ## [0.5.0] - 2026-12-18
 
 ### Added

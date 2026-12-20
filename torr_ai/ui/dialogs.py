@@ -784,13 +784,13 @@ class ImportWizardDialog(QWizard):
 
 
 class BundleDialog(QDialog):
-    """Сборка локального бандла «модель + код агента»."""
+    # Simple by default; advanced fields are optional.
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle(i18n.t("dlg.bundle.title"))
-        fit_to_screen(self, 700, 680)
-        self.setMinimumSize(480, 420)
+        fit_to_screen(self, 700, 560)
+        self.setMinimumSize(480, 360)
         root = QVBoxLayout(self)
         root.setContentsMargins(8, 8, 8, 8)
         content = QWidget()
@@ -841,18 +841,32 @@ class BundleDialog(QDialog):
 
         layout.addRow(i18n.t("dlg.bundle.model_file"), model_row)
         layout.addRow(i18n.t("dlg.bundle.agent_dir"), agent_row)
-        layout.addRow(i18n.t("dlg.bundle.agent_link"), self.agent_url)
-        layout.addRow(i18n.t("dlg.bundle.agent_sha"), self.agent_sha256)
-        layout.addRow(i18n.t("dlg.bundle.release_id"), self.release_id)
         layout.addRow(i18n.t("dlg.name"), self.name)
-        layout.addRow(i18n.t("dlg.family"), self.family)
-        layout.addRow(i18n.t("dlg.license"), self.license)
-        layout.addRow(i18n.t("dlg.bundle.version_model"), self.version)
-        layout.addRow(i18n.t("dlg.bundle.version_agent"), self.agent_version)
-        layout.addRow(i18n.t("dlg.url.quantization"), self.quantization)
-        layout.addRow(i18n.t("dlg.piece_size"), self.piece_mb)
-        layout.addRow(i18n.t("dlg.layers"), self.layers)
         layout.addRow(i18n.t("dlg.bundle.description"), self.description)
+
+        self.btn_advanced = QPushButton(i18n.t("dlg.bundle.advanced_show"))
+        self.btn_advanced.setCheckable(True)
+        self.btn_advanced.toggled.connect(self._toggle_advanced)
+        layout.addRow("", self.btn_advanced)
+
+        self.advanced_box = QWidget()
+        adv = QFormLayout(self.advanced_box)
+        adv.setContentsMargins(0, 0, 0, 0)
+        adv.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        adv.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+        adv.addRow(i18n.t("dlg.bundle.agent_link"), self.agent_url)
+        adv.addRow(i18n.t("dlg.bundle.agent_sha"), self.agent_sha256)
+        adv.addRow(i18n.t("dlg.bundle.release_id"), self.release_id)
+        adv.addRow(i18n.t("dlg.family"), self.family)
+        adv.addRow(i18n.t("dlg.license"), self.license)
+        adv.addRow(i18n.t("dlg.bundle.version_model"), self.version)
+        adv.addRow(i18n.t("dlg.bundle.version_agent"), self.agent_version)
+        adv.addRow(i18n.t("dlg.url.quantization"), self.quantization)
+        adv.addRow(i18n.t("dlg.piece_size"), self.piece_mb)
+        adv.addRow(i18n.t("dlg.layers"), self.layers)
+        self.advanced_box.setVisible(False)
+        layout.addRow(self.advanced_box)
+
         hint = QLabel(i18n.t("dlg.bundle.hint"))
         hint.setObjectName("hint")
         hint.setWordWrap(True)
@@ -869,6 +883,12 @@ class BundleDialog(QDialog):
         footer.addWidget(buttons)
         root.addLayout(footer)
 
+    def _toggle_advanced(self, checked: bool) -> None:
+        self.advanced_box.setVisible(checked)
+        self.btn_advanced.setText(
+            i18n.t("dlg.bundle.advanced_hide") if checked else i18n.t("dlg.bundle.advanced_show")
+        )
+
     def _pick_model(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
             self,
@@ -878,6 +898,10 @@ class BundleDialog(QDialog):
         )
         if path:
             self.model_path.setText(path)
+            # Simplify: auto-fill name from file when user hasn't typed a custom one.
+            current = self.name.text().strip()
+            if not current or current == i18n.t("dlg.bundle.local_name"):
+                self.name.setText(Path(path).stem)
 
     def _pick_agent(self) -> None:
         path = QFileDialog.getExistingDirectory(self, i18n.t("dlg.bundle.pick_agent"))
